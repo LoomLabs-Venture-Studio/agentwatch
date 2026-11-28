@@ -22,6 +22,7 @@ from typing import Any
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from . import example_keys as _examples
 from .pii import _PII_VALIDATORS, PII_LABELS
 
 # ---------------------------------------------------------------------------
@@ -874,6 +875,19 @@ def _redact_window(window: str) -> str:
 # SecretLeakScanner
 # ---------------------------------------------------------------------------
 
+# Key headers and blocks are never lowered.
+_KEY_LABELS = frozenset({"private_key", "pgp_private_key", "private_key_block"})
+
+
+def _example_cap(m: re.Match, label: str) -> Severity | None:
+    """LOW when this match's value is a whole documented example key or an
+    obvious dummy (example_keys); None keeps the channel severity."""
+    if label in _KEY_LABELS:
+        return None
+    start, end = _value_span(m, label)
+    return _examples.lowered(m.string, start, end)
+
+
 class SecretLeakScanner(SecurityDetector):
     """Scans all action channels for leaked secrets/credentials in real time."""
 
@@ -940,16 +954,27 @@ class SecretLeakScanner(SecurityDetector):
         for text, channel, file_path in extract_scannable_content(action):
             severity = _CHANNEL_SEVERITY.get(channel, Severity.MEDIUM)
             by_type: dict[str, dict[str, re.Match]] = {}
+            # (type, fingerprint) -> severity cap; every match of that secret
+            # in the text must be lowerable, else it keeps the channel's.
+            caps: dict[tuple[str, str], list[Severity | None]] = {}
+            counts: dict[str, int] = {}
             for secret_type, fingerprint, m in _claimed_matches(text, file_path):
                 # one finding per pattern, text and distinct secret
                 by_type.setdefault(secret_type, {}).setdefault(fingerprint, m)
+                counts[secret_type] = counts.get(secret_type, 0) + 1
+                caps.setdefault((secret_type, fingerprint), []).append(
+                    _example_cap(m, secret_type)
+                    if counts[secret_type] <= _examples.MAX_MATCHES else None
+                )
             for secret_type, firsts in by_type.items():
                 remediation = _REMEDIATION.get(
                     secret_type, "Remove from file, use env var, rotate if committed to git"
                 )
                 warnings.extend(Warning(
                     category=self.category,
-                    severity=severity,
+                    severity=_examples.capped(
+                        severity, _examples.all_lowered(caps[(secret_type, fingerprint)])
+                    ),
                     signal="secret_leak",
                     message=f"Secret detected ({secret_type}) in {channel}",
                     suggestion=remediation,
