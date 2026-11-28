@@ -273,7 +273,8 @@ critical.
 
 For security, `agentwatch security-scan` gives a one-word verdict: **secure**
 (100, nothing found), **at risk** (50–99) or **compromised** (below 50). A
-single critical finding means compromised. `check --security` and the dashboard
+single critical finding means compromised; low and medium findings alone never
+do. `check --security` and the dashboard
 list the security findings themselves, without that word.
 
 [What it checks](what-it-checks.md) explains each warning and what to do about it.

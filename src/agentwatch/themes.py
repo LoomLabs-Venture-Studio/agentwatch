@@ -351,6 +351,8 @@ def get_status_colors() -> dict[str, str]:
 #   score == 100  -> "secure"      (exit 0)
 #   50 <= score   -> "at_risk"     (exit 1)
 #   score < 50    -> "compromised" (exit 2)
+# Only a HIGH or CRITICAL finding can bring the score below the at-risk
+# tier (SECURITY_AT_RISK_FLOOR, applied in calculate_security_score()).
 SECURITY_TIER_LABELS = {"secure": "SECURE", "at_risk": "AT RISK", "compromised": "COMPROMISED"}
 SECURITY_TIER_EXIT_CODES = {"secure": 0, "at_risk": 1, "compromised": 2}
 
@@ -362,6 +364,13 @@ def security_tier_from_score(score: float) -> str:
     if score >= 50:
         return "at_risk"
     return "compromised"
+
+
+# Lowest score in the "at_risk" tier, derived from security_tier_from_score()
+# so the threshold lives in one place. calculate_security_score() never goes
+# below it unless there is a HIGH or CRITICAL finding: low and medium findings
+# alone can make a session at risk, never compromised (board, Sprint 50).
+SECURITY_AT_RISK_FLOOR = min(s for s in range(101) if security_tier_from_score(s) == "at_risk")
 
 
 def security_status_from_score(score: float) -> str:

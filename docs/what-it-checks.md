@@ -211,7 +211,9 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
     The **security score** is 100 with no findings and 0 after any critical
     finding. Otherwise each finding takes off its points. Secure is 100, at risk
-    is 50 to 99, compromised is below 50.
+    is 50 to 99, compromised is below 50. Without a high or critical finding the
+    score stops at 50: low and medium findings alone mean at risk, never
+    compromised.
 
     The ranges for the words are 80 and up, 60 to 79, 40 to 59, and below 40.
     `agentwatch themes` lists the sets of words you can choose from.

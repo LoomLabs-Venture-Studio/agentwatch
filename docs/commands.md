@@ -310,7 +310,8 @@ exit code: 0 lets the job continue, anything else fails it.
 
 `check --security` takes the worse of its health result and its security
 result, so one critical security finding exits 2 even when the health score is
-high. When there's nothing to scan (no log found, or a log with no actions in
+high. Only high or critical findings can make a session compromised: low and
+medium findings alone exit 1 at most. When there's nothing to scan (no log found, or a log with no actions in
 it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
 can tell a missing log from a warning; `subagents` exits 3 only when no log is
 found. Exit 1 also means a file they can open but can't parse or don't
