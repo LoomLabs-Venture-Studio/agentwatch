@@ -5792,3 +5792,10 @@ Rules (from Sprints 43-44, see memory): the detection set stays identical to dev
 **Wave 3: suppression (`feature/security-suppress`)**
 - [ ] A suppression file (project `.agentwatch/ignore` or similar, plus user-level) keyed by finding fingerprint/dedup key with a required reason; suppressed findings still listed as suppressed in --json, never silently dropped; `check --security`/`security-scan` exit codes ignore them.
 - [ ] `list-detectors` shows all detectors by default (review: 16 shown, 37 exist).
+
+**Sprint 50 update (2026-11-28).** Wave 1 merged (#255). Wave 2 (#256, allowlist "safe shapes") closed by the board after two adversarial QA rounds found 9 blocking bypasses; after the reverts it changed 1 of 154 local verdicts. Firm rule from now on: no severity-by-command-shape work (third failure after Sprints 43 and 44). Board decisions: Rust dropped (spike deleted), pure-Python scanner prefilter parked. Replacement plan, running in parallel:
+- [ ] `fix/security-score-cap`: low/medium findings alone cap at "at risk" (exit 1); only high/critical can be "compromised" (exit 2)
+- [ ] `fix/security-example-keys`: exact documented example keys and repeated-character dummies are low (salvaged from #256)
+- [ ] `test/security-benign-benchmark`: 30+ synthetic ordinary-work sessions, CI gate critical <= 2% / high <= 10% (xfail until the cap and suppression land); this machine's history stays a stress test
+- [ ] `fix/redact-thrash-evidence`: tool_thrash and stats display text redacted (secret leak found in the #255 audit)
+- [ ] Wave 3 suppression file (after the above)
