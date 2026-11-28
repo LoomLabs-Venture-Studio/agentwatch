@@ -2255,15 +2255,19 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
     )
     click.echo("  " + "\u2500" * 50)
 
+    from agentwatch.detectors.security.secret_scanner import redact_truncate
+
     for tc in calls:
-        cmd_display = tc.command if len(tc.command) <= 60 else tc.command[:57] + "..."
+        # Redact the whole text before cutting (a cut key would not match).
+        cmd = redact_truncate(tc.command, 61)
+        cmd_display = cmd if len(cmd) <= 60 else cmd[:57] + "..."
         click.echo(
             f"  $ {click.style(cmd_display, bold=True)}"
             f"   {_fmt_tokens(tc.total_tokens):>10} tok"
             f"   {_usd(tc.estimated_cost_usd)}"
         )
         if show_prompts and tc.user_prompt:
-            prompt = tc.user_prompt.strip().replace("\n", " ")
+            prompt = redact_truncate(tc.user_prompt.strip().replace("\n", " "), 81)
             if len(prompt) > 80:
                 prompt = prompt[:77] + "..."
             click.echo(
