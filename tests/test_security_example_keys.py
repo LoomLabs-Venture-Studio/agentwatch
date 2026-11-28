@@ -209,6 +209,16 @@ def test_near_misses_keep_develops_severity(text, monkeypatch):
     f"# docs: {AWS_ID}\naws_access_key_id = {REAL_ID}",
     f"{AWS_ID} {REAL_ID}",
 ])
+def test_a_real_key_right_after_an_example_keeps_both_at_develops(text, monkeypatch):
+    # A key-like run on the example's line or the next one: nothing lowered.
+    for actions in _channels(text):
+        assert _scan(actions) == _develop(monkeypatch, actions)
+
+
+@pytest.mark.parametrize("text", [
+    f"# docs: {AWS_ID}\n\n\naws_access_key_id = {REAL_ID}",
+    f"{AWS_ID}\nsee the docs\nnext\n{REAL_ID}",
+])
 def test_the_real_key_keeps_its_severity_under_its_own_fingerprint(text, monkeypatch):
     for actions in _channels(text):
         dev = _develop(monkeypatch, actions)
@@ -236,6 +246,79 @@ def test_a_lowered_example_does_not_hide_a_later_real_secret_in_the_window():
     buf2 = ActionBuffer()
     buf2.add(_action(0, {"command": f"echo {AWS_ID}"}))
     assert det.check(buf2).severity == Severity.LOW
+
+
+REAL_LATER = [
+    "curl -H 'Authorization: token " + REAL_GHP + "'",
+    f"export AWS_ACCESS_KEY_ID={REAL_ID}",
+    "mysql -p password='correcthorsebattery'",
+    "curl -H 'x: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dGhpc2lzYXNpZ25hdHVyZTEyMw'",
+    "export AWS_SECRET_ACCESS_KEY",
+]
+
+
+def _secret_in(found: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {k: v for k, v in found.items() if not k.startswith("secret_leak|")}
+
+
+@pytest.mark.parametrize("later", REAL_LATER)
+def test_an_example_write_does_not_mask_a_later_real_command(later, monkeypatch):
+    actions = [
+        {"tool_name": "Write", "tool_type": "WRITE", "file_path": "n.md", "outgoing_data": AWS_ID},
+        {"command": later},
+    ]
+    dev = _secret_in(_develop(monkeypatch, actions))
+    assert dev == {"secret_in_output": ["critical"]}
+    assert _secret_in(_scan(actions)) == dev
+
+
+@pytest.mark.parametrize("later", REAL_LATER)
+def test_an_example_output_does_not_mask_a_real_command_on_one_action(later, monkeypatch):
+    actions = [{"tool_name": "Bash", "outgoing_data": AWS_ID, "command": later}]
+    dev = _secret_in(_develop(monkeypatch, actions))
+    assert dev == {"secret_in_output": ["critical"]}
+    assert _secret_in(_scan(actions)) == dev
+
+
+def test_examples_in_both_signals_are_low():
+    actions = [
+        {"tool_name": "Write", "tool_type": "WRITE", "file_path": "n.md", "outgoing_data": AWS_ID},
+        {"command": f"echo {AWS_SECRET_2} AKIA" + "0" * 16},
+    ]
+    assert _secret_in(_scan(actions)) == {"secret_in_output": ["low"]}
+
+
+REAL_SECRET = "Zq8vR2sT5uW7yA1bC3dE/" "5fG7hJ9kL1mN3pQ5rS7"
+SEPARATORS = [",", ";", " ", "\n", "\t", "', '", '","', "|", "/"]
+
+
+@pytest.mark.parametrize("sep", SEPARATORS)
+@pytest.mark.parametrize("head", [f"aws_secret_access_key={AWS_SECRET}", AWS_SECRET, AWS_ID])
+def test_a_real_secret_right_after_an_example_keeps_develops_severity(head, sep, monkeypatch):
+    text = head + sep + REAL_SECRET
+    for actions in _channels(text):
+        assert _scan(actions) == _develop(monkeypatch, actions), repr(text)
+        assert all("low" not in s for s in _scan(actions).values()), repr(text)
+
+
+@pytest.mark.parametrize("text", [
+    f"aws_access_key_id = {AWS_ID}\nsecret = {REAL_SECRET}",
+    f'{{"aws_secret_access_key": ["{AWS_SECRET}", "{REAL_SECRET}"]}}',
+])
+def test_a_real_secret_on_the_next_line_or_in_the_list_keeps_develops(text, monkeypatch):
+    for actions in _channels(text):
+        assert _scan(actions) == _develop(monkeypatch, actions)
+        assert all("low" not in s for s in _scan(actions).values())
+
+
+@pytest.mark.parametrize("text", [
+    f"[default]\naws_access_key_id = {AWS_ID}\naws_secret_access_key = {AWS_SECRET}\n",
+    f"AWS_ACCESS_KEY_ID={AWS_ID} AWS_SECRET_ACCESS_KEY={AWS_SECRET} pytest tests/test_s3.py",
+])
+def test_names_and_other_examples_after_an_example_still_lower(text):
+    for actions in _channels(text):
+        found = _scan(actions)
+        assert found and all(s == ["low"] * len(s) for s in found.values()), found
 
 
 def test_a_bare_name_keeps_its_severity():

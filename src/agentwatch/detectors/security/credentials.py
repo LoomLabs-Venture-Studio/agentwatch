@@ -145,28 +145,27 @@ class SecretInOutputDetector(SecurityDetector):
                 caps.append(cap)
         return examples.all_lowered(caps)
 
-    def _finding(self, action) -> tuple[str, Severity] | None:
-        """(signal, severity) this action raises on its own: output first,
-        else the command."""
+    def _findings(self, action) -> list[tuple[str, Severity | None]]:
+        """(signal, cap) for each text of this action that matches: the
+        output, then the command."""
+        out = []
         if action.outgoing_data and self._pattern.search(action.outgoing_data):
-            return "secret_in_output", examples.capped(
-                Severity.CRITICAL, self._cap(action.outgoing_data))
+            out.append(("secret_in_output", self._cap(action.outgoing_data)))
         if action.command and self._pattern.search(action.command):
-            return "secret_in_command", examples.capped(
-                Severity.HIGH, self._cap(action.command))
-        return None
+            out.append(("secret_in_command", self._cap(action.command)))
+        return out
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        found = [(a, f) for a in buffer.last(5) if (f := self._finding(a)) is not None]
+        found = [(a, f) for a in buffer.last(5) for f in self._findings(a)]
         if not found:
             return None
-        # The signal is the first match's, as before; its severity is the
-        # worst of that signal in the window, so a lowered example never
-        # hides a later real secret (both share the signal's dedup key).
-        action, (signal, severity) = found[0]
-        for a, (sig, sev) in found[1:]:
-            if sig == signal and examples.rank(sev) > examples.rank(severity):
-                action, severity = a, sev
+        # The action and signal are the first match's, as on develop (output
+        # before command), at develop's severity, unless EVERY match in the
+        # window, of either signal, is an example or a dummy: one real secret
+        # anywhere in the window keeps develop's warning exactly.
+        action, (signal, _) = found[0]
+        default = Severity.CRITICAL if signal == "secret_in_output" else Severity.HIGH
+        severity = examples.capped(default, examples.all_lowered(cap for _, (_, cap) in found))
         if signal == "secret_in_output":
             return Warning(
                 category=self.category,

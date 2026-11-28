@@ -75,12 +75,46 @@ def bounded(text: str, start: int, end: int) -> bool:
     )
 
 
+# A key-like run after an example: base64(url) characters. "=" splits runs,
+# so NAME=value is two runs. Linear (one pass, no nesting).
+_KEY_RUN = re.compile(r"[A-Za-z0-9+/_-]{16,}")
+# How far past the value is looked at: the rest of its line and the next
+# line, at most this many characters (bounds the work per match).
+LOOKAHEAD = 512
+
+
+def _real_key_after(text: str, end: int) -> bool:
+    """A run of 16+ key characters, with a letter and a digit, that is not
+    itself an example or a dummy, in the rest of the value's line or the
+    next line: a real key may follow the example (EXAMPLE,<real key>), and
+    no other pattern may report it. A plain name (AWS_SECRET_ACCESS_KEY, a
+    path without digits) has no digit and does not count."""
+    stop = min(len(text), end + LOOKAHEAD)
+    nl = text.find("\n", end, stop)
+    if nl >= 0:
+        nl2 = text.find("\n", nl + 1, stop)
+        if nl2 >= 0:
+            stop = nl2
+    for m in _KEY_RUN.finditer(text, end, stop):
+        run = m.group(0)
+        if (
+            any(c.isdigit() for c in run)
+            and any(c.isalpha() for c in run)
+            and not dummy_secret(run)
+        ):
+            return True
+    return False
+
+
 def lowered(text: str, start: int, end: int) -> Severity | None:
-    """LOW if text[start:end] is a whole example or dummy value, else None
-    (keep the finding's own severity)."""
+    """LOW if text[start:end] is a whole example or dummy value with no
+    real-looking key right after it, else None (keep the finding's own
+    severity)."""
     if start >= end or not bounded(text, start, end):
         return None
-    return Severity.LOW if dummy_secret(text[start:end]) else None
+    if not dummy_secret(text[start:end]) or _real_key_after(text, end):
+        return None
+    return Severity.LOW
 
 
 _RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
