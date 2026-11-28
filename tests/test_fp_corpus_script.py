@@ -64,6 +64,26 @@ def _action(**kw):
                   tool_type=ToolType.READ, success=True, **kw)
 
 
+def test_corpus_option_scans_a_directory(tmp_path, capsys):
+    """--corpus DIR scans every *.jsonl under DIR and reports the rates."""
+    fc = _load()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.jsonl").write_bytes(FIXTURE.read_bytes())
+    (tmp_path / "notes.txt").write_text("not a log", encoding="utf-8")
+    assert fc.main(["--corpus", str(tmp_path), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["logs"] == 1 and out["subagent_logs"] == 0
+    assert out["rates"] == {"sessions": 1, "critical_pct": 100.0, "high_pct": 0.0}
+
+
+def test_rates_empty_and_mixed():
+    fc = _load()
+    empty = {"critical": 0, "high": 0, "medium": 0, "low": 0, "none": 0}
+    assert fc.rates(empty) == {"sessions": 0, "critical_pct": 0.0, "high_pct": 0.0}
+    r = fc.rates({"critical": 1, "high": 2, "medium": 0, "low": 0, "none": 5})
+    assert r == {"sessions": 8, "critical_pct": 12.5, "high_pct": 25.0}
+
+
 def test_redacted_before_cut_no_key_body_in_evidence():
     """The evidence window must never cut a key before redaction (QA, PR
     #255): each gap puts the 40-char cut at a different spot in the key."""

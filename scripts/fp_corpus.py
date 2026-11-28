@@ -20,11 +20,19 @@ detector's own pattern list (imported, not copied) against the action the
 finding came from; secret_leak uses its secret_type@channel. The scan itself
 is never changed by this attribution.
 
-Read-only and local: nothing is written. Evidence comes from real
-transcripts, so never paste ``--examples`` output into a commit, issue or PR.
+With ``--corpus DIR``, every ``*.jsonl`` under DIR is scanned instead (no
+subagent split): e.g. the committed synthetic ordinary-work corpus
+``tests/fixtures/benign_sessions/`` (``scripts/gen_benign_sessions.py``).
+Every run also prints the share of sessions whose worst finding is critical
+and high (the 1.0 target: <= 2% critical, <= 10% high).
+
+Read-only and local: nothing is written. Evidence from local transcripts is
+real, so never paste ``--examples`` output from them into a commit, issue or
+PR (the synthetic corpus's evidence is fine to share).
 
 Usage (from the repo root, in a dev venv):
     python scripts/fp_corpus.py [--examples 3] [--json] [--no-subagents] [--jobs N]
+    python scripts/fp_corpus.py --corpus tests/fixtures/benign_sessions [--json]
 """
 
 from __future__ import annotations
@@ -245,6 +253,21 @@ def session_logs(include_subagents: bool) -> list[tuple[Path, bool]]:
     return out
 
 
+def corpus_logs(root: Path) -> list[tuple[Path, bool]]:
+    """Every *.jsonl under *root*, sorted; none counted as a subagent log."""
+    return [(p, False) for p in sorted(root.rglob("*.jsonl"))]
+
+
+def rates(worst: dict) -> dict:
+    """% of scanned sessions (exit 0-2) whose worst finding is critical / high."""
+    n = sum(worst.values())
+
+    def pct(k: str) -> float:
+        return round(100.0 * worst[k] / n, 1) if n else 0.0
+
+    return {"sessions": n, "critical_pct": pct("critical"), "high_pct": pct("high")}
+
+
 def run(logs: list[tuple[Path, bool]], examples: int, jobs: int | None) -> list[dict]:
     paths = [str(p) for p, _ in logs]
     if len(paths) >= 8 and jobs != 1:
@@ -308,6 +331,7 @@ def summarize(results: list[dict], examples: int) -> dict:
         -r["sessions"], r["signal"], r["rule"],
     ))
     main = [r for r in results if not r["subagent"]]
+    worst_all = worst(results)
     return {
         "schema": 1,
         "logs": len(results),
@@ -318,8 +342,9 @@ def summarize(results: list[dict], examples: int) -> dict:
             "main": dist(main),
             "subagent": dist([r for r in results if r["subagent"]]),
         },
+        "rates": rates(worst_all),
         "worst_severity": {
-            "all": worst(results),
+            "all": worst_all,
             "main": worst(main),
             "subagent": worst([r for r in results if r["subagent"]]),
         },
@@ -332,6 +357,8 @@ def render(summary: dict) -> str:
     lines = [
         f"Scanned {summary['logs']} logs "
         f"({summary['main_sessions']} sessions, {summary['subagent_logs']} subagent logs)",
+        f"Worst finding critical: {summary['rates']['critical_pct']}% of "
+        f"{summary['rates']['sessions']} sessions; high: {summary['rates']['high_pct']}%",
         "",
         "Exit codes (0 secure, 1 at risk, 2 compromised, 3 nothing to scan):",
     ]
@@ -361,10 +388,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="JSON output")
     ap.add_argument("--no-subagents", action="store_true", help="skip subagent logs")
     ap.add_argument("--jobs", type=int, default=None, help="worker processes (1 = serial)")
+    ap.add_argument("--corpus", type=Path, default=None, metavar="DIR",
+                    help="scan every *.jsonl under DIR instead of local Claude Code history")
     args = ap.parse_args(argv)
 
     examples = max(args.examples, 0)
-    logs = session_logs(include_subagents=not args.no_subagents)
+    if args.corpus is not None:
+        if not args.corpus.is_dir():
+            ap.error(f"--corpus: not a directory: {args.corpus}")
+        logs = corpus_logs(args.corpus)
+    else:
+        logs = session_logs(include_subagents=not args.no_subagents)
     summary = summarize(run(logs, examples, args.jobs), examples)
     print(json.dumps(summary, indent=2) if args.json else render(summary))
     return 0
