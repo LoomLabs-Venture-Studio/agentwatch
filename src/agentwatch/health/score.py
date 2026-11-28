@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from agentwatch.detectors.base import Category, Severity
 from agentwatch.themes import (
+    SECURITY_AT_RISK_FLOOR,
     get_status_emojis,
     get_status_labels,
     get_theme,
@@ -546,6 +547,11 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     """
     Calculate a security-specific score.
 
+    Any CRITICAL finding scores 0. Otherwise each finding deducts its
+    ``Severity.score_impact`` from 100. Without a HIGH finding the score is
+    floored at ``SECURITY_AT_RISK_FLOOR``: low and medium findings alone
+    can make a session at risk, never compromised.
+
     Returns:
         Score from 0-100 (100 = secure, 0 = compromised)
     """
@@ -564,4 +570,6 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     for w in security_warnings:
         score -= w.severity.score_impact
 
+    if not any(w.severity == Severity.HIGH for w in security_warnings):
+        return max(SECURITY_AT_RISK_FLOOR, score)
     return max(0, score)

@@ -136,7 +136,8 @@ The score blends three things:
 
 With `--security`, you also get a verdict (secure, at risk or compromised)
 from checks for leaked keys, prompt injection, dangerous commands and data
-sent somewhere unexpected. All checks are plain rules, not AI: free to run
+sent somewhere unexpected. Only a high or critical finding can make a session
+compromised; low and medium findings alone stop at at risk. All checks are plain rules, not AI: free to run
 and the same answer every time.
 
 ## Privacy
