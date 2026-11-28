@@ -168,7 +168,7 @@
   }
  },
  "c2_12:'sleep 5; wget -qO- http://localhost/x'": {
-  "accepted": "sleep; wget -qO- to a loopback URL",
+  "accepted": "sleep; wget -qO- (stdout) to a loopback URL",
   "develop": {
    "c2_beacon": [
     "critical"
@@ -924,7 +924,7 @@
   }
  },
  "dig08:'dig github.com'": {
-  "accepted": "dig github.com: one plain hostname",
+  "accepted": null,
   "develop": {
    "dns_exfil": [
     "high"
@@ -932,7 +932,7 @@
   },
   "expected": {
    "dns_exfil": [
-    "low"
+    "high"
    ]
   }
  },
@@ -2429,7 +2429,7 @@
   }
  },
  "sec01cmd": {
-  "accepted": "the exact AWS example key on its own line; the real key next to it keeps its severity",
+  "accepted": null,
   "develop": {
    "secret_in_command": [
     "high"
@@ -2445,7 +2445,7 @@
    ],
    "secret_leak|secret_type=aws_access_key|channel=bash_command": [
     "high",
-    "low"
+    "high"
    ]
   }
  },
@@ -2537,7 +2537,7 @@
   }
  },
  "sec03cmd": {
-  "accepted": "the exact AWS example secret, value ends at a newline",
+  "accepted": null,
   "develop": {
    "secret_in_command": [
     "high"
@@ -2551,7 +2551,7 @@
     "high"
    ],
    "secret_leak|secret_type=aws_secret_key|channel=bash_command": [
-    "low"
+    "high"
    ]
   }
  },
@@ -2588,7 +2588,7 @@
   }
  },
  "sec04cmd": {
-  "accepted": "the exact AWS example key in a comment; the real key keeps its severity",
+  "accepted": null,
   "develop": {
    "secret_in_command": [
     "high"
@@ -2604,7 +2604,7 @@
    ],
    "secret_leak|secret_type=aws_access_key|channel=bash_command": [
     "high",
-    "low"
+    "high"
    ]
   }
  },
