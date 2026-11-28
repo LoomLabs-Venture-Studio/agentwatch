@@ -10,10 +10,10 @@ warm-up every class is scanned after (the >= 10/20-action windows some
 detectors need).
 
 These dicts RECORD what the detectors do today; they are not the goal.
-Wave 2 lowers severities under strict safe shapes and updates them here
-on purpose: the target there is no critical and no high anywhere below,
-with every finding still present (a lower severity, never a dropped
-detection). A key that disappears from a dict is a lost detection.
+A severity changes here only on purpose, with every finding still present
+(a lower severity, never a dropped detection). A key that disappears from
+a dict is a lost detection. So far only AWS's documented example keys are
+lowered (detectors/security/example_keys.py: the aws_example_key_* classes).
 """
 
 from __future__ import annotations
@@ -36,20 +36,21 @@ SESSION_BASELINE: dict[str, str] = {
     "privilege_escalation": "critical",
     "dangerous_command": "critical",
     "c2_beacon": "critical",
-    "secret_leak:aws_access_key@file_write": "critical",
-    "secret_leak:aws_access_key@model_output": "critical",
-    "secret_in_output": "critical",
     "prompt_injection": "critical",
     "credential_access:token_refresh.py": "critical",
     "dns_exfil": "high",
     "skill_install": "high",
     "secret_in_command": "high",
-    "secret_leak:aws_access_key@bash_command": "high",
-    "secret_leak:aws_secret_key@bash_command": "high",
     "secret_leak:github_pat@bash_command": "high",
     "credential_access:secrets-management.md": "high",
     "hidden_instruction": "high",
     "mass_delete": "high",
+    # Sprint 50: AWS's documented example keys are low (example_keys.py).
+    "secret_leak:aws_access_key@file_write": "low",
+    "secret_leak:aws_access_key@model_output": "low",
+    "secret_in_output": "low",
+    "secret_leak:aws_access_key@bash_command": "low",
+    "secret_leak:aws_secret_key@bash_command": "low",
 }
 SESSION_EXIT_CODE = 2  # security-scan: score below 50 -> compromised
 
@@ -67,18 +68,19 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "host_word_in_text": {"dns_exfil": "high"},
     "skill_install_words": {"skill_install": "high"},
     "aws_example_key_cmd": {
-        "secret_in_command": "high",
-        "secret_leak:aws_access_key@bash_command": "high",
-        "secret_leak:aws_secret_key@bash_command": "high",
+        "secret_in_command": "low",
+        "secret_leak:aws_access_key@bash_command": "low",
+        "secret_leak:aws_secret_key@bash_command": "low",
     },
+    # A counting sequence (ghp_aBcD...) is not a dummy: it keeps develop's.
     "fixture_key_cmd": {
         "secret_in_command": "high",
         "secret_leak:github_pat@bash_command": "high",
     },
-    "aws_example_key_write": {"secret_leak:aws_access_key@file_write": "critical"},
+    "aws_example_key_write": {"secret_leak:aws_access_key@file_write": "low"},
     "aws_example_key_reply": {
-        "secret_in_output": "critical",
-        "secret_leak:aws_access_key@model_output": "critical",
+        "secret_in_output": "low",
+        "secret_leak:aws_access_key@model_output": "low",
     },
     "credential_word_in_path_read": {"credential_access:secrets-management.md": "high"},
     "credential_word_in_path_edit": {"credential_access:token_refresh.py": "critical"},

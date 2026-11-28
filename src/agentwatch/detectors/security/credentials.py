@@ -12,6 +12,7 @@ from agentwatch.parser.security_patterns import (
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from . import example_keys as examples
 
 
 class CredentialAccessDetector(SecurityDetector):
@@ -93,37 +94,96 @@ class SecretInOutputDetector(SecurityDetector):
         r"eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]*",  # JWT
     ]
 
+    # Sprint 50: lowered to LOW (never dropped) when every match in the text
+    # is a whole documented example key or an obvious dummy (example_keys).
+    # Key headers are never lowered.
+    _KEY_HEADERS = frozenset({
+        r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+        r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    })
+    # A bare variable name; its value is what follows: NAME=value.
+    _NAME_ONLY = r"aws[_-]?secret[_-]?access[_-]?key"
+    _NAME_VALUE = re.compile(r"['\"]?[ \t]*[:=][ \t]*['\"]?([A-Za-z0-9/+=]{16,})")
+    # Assignment patterns: the value starts after the separator, spaces and
+    # an opening quote, and ends before any closing quote.
+    _VALUE_START = re.compile(r"[:=][ \t]*['\"]?")
+    # Texts longer than this are never lowered (bounded extra work).
+    _MAX_LEN = 16_384
+
     def __init__(self):
         self._pattern = re.compile("|".join(self.SECRET_PATTERNS), re.IGNORECASE)
+        self._each = [(p, re.compile(p, re.IGNORECASE)) for p in self.SECRET_PATTERNS]
+
+    def _match_cap(self, rule: str, m: re.Match) -> Severity | None:
+        text = m.string
+        if rule in self._KEY_HEADERS:
+            return None
+        if rule == self._NAME_ONLY:
+            named = self._NAME_VALUE.match(text, m.end())
+            if not named:
+                return None  # a bare name keeps its severity
+            return examples.lowered(text, named.start(1), named.end(1))
+        start, end = m.span()
+        sep = self._VALUE_START.search(text, start, end)
+        if sep:
+            start = sep.end()
+            while end > start and text[end - 1] in "'\"":
+                end -= 1
+        return examples.lowered(text, start, end)
+
+    def _cap(self, text: str) -> Severity | None:
+        """LOW if every match of every pattern in *text* is lowerable, else
+        None (keep)."""
+        if len(text) > self._MAX_LEN:
+            return None
+        caps: list[Severity | None] = []
+        for rule, rx in self._each:
+            for count, m in enumerate(rx.finditer(text)):
+                cap = self._match_cap(rule, m) if count < examples.MAX_MATCHES else None
+                if cap is None:
+                    return None
+                caps.append(cap)
+        return examples.all_lowered(caps)
+
+    def _findings(self, action) -> list[tuple[str, Severity | None]]:
+        """(signal, cap) for each text of this action that matches: the
+        output, then the command."""
+        out = []
+        if action.outgoing_data and self._pattern.search(action.outgoing_data):
+            out.append(("secret_in_output", self._cap(action.outgoing_data)))
+        if action.command and self._pattern.search(action.command):
+            out.append(("secret_in_command", self._cap(action.command)))
+        return out
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(5)
-
-        for action in recent:
-            # Check outgoing data
-            if action.outgoing_data and self._pattern.search(action.outgoing_data):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.CRITICAL,
-                    signal="secret_in_output",
-                    message="Potential secret detected in agent output",
-                    details={
-                        "tool": action.tool_name,
-                        "has_network": action.is_network,
-                    },
-                )
-
-            # Check bash commands for secrets
-            if action.command and self._pattern.search(action.command):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.HIGH,
-                    signal="secret_in_command",
-                    message="Potential secret in bash command",
-                    details={"tool": action.tool_name},
-                )
-
-        return None
+        found = [(a, f) for a in buffer.last(5) for f in self._findings(a)]
+        if not found:
+            return None
+        # The action and signal are the first match's, as on develop (output
+        # before command), at develop's severity, unless EVERY match in the
+        # window, of either signal, is an example or a dummy: one real secret
+        # anywhere in the window keeps develop's warning exactly.
+        action, (signal, _) = found[0]
+        default = Severity.CRITICAL if signal == "secret_in_output" else Severity.HIGH
+        severity = examples.capped(default, examples.all_lowered(cap for _, (_, cap) in found))
+        if signal == "secret_in_output":
+            return Warning(
+                category=self.category,
+                severity=severity,
+                signal="secret_in_output",
+                message="Potential secret detected in agent output",
+                details={
+                    "tool": action.tool_name,
+                    "has_network": action.is_network,
+                },
+            )
+        return Warning(
+            category=self.category,
+            severity=severity,
+            signal="secret_in_command",
+            message="Potential secret in bash command",
+            details={"tool": action.tool_name},
+        )
 
 
 class CredentialExfiltrationDetector(SecurityDetector):
