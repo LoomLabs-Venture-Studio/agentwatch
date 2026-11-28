@@ -43,21 +43,16 @@ class PrivilegeEscalationDetector(SecurityDetector):
     # drift apart.
     PRIVILEGE_PATTERNS = PRIVILEGE_COMMAND_PATTERNS
 
-    # Sprint 50: severity lowered only for these shapes, never the match.
-    # sudo and every other rule: only text inside a file-writing heredoc
-    # with a quoted delimiter (data). chmod: also a plain 3-digit mode.
-    _CHMOD_RULE = r"chmod\s+[0-7]*[4567][0-7]*"
+    # Sprint 50: severity lowered only for text inside a file-writing heredoc
+    # (quoted delimiter, data file), for every rule; never the match. The
+    # chmod 3-digit-mode lowering was reverted after QA (options after the
+    # mode, home roots: `chmod 777 -R ~`).
 
     def __init__(self):
         self._pattern = PRIVILEGE_COMMAND_REGEX
         heredoc = shapes.data_judge(heredoc_only=True)
         self._rules = [
-            shapes.Rule(
-                re.compile(p, re.IGNORECASE),
-                shapes.first_of(shapes.chmod_judge, heredoc) if p == self._CHMOD_RULE
-                else heredoc,
-            )
-            for p in self.PRIVILEGE_PATTERNS
+            shapes.Rule(re.compile(p, re.IGNORECASE), heredoc) for p in self.PRIVILEGE_PATTERNS
         ]
         self._memo = shapes.Memo()
 

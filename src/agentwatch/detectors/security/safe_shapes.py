@@ -2,7 +2,7 @@
 
 The security detectors match broad regexes; on real sessions most of their
 critical/high findings were ordinary dev work (``rm -rf /tmp/build``,
-``chmod 644 README.md``, a heredoc that writes test data, AWS's documented
+a heredoc that writes notes, AWS's documented
 example key). This module recognises those cases so a detector can report
 the same finding (same signal, same dedup key) at a LOWER severity.
 
@@ -330,15 +330,16 @@ def build_path(word: str) -> bool:
     return all(_NAMED_COMP_RE.fullmatch(c) for c in comps[1:])
 
 
-# Files a heredoc or `echo >` may write as plain data: data and docs
-# extensions only. Never code (.py: conftest.py, setup.py, sitecustomize.py;
-# .js, .sh ...), never config that runs code (package.json, composer.json,
-# tox.ini, Makefile, *.pth), never under node_modules, and no hidden file or
-# directory anywhere in the path (.bashrc, .git/hooks, .github/workflows).
-DATA_EXTS = frozenset({
-    "md", "markdown", "txt", "rst", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml",
-})
-_CODE_JSON = frozenset({"package.json", "composer.json"})
+# Files a heredoc or `echo >` may write as plain data: .md, .txt, .csv and
+# .log only. Never code, never config (json/yaml run commands: compose,
+# lefthook, Taskfile, CI), never an agent instruction file (CLAUDE.md,
+# AGENTS.md, GEMINI.md, SKILL.md) or anything under a directory agents load
+# instructions from (skills/, commands/, agents/; .claude/, .cursor/,
+# .github/ are hidden and refused anyway), never under node_modules, and no
+# hidden file or directory anywhere in the path.
+DATA_EXTS = frozenset({"md", "txt", "csv", "log"})
+_AGENT_FILES = frozenset({"claude.md", "agents.md", "gemini.md", "skill.md"})
+_AGENT_DIRS = frozenset({"skills", "commands", "agents", "node_modules"})
 
 
 def _user_path_rest(path: str) -> str | None:
@@ -358,25 +359,16 @@ def _user_path_rest(path: str) -> str | None:
 def data_path(path: str) -> bool:
     rest = _user_path_rest(path)
     comps = None if rest is None else _components(rest)
-    if comps is None or any(c.startswith(".") or c == "node_modules" for c in comps):
+    if comps is None or any(c.startswith(".") or c.lower() in _AGENT_DIRS for c in comps):
         return False
-    name = comps[-1]
+    name = comps[-1].lower()
     dot = name.rfind(".")
-    return (
-        dot > 0 and name[dot + 1 :].lower() in DATA_EXTS and name.lower() not in _CODE_JSON
-    )
+    return dot > 0 and name[dot + 1 :] in DATA_EXTS and name not in _AGENT_FILES
 
 
 # ---------------------------------------------------------------------------
 # The analysed command
 # ---------------------------------------------------------------------------
-
-# Bash reserved words: a segment starting with one is part of a compound
-# command (a loop, a condition), never a simple command.
-RESERVED = frozenset({
-    "if", "then", "else", "elif", "fi", "case", "esac", "for", "select",
-    "while", "until", "do", "done", "in", "function", "time", "coproc",
-})
 
 # Programs whose arguments are only ever data: they never run code taken
 # from an argument and never write a file an argument names (beyond what
@@ -616,15 +608,13 @@ def _data_segment(seg: Segment) -> bool:
 
 def trusted_segment(seg: Segment) -> bool:
     """A simple command of one of the trusted shapes: a data-program
-    command, a shaped rm or chmod, `sleep N`, a loopback fetch, a plain
-    dig, a pytest run of test paths."""
+    command, a shaped rm, `sleep N`, a loopback fetch, a pytest run of test
+    paths."""
     return (
         _data_segment(seg)
         or rm_segment_safe(seg, allow_build=True)
-        or chmod_segment_safe(seg)
         or _sleep_segment(seg)
         or loopback_fetch(seg)
-        or dig_segment_safe(seg)
         or pytest_segment(seg)
     )
 
@@ -723,58 +713,6 @@ def rm_judge(command: Command, m: re.Match) -> Severity | None:
     return Severity.MEDIUM if rm_segment_safe(seg, allow_build=False) else None
 
 
-# -- chmod -------------------------------------------------------------------
-
-_CHMOD_FLAG_RE = re.compile(r"-[Rvcf]+")
-_MODE3_RE = re.compile(r"[0-7]{3}")
-
-
-def _chmod_target(word: str) -> bool:
-    """A user path (relative, ~, ~/..., /tmp, /home, /Users) with no hidden
-    component anywhere (~/.ssh, ~/.bashrc, .git/hooks keep their severity)."""
-    if word == "~":
-        return True
-    rest = _user_path_rest(word)
-    comps = None if rest is None else _components(rest)
-    return comps is not None and not any(c.startswith(".") for c in comps)
-
-
-def chmod_segment_safe(seg: Segment) -> bool:
-    """`chmod NNN target...`: exactly three octal digits (no setuid, setgid
-    or sticky bit), -R/-v/-c/-f flags, user paths only, no redirection."""
-    argv = seg.argv
-    if len(argv) < 3 or argv[0].kind != "word" or argv[0].text != "chmod" or seg.redirects:
-        return False
-    if argv[1].kind != "word" or not _MODE3_RE.fullmatch(argv[1].text):
-        return False
-    targets = 0
-    for t in argv[2:]:
-        if t.kind != "word":
-            return False
-        if t.text.startswith("-"):
-            if not _CHMOD_FLAG_RE.fullmatch(t.text):
-                return False
-            continue
-        if not _chmod_target(t.text):
-            return False
-        targets += 1
-    return targets > 0
-
-
-def chmod_judge(command: Command, m: re.Match) -> Severity | None:
-    """A shaped chmod (``chmod_segment_safe``) in a command whose every
-    segment is trusted: low."""
-    if not command.all_trusted:
-        return None
-    seg = command.segment_at(m.start())
-    if seg is None:
-        return None
-    argv = seg.argv
-    if len(argv) < 2 or argv[0].start != m.start() or m.end() != argv[1].end:
-        return None
-    return Severity.LOW if chmod_segment_safe(seg) else None
-
-
 # -- python socket ----------------------------------------------------------
 
 _PYTEST_FLAG = re.compile(r"-[qxvsl]+|--tb=(?:short|long|line|no)|--maxfail=[0-9]{1,4}")
@@ -783,9 +721,9 @@ _PYTHONS = frozenset({"python", "python3"})
 
 
 def pytest_segment(seg: Segment) -> bool:
-    """`python[3] -m pytest` with test paths/node ids, -k/-m word
-    expressions and a few output flags only (no -p plugin, no -c config,
-    no quoted argument)."""
+    """`python[3] -m pytest` with relative test paths/node ids inside the
+    project (no /, ~ or ..), -k/-m word expressions and a few output flags
+    only (no -p plugin, no -c config, no quoted argument)."""
     argv = seg.argv
     if seg.redirects or len(argv) < 3 or any(t.kind != "word" for t in argv):
         return False
@@ -802,7 +740,7 @@ def pytest_segment(seg: Segment) -> bool:
         if w.startswith("-"):
             if not _PYTEST_FLAG.fullmatch(w):
                 return False
-        elif not _PYTEST_ARG.fullmatch(w):
+        elif not _PYTEST_ARG.fullmatch(w) or w.startswith("/") or ".." in w:
             return False
         k += 1
     return True
@@ -917,7 +855,21 @@ def loopback_fetch(seg: Segment) -> bool:
             return False
         urls += 1
         k += 1
+    if not curl and not _wget_no_file(argv):
+        return False  # wget saves the response to a file by default
     return urls > 0
+
+
+def _wget_no_file(argv: list[Tok]) -> bool:
+    """wget writes to stdout or /dev/null (-O-, -qO-, -O -, -O /dev/null) or
+    only checks (--spider)."""
+    words = [t.text for t in argv]
+    if any(w in ("-O-", "-qO-", "--spider") for w in words):
+        return True
+    return any(
+        w == "-O" and words[k + 1 : k + 2] in (["-"], ["/dev/null"])
+        for k, w in enumerate(words)
+    )
 
 
 def _sleep_segment(seg: Segment) -> bool:
@@ -946,59 +898,6 @@ def sleep_fetch_judge(command: Command, m: re.Match) -> Severity | None:
             return None
         return Severity.MEDIUM if loopback_fetch(fetch) else None
     return None
-
-
-# -- dig ---------------------------------------------------------------------
-
-_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?")
-_HEX_LABEL = re.compile(r"[0-9a-f]+")
-
-
-def _plain_hostname(word: str) -> bool:
-    """At most 3 labels of at most 15 lower-case letters, digits and
-    hyphens; a label of 8+ chars must not look like data (all hex, or more
-    than 2 digits). github.com and registry.npmjs.org pass; hex, base32 and
-    token-like labels do not."""
-    labels = word[:-1].split(".") if word.endswith(".") else word.split(".")
-    if not 2 <= len(labels) <= 3:
-        return False
-    for label in labels:
-        if not _LABEL_RE.fullmatch(label):
-            return False
-        if len(label) >= 8 and (
-            _HEX_LABEL.fullmatch(label) or sum(ch.isdigit() for ch in label) > 2
-        ):
-            return False
-    return True
-
-
-def dig_segment_safe(seg: Segment) -> bool:
-    argv = seg.argv
-    if seg.redirects or not argv or argv[0].text != "dig":
-        return False
-    hosts = 0
-    for t in argv[1:]:
-        if t.kind != "word":
-            return False
-        if t.text == "+short":
-            continue
-        if not _plain_hostname(t.text):
-            return False
-        hosts += 1
-    return hosts == 1
-
-
-def dig_judge(command: Command, m: re.Match) -> Severity | None:
-    """`dig [+short] host.name` (``_plain_hostname``) in a command whose
-    every segment is trusted: low."""
-    if not command.all_trusted:
-        return None
-    seg = command.segment_at(m.start())
-    if seg is None or seg.end_op in ("|", "&"):
-        return None
-    if not seg.argv or seg.argv[0].start != m.start() or m.end() > seg.end:
-        return None
-    return Severity.LOW if dig_segment_safe(seg) else None
 
 
 # -- skill install split over segments ---------------------------------------
@@ -1117,10 +1016,10 @@ def dummy_secret(value: str) -> bool:
 
 
 # A key body: a base64 run of 16+ chars ANYWHERE after the BEGIN line once
-# whitespace (and JSON \\n/\\r/\\t escapes) is removed, so padding, short
-# wrapped lines and space-separated groups still count as a body.
+# whitespace, JSON \\n/\\r/\\t escapes, dots and dashes are removed, so
+# padding, short wrapped lines and separated groups still count as a body.
 _KEY_BODY_RUN = re.compile(r"[A-Za-z0-9+/=]{16}")
-_KEY_SPACE = re.compile(r"\s+|\\[nrt]")
+_KEY_SPACE = re.compile(r"[\s.-]+|\\[nrt]")
 
 
 def key_header_without_body(text: str, header_end: int) -> bool:
@@ -1129,17 +1028,17 @@ def key_header_without_body(text: str, header_end: int) -> bool:
     return _KEY_BODY_RUN.search(_KEY_SPACE.sub("", text[header_end:])) is None
 
 
-# Characters a key value can continue with: an example glued to more key
-# characters (AKIAIOSFODNN7EXAMPLE + a real key) is not the example. `=`
-# only ends a value (base64 padding); before one it is the assignment.
-_KEY_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_-"
-)
+# What may stand right before and right after a whole value: an allowlist.
+# An example glued to anything else (more key characters, a dot, a
+# zero-width space, %2F ...) is not the example.
+_VALUE_BEFORE = frozenset(" \t\r\n'\"`=:([{<,;")
+_VALUE_AFTER = frozenset(" \t\r\n'\"`,;)]}>")
 
 
 def bounded(text: str, start: int, end: int) -> bool:
-    """[start, end) is a whole value: no key character right before it, and
-    no key character or padding right after it."""
-    return (start == 0 or text[start - 1] not in _KEY_CHARS) and (
-        end >= len(text) or (text[end] not in _KEY_CHARS and text[end] != "=")
+    """[start, end) is a whole value: the text starts or a separator from
+    _VALUE_BEFORE stands before it, and it ends or one from _VALUE_AFTER
+    follows."""
+    return (start == 0 or text[start - 1] in _VALUE_BEFORE) and (
+        end >= len(text) or text[end] in _VALUE_AFTER
     )

@@ -271,22 +271,16 @@ class DNSExfiltrationDetector(SecurityDetector):
         r"curl.*\.dnslog\.",
     ]
 
-    # Sprint 50: severity lowered only for these shapes, never the match.
-    # Any rule: text in a file-writing heredoc or one argument of a
-    # data-only command (prose such as curl -w 'Host 127.0.0.1 ...'): low.
-    # `dig [+short] host.name`: one plain hostname, low. The program `host`
-    # keeps its severity.
-    _DIG_RULE = DNS_EXFIL_PATTERNS[0]
+    # Sprint 50: severity lowered only for text in a file-writing heredoc or
+    # one argument of a data-only command: low. The match is never dropped.
+    # (A `dig host.name` lowering was reverted after QA: letter-only and
+    # base32 labels still carry data.)
 
     def __init__(self):
         self._pattern = re.compile("|".join(self.DNS_EXFIL_PATTERNS), re.IGNORECASE)
         data = shapes.data_judge()
         self._rules = [
-            shapes.Rule(
-                re.compile(p, re.IGNORECASE),
-                shapes.first_of(shapes.dig_judge, data) if p == self._DIG_RULE else data,
-            )
-            for p in self.DNS_EXFIL_PATTERNS
+            shapes.Rule(re.compile(p, re.IGNORECASE), data) for p in self.DNS_EXFIL_PATTERNS
         ]
         self._memo = shapes.Memo()
 

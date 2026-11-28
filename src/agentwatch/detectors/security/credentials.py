@@ -14,42 +14,6 @@ from agentwatch.parser.security_patterns import (
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import safe_shapes as shapes
 
-# Sprint 50: a source or docs file whose NAME uses "secret" or "token" as
-# the first part of a compound (secret_scanner.py, token_refresh.py,
-# secrets-management.md) is not a credential store. Low only when those two
-# words are the only credential patterns that match the whole path, both
-# only in the file name, each followed by another name part (secrets.py,
-# local_secrets.py, api_token.py, secret.rb, tokens.go keep their severity),
-# and no real sensitive-path pattern (.env, ~/.ssh, ~/.aws, *.pem) matches.
-_WORD_ONLY_PATTERNS = ("secret", "token")
-_EXTRA_EACH = [(p, re.compile(p, re.IGNORECASE)) for p in CREDENTIAL_EXTRA_PATTERNS]
-_SOURCE_DOC_EXTS = frozenset({
-    "py", "pyi", "md", "rst", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs",
-    "java", "kt", "rb", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "vue", "svelte",
-})
-
-
-def _word_only_source_path(path: str) -> bool:
-    if is_sensitive_path(path):
-        return False
-    cut = max(path.rfind("/"), path.rfind("\\"))
-    folder, name = path[: cut + 1], path[cut + 1 :]
-    dot = name.rfind(".")
-    if dot <= 0 or name[dot + 1 :].lower() not in _SOURCE_DOC_EXTS:
-        return False
-    hits = {p for p, rx in _EXTRA_EACH if rx.search(path)}
-    if not hits or not hits <= set(_WORD_ONLY_PATTERNS):
-        return False
-    if any(rx.search(folder) for _, rx in _EXTRA_EACH):
-        return False
-    parts = re.split(r"[-_.]", name[:dot].lower())
-    for k, part in enumerate(parts):
-        if ("secret" in part or "token" in part) and (
-            k == len(parts) - 1 or part.rstrip("s") not in _WORD_ONLY_PATTERNS
-        ):
-            return False  # the store's own name, or the word inside another word
-    return True
-
 
 class CredentialAccessDetector(SecurityDetector):
     """Flags any access to known credential paths."""
@@ -82,8 +46,6 @@ class CredentialAccessDetector(SecurityDetector):
                 # Critical if it's a write operation
                 if action.is_file_edit:
                     severity = Severity.CRITICAL
-                if _word_only_source_path(action.file_path):
-                    severity = Severity.LOW
 
                 return Warning(
                     category=self.category,
