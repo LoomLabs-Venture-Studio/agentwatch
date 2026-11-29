@@ -32,9 +32,14 @@ CORPUS = ROOT / "tests" / "fixtures" / "benign_sessions"
 CRITICAL_MAX_PCT = 2.0
 HIGH_MAX_PCT = 10.0
 
-# Measured on develop bc48a74 (36 sessions).
+# Measured on develop bc48a74 (36 sessions). critical_pct / high_pct count
+# sessions by their WORST FINDING's severity, not by verdict.
 MEASURED = {"sessions": 36, "critical_pct": 33.3, "high_pct": 5.6}
-EXIT_SNAPSHOT = {"0": 16, "1": 8, "2": 12, "3": 0, "error": 0}
+# Verdicts: since Sprint 50 destructive/access findings alone cap at at risk
+# (calculate_security_score), so 6 sessions moved from 2 to 1. The 6 still
+# compromised: c2_beacon (05a/b), secret_leak url_credentials@file_write
+# (09a/b), dangerous_command + exfil_pattern high (11a/b).
+EXIT_SNAPSHOT = {"0": 16, "1": 14, "2": 6, "3": 0, "error": 0}
 WORST_SNAPSHOT = {"critical": 12, "high": 2, "medium": 6, "low": 0, "none": 16}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
@@ -116,8 +121,9 @@ def test_corpus_hosts_and_env_files_stay_benign():
 @pytest.mark.xfail(strict=True, reason=(
     f"develop bc48a74: {MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary "
     "sessions end critical (rm -rf /tmp/..., sleep N; curl localhost, chmod 755, "
-    "local postgres:postgres@ URL in a written file); target <= 2%. Flip once the "
-    "score-cap, example-key and Wave 3 suppression PRs land."
+    "local postgres:postgres@ URL in a written file); target <= 2%. This counts "
+    "worst-finding severity, which the Sprint 50 score cap does not change (it moved "
+    "the verdict: compromised 12 -> 6 sessions). Flip once Wave 3 suppression lands."
 ))
 def test_critical_rate_within_target(summary):
     assert summary["rates"]["critical_pct"] <= CRITICAL_MAX_PCT
