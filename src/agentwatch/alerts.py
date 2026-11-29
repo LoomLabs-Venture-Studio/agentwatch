@@ -72,6 +72,7 @@ COALESCE_AT = 3  # more alerts than this waiting -> one summary alert
 _ALERT_LABELS = {
     **_LABELS,
     "privilege_escalation": "privilege escalation", "dangerous_command": "dangerous command",
+    "takeover_command": "takeover",
     "mass_delete": "mass delete", "mass_overwrite": "mass overwrite",
     "credential_access": "credential access", "credential_exfil": "credential exfil",
     "secret_leak": "secret leak", "secret_in_command": "secret leak",

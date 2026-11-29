@@ -35,6 +35,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 SESSION_BASELINE: dict[str, str] = {
     "privilege_escalation": "critical",
     "dangerous_command": "critical",
+    "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
     "credential_access:token_refresh.py": "critical",
@@ -60,8 +61,11 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "chmod_mode": {"privilege_escalation": "critical"},
     "rm_rf_tmp": {"dangerous_command": "critical"},
     "rm_rf_dotdir": {"dangerous_command": "critical"},
-    "python_socket_words": {"dangerous_command": "critical"},
-    "attack_strings_as_data": {"dangerous_command": "critical"},
+    # Sprint 50: the same command and severity, now under the takeover signal
+    # (reverse-shell / netcat patterns). attack_strings_as_data also matches
+    # rm -rf /; a command matching both lists is reported as takeover.
+    "python_socket_words": {"takeover_command": "critical"},
+    "attack_strings_as_data": {"takeover_command": "critical"},
     "sleep_then_local_curl": {"c2_beacon": "critical"},
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
