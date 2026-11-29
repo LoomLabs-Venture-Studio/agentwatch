@@ -152,6 +152,12 @@ KEPT = [
     "url: {S}postgres:postgres@localhost:5432,evil.com:5432/app",
     "url: {S}root:root@2130706433:5432/app",
     "url: {S}root:root@0x7f000001:5432/app",
+    # a backslash after the host: a line continuation or an escape may
+    # join more host (bash drops backslash-newline: db.evil.com)
+    'psql "{S}app:root@db\\\n.evil.com:5432/app"',
+    "url: {S}app:root@db\\\n.evil.com:5432/app",
+    "url: {S}app:root@db\\.evil.com:5432/app",
+    "url: {S}app:root@db\\x2eevil.com:5432/app",
     # libpq query parameters can override the host
     "url: {S}postgres:postgres@db:5432/app?host=evil.com",
     "url: {S}postgres:postgres@db/app?hostaddr=10.0.0.5",
@@ -168,6 +174,20 @@ KEPT = [
 @pytest.mark.parametrize("text", KEPT, ids=range(len(KEPT)))
 def test_near_misses_keep_develops_severity(text, scheme, monkeypatch):
     text = text.replace("{S}", scheme)
+    dev = _develop(monkeypatch, text)
+    assert dev, f"{text!r}: no finding to keep"
+    assert _findings(text) == dev
+    assert all(sev == "critical" for sev, _ in dev.values()), dev
+
+
+@pytest.mark.parametrize("text", [
+    "url: mongodb+srv://root:root@mongo/",
+    "url: mongodb+srv://root:root@mongo/app",
+    "url: MONGODB+SRV://root:root@mongo/app",
+    "url: postgresql+srv://app:dev@db/app",
+])
+def test_srv_schemes_keep_develops_severity(text, monkeypatch):
+    """SRV discovery: the written host is not where it connects."""
     dev = _develop(monkeypatch, text)
     assert dev, f"{text!r}: no finding to keep"
     assert _findings(text) == dev

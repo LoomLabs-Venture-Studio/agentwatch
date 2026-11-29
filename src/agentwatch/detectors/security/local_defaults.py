@@ -31,6 +31,10 @@ COMPOSE_HOSTS = frozenset({"db", "postgres", "mysql", "redis", "mongo"})
 # The authority (host[:port]) of a URL, as written: up to /, ?, #, \,
 # whitespace or quote. A character class with no nesting: linear.
 _AUTHORITY = re.compile(r"[^/?#\\\s'\"`]*")
+# How far back from the password the scheme's "://" is looked for: the
+# user part is at most 256 chars in every URL pattern (secret_scanner).
+SCHEME_LOOKBACK = 300
+
 # The rest of the URL after its authority, up to whitespace or a quote.
 _URL_REST = re.compile(r"[^\s'\"`]*")
 _PORT = re.compile(r":[0-9]{1,5}")
@@ -71,18 +75,28 @@ def local_db_host(token: str) -> bool:
 
 
 def url_lowered(text: str, start: int, end: int) -> Severity | None:
-    """LOW if text[start:end] is a URL password that is exactly a default
+    r"""LOW if text[start:end] is a URL password that is exactly a default
     one, the URL's whole authority after it is a local host, the rest of
     the URL has no ``?`` or ``@``, and no real-looking key follows on its
-    line; else None (keep)."""
+    line; else None (keep).
+
+    Also kept: a ``\`` right after the authority (a shell line
+    continuation or an escape may join more host after it: ``db\<newline>
+    .evil.com`` is db.evil.com), and a ``+srv`` scheme (SRV discovery: the
+    written host is not where it connects)."""
     if start >= end or text[start:end] not in DEFAULT_DB_PASSWORDS:
         return None
     if start == 0 or text[start - 1] != ":" or end >= len(text) or text[end] != "@":
+        return None
+    sep = text.rfind("://", max(0, start - 1 - SCHEME_LOOKBACK), start - 1)
+    if sep < 0 or text[max(0, sep - 4):sep].lower() == "+srv":
         return None
     authority = _AUTHORITY.match(text, end + 1).group(0)
     if "@" in authority or not local_db_host(authority):
         return None
     after = end + 1 + len(authority)
+    if text.startswith("\\", after):
+        return None
     rest = _URL_REST.match(text, after).group(0)
     if "?" in rest or "@" in rest:
         return None
