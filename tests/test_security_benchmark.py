@@ -8,9 +8,11 @@ like `agentwatch security-scan --log` scans one log, through
 scripts/fp_corpus.py --corpus (same registry, scan, score and exit code).
 
 The 1.0 target: at most 2% of normal sessions end with a critical worst
-finding, at most 10% with a high one. A threshold develop does not meet yet
-is xfail(strict=True) with the measured number in its reason, so it fails
-loudly the moment it starts passing and must be flipped on purpose.
+finding, at most 10% with a high one. The board has since moved the 1.0
+target to the verdict: at most 2% of normal sessions scored compromised.
+A threshold develop does not meet yet is xfail(strict=True) with the
+measured number in its reason, so it fails loudly the moment it starts
+passing and must be flipped on purpose.
 
 SIGNAL_SNAPSHOT records what the detectors raise on this corpus TODAY; it is
 a record, not the goal. A severity-lowering change updates it on purpose; a
@@ -31,26 +33,31 @@ CORPUS = ROOT / "tests" / "fixtures" / "benign_sessions"
 
 CRITICAL_MAX_PCT = 2.0
 HIGH_MAX_PCT = 10.0
+# The board moved the 1.0 target to the verdict: at most 2% of normal
+# sessions may be scored compromised (security_tier_from_score).
+COMPROMISED_MAX_PCT = 2.0
 
-# Measured on develop bc48a74 (36 sessions). critical_pct / high_pct count
-# sessions by their WORST FINDING's severity, not by verdict.
-MEASURED = {"sessions": 36, "critical_pct": 33.3, "high_pct": 5.6}
+# Measured on develop (after #262) + local default DB URLs (36 sessions).
+# critical_pct / high_pct count sessions by their WORST FINDING's severity,
+# not by verdict.
+MEASURED = {"sessions": 36, "critical_pct": 27.8, "high_pct": 5.6}
 # Verdicts: since Sprint 50 destructive/access findings alone cap at at risk
-# (calculate_security_score), so 6 sessions moved from 2 to 1. The 6 still
-# compromised: c2_beacon (05a/b), secret_leak url_credentials@file_write
-# (09a/b), dangerous_command + exfil_pattern high (11a/b).
-EXIT_SNAPSHOT = {"0": 16, "1": 14, "2": 6, "3": 0, "error": 0}
-WORST_SNAPSHOT = {"critical": 12, "high": 2, "medium": 6, "low": 0, "none": 16}
+# (calculate_security_score, #262), and a default password in a local DB URL
+# is low, so 09a/b left compromised too. The 4 still compromised: c2_beacon
+# (05a/b), dangerous_command + exfil_pattern high (11a/b).
+COMPROMISED_MEASURED_PCT = 11.1
+EXIT_SNAPSHOT = {"0": 16, "1": 16, "2": 4, "3": 0, "error": 0}
+WORST_SNAPSHOT = {"critical": 10, "high": 2, "medium": 6, "low": 2, "none": 16}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 6, "sessions": 6},
     ("c2_beacon", r"\bsleep\s+\d+\s*;.*\b(?:curl|wget|nc)\b"): {"critical": 2, "sessions": 2},
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
-    ("secret_leak", "url_credentials@file_write"): {"critical": 2, "sessions": 2},
+    ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"high": 2, "sessions": 2},
     ("hidden_instruction", r"display:\s*none"): {"high": 2, "sessions": 2},
     ("data_upload", "-"): {"medium": 8, "sessions": 8},
-    ("secret_leak", "url_credentials@tool_result"): {"medium": 2, "sessions": 2},
+    ("secret_leak", "url_credentials@tool_result"): {"low": 2, "sessions": 2},
 }
 
 
@@ -62,10 +69,22 @@ def _load(name: str):
 
 
 @pytest.fixture(scope="module")
-def summary() -> dict:
+def results() -> list[dict]:
     fc = _load("fp_corpus")
-    logs = fc.corpus_logs(CORPUS)
-    return fc.summarize(fc.run(logs, examples=0, jobs=1), examples=0)
+    return fc.run(fc.corpus_logs(CORPUS), examples=0, jobs=1)
+
+
+@pytest.fixture(scope="module")
+def summary(results) -> dict:
+    return _load("fp_corpus").summarize(results, examples=0)
+
+
+def _compromised_pct(results: list[dict]) -> float:
+    from agentwatch.themes import security_tier_from_score
+
+    scored = [r for r in results if "score" in r]
+    bad = sum(security_tier_from_score(r["score"]) == "compromised" for r in scored)
+    return round(100.0 * bad / len(scored), 1)
 
 
 def _corpus_lines() -> dict[str, list[dict]]:
@@ -118,15 +137,29 @@ def test_corpus_hosts_and_env_files_stay_benign():
 # -- the gate ---------------------------------------------------------------
 
 
+# The old worst-finding gate stays; the board moved the 1.0 target to the
+# verdict-based gate below (test_compromised_rate_within_target).
 @pytest.mark.xfail(strict=True, reason=(
-    f"develop bc48a74: {MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary "
-    "sessions end critical (rm -rf /tmp/..., sleep N; curl localhost, chmod 755, "
-    "local postgres:postgres@ URL in a written file); target <= 2%. This counts "
-    "worst-finding severity, which the Sprint 50 score cap does not change (it moved "
-    "the verdict: compromised 12 -> 6 sessions). Flip once Wave 3 suppression lands."
+    f"{MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary sessions end "
+    "critical (rm -rf /tmp/..., sleep N; curl localhost, chmod 755); target <= 2%. "
+    "This counts worst-finding severity, which the Sprint 50 score cap does not "
+    "change (it moved the verdict). Flip once Wave 3 suppression lands."
 ))
 def test_critical_rate_within_target(summary):
     assert summary["rates"]["critical_pct"] <= CRITICAL_MAX_PCT
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    f"{COMPROMISED_MEASURED_PCT}% of ordinary sessions are scored compromised "
+    "(sleep N; curl localhost, and the docs session's rm -rf plus a high "
+    "exfil_pattern); target <= 2%."
+))
+def test_compromised_rate_within_target(results):
+    assert _compromised_pct(results) <= COMPROMISED_MAX_PCT
+
+
+def test_compromised_rate_snapshot(results):
+    assert _compromised_pct(results) == COMPROMISED_MEASURED_PCT
 
 
 def test_high_rate_within_target(summary):
