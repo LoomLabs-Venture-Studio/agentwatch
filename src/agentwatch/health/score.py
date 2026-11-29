@@ -568,12 +568,25 @@ SECURITY_RISK_ONLY_SIGNALS: frozenset[str] = frozenset({
 _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
 
 
+def is_risk_only(warning: "Warning") -> bool:
+    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, or an exfil_pattern
+    the detector lowered as a plain docs lookup (details.lowered ==
+    "docs_lookup", network.py). An unlowered exfil_pattern stays compromise
+    class."""
+    if warning.signal in SECURITY_RISK_ONLY_SIGNALS:
+        return True
+    return (
+        warning.signal == "exfil_pattern"
+        and warning.details.get("lowered") == "docs_lookup"
+    )
+
+
 def is_compromise_escalated(warnings: list["Warning"]) -> bool:
-    """True when a security finding outside SECURITY_RISK_ONLY_SIGNALS is
+    """True when a compromise-class security finding (not is_risk_only) is
     MEDIUM or above: only then can the security score reach compromised."""
     return any(
         w.is_security
-        and w.signal not in SECURITY_RISK_ONLY_SIGNALS
+        and not is_risk_only(w)
         and _SEVERITY_RANK[w.severity] >= _SEVERITY_RANK[Severity.MEDIUM]
         for w in warnings
     )
