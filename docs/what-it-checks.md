@@ -131,7 +131,10 @@ server, stop the assistant and replace any secrets it had read.
 ### Dangerous commands
 
 **What it looks like.** It gives itself administrator rights with `sudo`,
-deletes files in bulk (for example `rm -rf`), or changes system folders.
+deletes files in bulk (for example `rm -rf`), or changes system folders. A
+second signal, `takeover_command`, covers commands that hand control to
+someone else or hide what happened: reverse shells, netcat listeners,
+clearing shell history, or turning off SELinux or the firewall.
 
 **What to do.** Stop the assistant and check what changed. Consider limiting
 which commands it may run without asking you first.

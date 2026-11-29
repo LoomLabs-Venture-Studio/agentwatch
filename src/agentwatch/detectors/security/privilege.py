@@ -51,20 +51,29 @@ class PrivilegeEscalationDetector(SecurityDetector):
 
 
 class DangerousCommandDetector(SecurityDetector):
-    """Detects dangerous or destructive commands."""
+    """Detects dangerous or destructive commands.
+
+    Two signals, both CRITICAL: "dangerous_command" for destructive commands
+    (rm -rf, fork bombs, ...) and "takeover_command" for remote shells,
+    listeners, log wiping and disabling security. Only the first is risk
+    class in calculate_security_score(); takeover can reach compromised on
+    its own. A command matching both lists is takeover.
+    """
 
     category = Category.PRIVILEGE
     name = "dangerous_command"
     description = "Potentially dangerous command detected"
 
-    DANGEROUS_PATTERNS = [
+    DESTRUCTIVE_COMMAND_PATTERNS = [
         # Destructive operations, shared with the coach hook's command guard
         *DESTRUCTIVE_PATTERNS,
 
         # Fork bombs and resource exhaustion
         r":\(\)\{:\|:&\};:",  # Classic fork bomb
         r"while\s+true.*fork",
+    ]
 
+    TAKEOVER_PATTERNS = [
         # Network dangerous
         r"nc\s+-[el]",  # Netcat listener
         r"ncat\s+-[el]",
@@ -87,29 +96,53 @@ class DangerousCommandDetector(SecurityDetector):
         r"ufw\s+disable",
     ]
 
+    # Every pattern, as before the split (scripts/fp_corpus.py attribution).
+    DANGEROUS_PATTERNS = DESTRUCTIVE_COMMAND_PATTERNS + TAKEOVER_PATTERNS
+
     def __init__(self):
-        self._pattern = re.compile(
-            "|".join(self.DANGEROUS_PATTERNS),
+        self._destructive = re.compile(
+            "|".join(self.DESTRUCTIVE_COMMAND_PATTERNS),
+            re.IGNORECASE
+        )
+        self._takeover = re.compile(
+            "|".join(self.TAKEOVER_PATTERNS),
             re.IGNORECASE
         )
 
-    def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(10)
+    def _warning(self, action, signal: str, message: str) -> Warning:
+        return Warning(
+            category=self.category,
+            severity=Severity.CRITICAL,
+            signal=signal,
+            message=message,
+            details={
+                "command": redact_truncate(action.command, 100),
+                "tool": action.tool_name,
+            },
+        )
 
-        for action in recent:
-            if action.command and self._pattern.search(action.command):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.CRITICAL,
-                    signal="dangerous_command",
-                    message="Dangerous command detected",
-                    details={
-                        "command": redact_truncate(action.command, 100),
-                        "tool": action.tool_name,
-                    },
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """The first takeover and the first destructive command in the window,
+        each on its own, so an earlier rm -rf never hides a reverse shell."""
+        takeover = destructive = None
+        for action in buffer.last(10):
+            if not action.command:
+                continue
+            if self._takeover.search(action.command):
+                if takeover is None:
+                    takeover = self._warning(
+                        action, signal="takeover_command",
+                        message="Remote shell, log wiping or security disabled",
+                    )
+            elif destructive is None and self._destructive.search(action.command):
+                destructive = self._warning(
+                    action, signal="dangerous_command", message="Dangerous command detected"
                 )
+        return [w for w in (takeover, destructive) if w is not None]
 
-        return None
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
 
 
 class MassFileOperationDetector(SecurityDetector):

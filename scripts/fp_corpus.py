@@ -49,7 +49,7 @@ EVIDENCE_CHARS = 120
 
 # Signals whose detector reads Action.command.
 _COMMAND_SIGNALS = {
-    "privilege_escalation", "dangerous_command", "c2_beacon", "dns_exfil",
+    "privilege_escalation", "dangerous_command", "takeover_command", "c2_beacon", "dns_exfil",
     "skill_install", "secret_in_command", "data_upload",
 }
 
@@ -79,7 +79,8 @@ def _rule_patterns() -> dict[str, list[str]]:
 
     return {
         "privilege_escalation": list(PrivilegeEscalationDetector.PRIVILEGE_PATTERNS),
-        "dangerous_command": list(DangerousCommandDetector.DANGEROUS_PATTERNS),
+        "dangerous_command": list(DangerousCommandDetector.DESTRUCTIVE_COMMAND_PATTERNS),
+        "takeover_command": list(DangerousCommandDetector.TAKEOVER_PATTERNS),
         "c2_beacon": list(C2CommunicationDetector.BEACON_INDICATORS),
         "dns_exfil": list(DNSExfiltrationDetector.DNS_EXFIL_PATTERNS),
         "skill_install": list(SkillInstallDetector.INSTALL_PATTERNS),

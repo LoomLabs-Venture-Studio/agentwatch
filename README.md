@@ -137,8 +137,12 @@ The score blends three things:
 With `--security`, you also get a verdict (secure, at risk or compromised)
 from checks for leaked keys, prompt injection, dangerous commands and data
 sent somewhere unexpected. Only a high or critical finding can make a session
-compromised; low and medium findings alone stop at at risk. All checks are plain rules, not AI: free to run
-and the same answer every time.
+compromised; low and medium findings alone stop at at risk. Destructive or
+access findings (`rm -rf`, `sudo`, `chmod`, credential file reads) alone also
+stop at at risk; compromised needs a leak, injection or exfiltration finding of
+medium or above too. Reverse shells, listeners, log wiping and disabling
+security can still make a session compromised on their own. All checks are plain rules, not AI: free to run and the
+same answer every time.
 
 ## Privacy
 
