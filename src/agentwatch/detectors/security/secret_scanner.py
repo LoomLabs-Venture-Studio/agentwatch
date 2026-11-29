@@ -23,6 +23,7 @@ from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as _examples
+from . import local_defaults as _local
 from .pii import _PII_VALIDATORS, PII_LABELS
 
 # ---------------------------------------------------------------------------
@@ -879,12 +880,22 @@ def _redact_window(window: str) -> str:
 _KEY_LABELS = frozenset({"private_key", "pgp_private_key", "private_key_block"})
 
 
+# URL labels a default local database password is lowered for.
+_LOCAL_DB_LABELS = frozenset({"url_credentials", "database_connection_string"})
+
+
 def _example_cap(m: re.Match, label: str) -> Severity | None:
     """LOW when this match's value is a whole documented example key or an
-    obvious dummy (example_keys); None keeps the channel severity."""
+    obvious dummy (example_keys), or a default local database password
+    (local_defaults); None keeps the channel severity."""
     if label in _KEY_LABELS:
         return None
     start, end = _value_span(m, label)
+    if label in _LOCAL_DB_LABELS:
+        # A stock password on a loopback or compose host (local_defaults).
+        cap = _local.url_lowered(m.string, start, end)
+        if cap is not None:
+            return cap
     return _examples.lowered(m.string, start, end)
 
 
