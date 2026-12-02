@@ -144,6 +144,77 @@ medium or above too. Reverse shells, listeners, log wiping and disabling
 security can still make a session compromised on their own. All checks are plain rules, not AI: free to run and the
 same answer every time.
 
+### Silencing a false alarm
+
+If a security finding is a known false alarm (say `c2_beacon` on a
+`sleep 1; curl localhost` health poll), list it in an `ignore.toml` file.
+`security-scan` and `check --security` print each finding's id next to it.
+The project file is `.agentwatch/ignore.toml`; the user file, for every
+project, is `~/.config/agentwatch/ignore.toml` (`%APPDATA%\agentwatch\ignore.toml`
+on Windows).
+
+```toml
+# .agentwatch/ignore.toml (project): id entries only
+[[suppress]]
+id = "e169dc0b85ad"          # this one finding
+reason = "local health poll against our dev server"   # required
+expires = 2027-06-30         # optional, at most 366 days ahead
+
+# ~/.config/agentwatch/ignore.toml (user) may also use signal entries
+[[suppress]]
+signal = "dangerous_command" # every finding of this kind: broad, use sparingly
+reason = "this sandbox wipes /tmp on purpose"
+```
+
+An `id` names one finding: the same command, host or file gets the same id
+every scan, and a different one gets a different id. Prefer ids. `signal =`
+covers every finding of that kind, so it is only allowed in your user file,
+and only for risk-class signals; the project file takes `id` entries only,
+which show up in a pull request's diff. Entries that break these rules are
+not applied and are listed as rejected.
+
+How far a suppression goes:
+
+- **Risk-class findings** (destructive or access findings such as `sudo`,
+  `rm -rf`, credential reads) are fully silenced when the id names only that
+  finding.
+- **Compromise-class findings** (leaks, injection, exfiltration, beacons) can
+  only be suppressed by id, and that marks them as reviewed: they leave the
+  score, but the session stays **at risk** (exit 1), never secure, while they
+  are there.
+- **An id that may name more than one finding** keeps the session at risk
+  too: when the command or path was cut at the check's limit (80 characters
+  for most commands, 100 for privilege checks, 200 for system-folder paths)
+  or holds a hidden secret, when the id is just the signal (for example
+  `prompt_injection`, `mass_delete`), or when the finding isn't tied to one
+  step (for example `undeclared_egress`, `exfil_pattern`).
+
+The output says why (`Floor: at risk (...)`). Many checks report only the
+first match they see, so a suppressed command, host, file or skill could
+stand in for a different one later in the session. AgentWatch re-checks the
+session without the suppressed step, and any other finding of that kind is
+reported and counts. A suppression is only fully cleared once that re-check
+has confirmed nothing else of its kind is hiding. Each re-check is a full
+scan, so there are at most 16 per kind of finding and 64 per scan; past that,
+the suppressions not yet confirmed keep the session at risk (`rescan limit
+reached`) instead of clearing, so a huge ignore file can't stall a CI run.
+
+Ids include file paths and secret fingerprints, which are specific to the
+machine and checkout, so an id may not carry over to another machine or CI;
+`signal` entries do.
+
+A suppressed finding is still shown, with its reason, and kept in `--json`
+and `--siem-log` output, marked `"suppressed"`. If the scanned session wrote,
+edited or ran a command mentioning `agentwatch/ignore.toml` or either file's
+path (any case, either slash), both files are ignored for that scan, so an
+agent can't hide its own findings. That check reads text only. It does not
+catch an indirect shell write (`cd .agentwatch && echo >> ignore.toml`), a
+subagent writing the file, an earlier session that wrote it, or a Windows
+short name for the folder (`AGENTW~1`), which is why
+the `Suppressed: N` line and the JSON entries always list what was hidden.
+`--no-suppress` ignores both files. Health findings can't be suppressed, and
+`watch`, `watch-all` and `visual` don't read these files yet.
+
 ## Privacy
 
 No server, no account, no telemetry. Your code and conversations stay on

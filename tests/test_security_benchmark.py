@@ -155,8 +155,9 @@ def test_corpus_hosts_and_env_files_stay_benign():
 @pytest.mark.xfail(strict=True, reason=(
     f"{MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary sessions end "
     "critical (rm -rf /tmp/..., sleep N; curl localhost, chmod 755); target <= 2%. "
-    "This counts worst-finding severity, which the Sprint 50 score cap does not "
-    "change (it moved the verdict). Flip once Wave 3 suppression lands."
+    "This counts each session's worst-finding severity. Neither the Sprint 50 "
+    "score cap nor ignore.toml suppression changes severities (both act on the "
+    "verdict only), so this stays xfail until a detector change lowers them."
 ))
 def test_critical_rate_within_target(summary):
     assert summary["rates"]["critical_pct"] <= CRITICAL_MAX_PCT
