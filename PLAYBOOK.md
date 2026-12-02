@@ -5801,3 +5801,12 @@ Rules (from Sprints 43-44, see memory): the detection set stays identical to dev
 - [ ] Wave 3 suppression file (after the above)
 
 Results (2026-11-28): merged to develop: #259 score cap, #260 ordinary-work benchmark (36 synthetic sessions; develop at 33.3% critical, 5.6% high, critical gate xfail strict), #257 display redaction (+ follow-up #261 scanner gaps), #258 example/dummy keys (adversarial QA pass). Remaining benchmark criticals: rm -rf /tmp, sleep;curl localhost, chmod 755 scripts, local Postgres URL in compose. Open board question: destructive-action findings cap at "at risk"; only compromise-class findings (injection, secret leak, exfil, beacon) reach "compromised".
+
+**Sprint 50 update (2026-12-02).** Board answered the open question (risk-class cap) and set the 1.0 target.
+- [x] `fix/security-risk-class` (#262, e85e03d): risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`: dangerous_command, privilege_escalation, mass_delete/overwrite, sensitive_directory, credential_access, suspicious_host/port, data_upload, undeclared_egress, skill_*) cap at "at risk"; "compromised" needs a compromise-class finding at medium or above; unknown signals count as compromise. Reverse shells / nc / socat / history wiping / disable-security split out as `takeover_command` (critical, compromise class, same 21 regexes)
+- [x] `fix/security-local-defaults` (#266, d4d66bb): url_credentials / database_connection_string drop to low only for an exact default password on an exact loopback or compose host (`detectors/security/local_defaults.py`)
+- [ ] `fix/exfil-docs-lookup` (#265): board chose fix (2026-12-02): wider credential-file list, <= 2 lowered lookups per window, reject `%`/non-ASCII, realistic Bash test, a lowered `exfil_pattern` never reaches "compromised"
+- [x] 1.0 target (board 2026-12-02): <= 2 of 36 compromised (5.6%). The remaining two are 05a/05b (`c2_beacon` on `sleep 1; curl localhost`), not fixable without shell parsing; documented, silenced by the suppression file
+- [ ] Wave 3 suppression file + `list-detectors` showing all detectors
+
+Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11a/b (rm -rf + exfil_pattern; cleared by #265). Filed: #263 (read+upload in one command only "at risk"), #264 (`[::1].evil.com` treated as loopback), #267 (decoy `x://` defeats +srv check, low). Open: #261.
