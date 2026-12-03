@@ -567,6 +567,26 @@ src/agentwatch/
                        the meta's toolUseId, else the session; cached),
                        labels the row by agentType, never net-samples it
                        and keeps it out of the by-pid parent map
+  suppress.py          Suppression file (Sprint 50 Wave 3, #272) for
+                       `check --security` / `security-scan` (+ agentguard)
+                       only; `--no-suppress` turns it off. TOML
+                       `[[suppress]]`: `id` (finding_id = sha256 of the
+                       dedup key + stable detail fields, [:12]) or `signal`
+                       (user file only, risk-class only); reason required,
+                       expires <= 366 days. Files: user $XDG_CONFIG_HOME|
+                       %APPDATA%/agentwatch/ignore.toml, project
+                       <session cwd>/.agentwatch/ignore.toml; a file the
+                       session touched (exact normalised marker) is ignored.
+                       Suppressed findings stay in --json and SIEM. Floor:
+                       a suppressed compromise-class finding -> at most
+                       "at risk" (exit 1); a risk-class id clears only after
+                       a per-signal rescan (fresh action copies, that
+                       signal's fields neutralised, table of detector
+                       limits in suppress.py) finds nothing else of that
+                       signal; else floors. Caps: 16 rescans per signal, 64
+                       per scan. Any error -> every finding counts.
+                       `list-detectors` shows all detectors by default
+                       (`--health-only` = old view)
   config_scan.py       `agentwatch config-scan [--json] [--path DIR]` (also
                        `agentguard config-scan`): offline, read-only audit
                        of agent configs. Claude Code settings(.local).json
@@ -1181,3 +1201,20 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
 - `AGENTWATCH_LOOP_BREAKER` (read only, Feature 7, board approved): `off`
   (case-insensitive) turns off the coach hook's PreToolUse loop breaker.
   Default on.
+- **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
+  Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
+  lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
+  risk"; "compromised" needs a compromise-class finding at medium or above.
+  `exfil_pattern` drops to medium (`details.lowered = "docs_lookup"`) only
+  for <= 2 plain WebFetch/WebSearch lookups with no network-client token,
+  `/dev/tcp`, `mcp__` tool or credential access anywhere in the session
+  (#265). Ordinary-work benchmark (`tests/test_security_benchmark.py`, 36
+  sessions): 2/36 compromised (05a/05b, `sleep 1; curl localhost` beacon),
+  the board's 1.0 target; the worst-finding critical-rate gate stays xfail.
+  Firm rule: severity is never lowered by parsing shell; only exact-string
+  lowerings, detection set unchanged, regexes linear. Open, pre-existing:
+  #268 (Windows backslash paths missed by credential detectors), #269 (one
+  finding per signal per session hides later commands), #270
+  (`ActionBuffer.add` superlinear regex on a huge path, Sprint 49), #271
+  (Claude Code actions carry no port/skill, so suspicious_port/skill_*
+  only fire on Moltbot).
