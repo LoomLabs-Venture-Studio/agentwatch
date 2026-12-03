@@ -150,11 +150,68 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
 **What to do.** Keep only skills you trust, from sources you know.
 
+### Silencing a false alarm
+
+If a security finding is a known false alarm, for example `c2_beacon` on a
+`sleep 1; curl localhost` health poll, list it in `.agentwatch/ignore.toml` in
+the project, or in `~/.config/agentwatch/ignore.toml` (on Windows
+`%APPDATA%\agentwatch\ignore.toml`) for every project. `security-scan` and
+`check --security` print each finding's id next to it.
+
+```toml
+# .agentwatch/ignore.toml (project): id entries only
+[[suppress]]
+id = "e169dc0b85ad"          # this one finding
+reason = "local health poll against our dev server"   # required
+expires = 2027-06-30         # optional, at most 366 days ahead
+
+# ~/.config/agentwatch/ignore.toml (user) may also use signal entries
+[[suppress]]
+signal = "dangerous_command" # every finding of this kind: broad, use sparingly
+reason = "this sandbox wipes /tmp on purpose"
+```
+
+An `id` names one finding (the same command, host or file gives the same id).
+`signal =` covers every finding of that kind: it is allowed in the user file
+only, and only for risk-class signals such as `sudo`, `rm -rf` or credential
+reads. The project file takes `id` entries only.
+
+Risk-class findings are fully silenced when their id names only them.
+Compromise-class findings (leaks, injection, exfiltration, beacons) are marked
+as reviewed: they leave the score, but the session stays at risk (exit 1),
+never secure. The same floor applies when an id may name more than one
+finding: the command or path was cut at the check's limit (80 characters for
+most commands, 100 for privilege checks, 200 for system-folder paths) or holds
+a hidden secret, the id is just the signal, or the finding isn't tied to one
+step. The output prints `Floor: at risk (...)` with the reason. Because many
+checks report only the first match they see, AgentWatch re-checks the session
+without each suppressed command, host, file or skill, so a different one of
+the same kind is still reported and counts; a suppression is only fully
+cleared once that re-check confirms nothing else is hiding. There are at most
+16 re-checks per kind and 64 per scan; past that, unconfirmed suppressions keep
+the session at risk. Ids include file paths and secret fingerprints, so they
+are specific to one machine and checkout; only `signal` entries carry over to
+other machines and CI.
+
+A suppressed finding is still listed with its reason, and kept in `--json` and
+`--siem-log` output. An entry without a reason, with both or neither of `id`
+and `signal`, with an unknown key, or expiring more than 366 days ahead is
+skipped with a warning; a rule-breaking `signal` entry is listed as rejected.
+If the scanned session wrote, edited or ran a command mentioning
+`agentwatch/ignore.toml` or either file's path (any case, either slash), both
+files are ignored for that scan. That reads text only: an indirect shell write
+(`cd .agentwatch && echo >> ignore.toml`), a subagent writing the file, an
+earlier session that wrote it, or a Windows short folder name (`AGENTW~1`) is
+not caught; the `Suppressed: N` line always
+shows what was hidden. `--no-suppress` ignores both files. Only
+`security-scan` and `check --security` read them.
+
 ## Technical details
 
 ??? info "All 37 checks, and how the scores are calculated"
 
-    `agentwatch list-detectors --security` lists every check. There are 37: 16
+    `agentwatch list-detectors` lists every check (`--health-only` for the
+    health checks). There are 37: 16
     health checks and 21 security checks.
 
     **Health checks**

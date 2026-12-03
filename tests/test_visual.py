@@ -240,7 +240,11 @@ def test_check_json_matches_builder(sandbox):
 
 
 def test_security_json_matches_builder(sandbox):
-    assert _cli_json(["security-scan"]) == _dumps(_page_only(visual.API["security-scan"](False)))
+    # The command adds one field the page doesn't have yet: the suppression
+    # summary (visual does not read ignore.toml; Sprint 50 Wave 3).
+    cli_out = json.loads(_cli_json(["security-scan"]))
+    assert cli_out.pop("suppressions")["suppressed"] == 0
+    assert _dumps(cli_out) == _dumps(_page_only(visual.API["security-scan"](False)))
 
 
 def test_fallback_project_is_a_folder_name_not_the_encoded_dir(sandbox):

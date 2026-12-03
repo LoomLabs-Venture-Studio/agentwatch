@@ -84,6 +84,7 @@ anywhere.
 | `-l`, `--log FILE` | The log file to check (any supported assistant's) |
 | `-s`, `--security` | Also run the security checks |
 | `--json` | Output as JSON, for scripts |
+| `--no-suppress` | With `--security`: ignore the `ignore.toml` suppression files |
 | `--analytics-log FILE` | Aider only: the analytics log, for token counts and cost |
 
 ```bash
@@ -103,11 +104,17 @@ risk or compromised.
 | --- | --- |
 | `-l`, `--log FILE` | The log file to check |
 | `--json` | Output as JSON |
+| `--no-suppress` | Ignore the `ignore.toml` suppression files |
 | `--audit-log FILE` | Add one line per check to this file, whether it found something or not, as a record that the checks ran |
 
 ```bash
 agentwatch security-scan --log session.jsonl
 ```
+
+Each finding is printed with an id. To silence a known false alarm, list its
+id (or, in your user file only, a risk-class signal name) with a reason in an
+`ignore.toml` file; see
+[Silencing a false alarm](what-it-checks.md#silencing-a-false-alarm).
 
 `check` and `security-scan` also accept `--siem-log FILE`, which appends each
 finding as a line of JSON for security tools, and `--llm`, which asks a local
@@ -266,11 +273,12 @@ shows the one-time setup. `--ok` shows a small check mark when all is well.
 
 ### list-detectors
 
-Lists the checks, grouped by category. Add `-s` (`--security`) to include the
-security checks.
+Lists every check, health and security, grouped by category.
+`--health-only` lists only the health checks. `-s` (`--security`) is still
+accepted but no longer needed.
 
 ```bash
-agentwatch list-detectors --security
+agentwatch list-detectors
 ```
 
 ### themes
