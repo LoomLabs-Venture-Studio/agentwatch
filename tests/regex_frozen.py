@@ -1,0 +1,214 @@
+"""Frozen copy of the security scanners' regexes as on origin/develop @
+78460be (the base of Sprint 49), the `re` side of test_regex_equivalence.
+
+Checked against 78460be's own modules: every entry equals the pattern
+develop compiles, except DangerousCommandDetector._takeover, whose socket
+alternative is Sprint 49's on purpose (develop's is TAKEOVER_DEVELOP, used
+by test_takeover_socket.py). INLINE_PATTERNS and MaliciousSkillDetector's
+_file_pattern were inline `re` calls on develop (same strings).
+
+Generated; never edit it to match src: it is what src is compared against.
+"""
+# ruff: noqa: E501
+
+SECRET_PATTERNS = [
+    ('sk-ant-api03-[a-zA-Z0-9\\-_]{90,}', 34, 'claude_api_key'),
+    ('sk-or-v1-[a-zA-Z0-9]{48,}', 34, 'openrouter_api_key'),
+    ('sk-proj-[a-zA-Z0-9]{20,}', 34, 'openai_project_key'),
+    ('sk-[a-zA-Z0-9]{20,}', 34, 'openai_api_key'),
+    ('sk-ant-[a-zA-Z0-9\\-]{20,}', 34, 'anthropic_api_key'),
+    ('ghp_[a-zA-Z0-9]{36}', 34, 'github_pat'),
+    ('gho_[a-zA-Z0-9]{36}', 34, 'github_oauth'),
+    ('ghs_[a-zA-Z0-9]{36}', 34, 'github_app_token'),
+    ('github_pat_[a-zA-Z0-9_]{22,}', 34, 'github_fine_grained_pat'),
+    ('glpat-[a-zA-Z0-9\\-]{20,}', 34, 'gitlab_pat'),
+    ('AKIA[0-9A-Z]{16}', 34, 'aws_access_key'),
+    ('(?:aws_secret_access_key|aws_secret)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[A-Za-z0-9/+=]{40}', 34, 'aws_secret_key'),
+    ('AIza[0-9A-Za-z\\-_]{35}', 34, 'google_api_key'),
+    ('xox[bpors]-[0-9a-zA-Z\\-]{10,}', 34, 'slack_token'),
+    ('sk_live_[0-9a-zA-Z]{24,}', 34, 'stripe_secret_key'),
+    ('pk_live_[0-9a-zA-Z]{24,}', 34, 'stripe_publishable_key'),
+    ('postgres://[^:\\s]{0,256}+:[^@\\s]{1,256}+@(?:[^@\\s/\\:;]{1,256}+@)*+[^\\s@\\\\]*neon\\.tech', 34, 'neondb_connection_string'),
+    ('(?:postgres|mysql|mongodb|redis|amqp)(?:ql)?://[^:\\s]{0,256}+:[^@\\s]{1,256}+@(?:[^@\\s/\\:;]{1,256}+@)*+[^\\s@\\\\]++', 34, 'database_connection_string'),
+    ('-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----', 34, 'private_key'),
+    ('-----BEGIN PGP PRIVATE KEY BLOCK-----', 34, 'pgp_private_key'),
+    ('-----BEGIN (?P<kind>(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?)-----(?P<secret>(?:(?:\\s|\\\\r|\\\\n)*+(?>(?:[A-Za-z0-9+/_]|-(?!----)){40}(?:[A-Za-z0-9+/_]|-(?!----))*+=*+|(?:[A-Za-z][A-Za-z0-9-]*+: (?:[^\\r\\n\\"\\\\-]|-(?!----))*+|(?:[A-Za-z0-9+/_]|-(?!----))++=*+)(?=[ \\t]*+(?:\\r?\\n|\\\\r|\\\\n|\\\\?\\"|-----|\\Z)))){1,1000}+(?:(?:\\s|\\\\r|\\\\n)*+(?=-----END (?P=kind)-----))?)(?P<end>-----END (?P=kind)-----)?', 34, 'private_key_block'),
+    ('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\\.eyJpc3[a-zA-Z0-9_\\-\\.]+', 34, 'supabase_jwt_key'),
+    ('(?<![\\w-])eyJ[a-zA-Z0-9_-]*+\\.eyJ[a-zA-Z0-9_-]*+\\.[a-zA-Z0-9_-]*', 34, 'jwt_token'),
+    ('(?:password|passwd|pwd)[\'\\"]?\\s*[:=]\\s*[\'\\"][^\'\\"]{8,}[\'\\"]', 34, 'password_assignment'),
+    ('(?:bearer|token)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[a-zA-Z0-9_\\-]{20,}', 34, 'bearer_token'),
+    ('(?:api[_-]?key|apikey)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[a-zA-Z0-9_\\-]{20,}', 34, 'generic_api_key'),
+    ('(?:secret|key|token|credential|auth)[_-]?(?:(?!(?:secret|key|token|credential|auth))\\w)*+[\'\\"]?\\s*[:=]\\s*[\'\\"]?[A-Za-z0-9+/=_\\-]{32,}', 34, 'high_entropy_secret'),
+    ('fc-[a-zA-Z0-9]{32,}', 34, 'firecrawl_api_key'),
+    ('railway_[a-zA-Z0-9]{32,}', 34, 'railway_token'),
+    ('sbp_[a-zA-Z0-9]{40,}', 34, 'supabase_service_key'),
+    ('neondb_[a-zA-Z0-9\\-_]{20,}', 34, 'neondb_api_key'),
+    ('vercel_[a-zA-Z0-9_]{20,}', 34, 'vercel_token'),
+    ('nfp_[a-zA-Z0-9]{40,}', 34, 'netlify_pat'),
+    ('SK[0-9a-fA-F]{32}', 34, 'twilio_api_key'),
+    ('SG\\.[a-zA-Z0-9_\\-]{22,}\\.[a-zA-Z0-9_\\-]{22,}', 34, 'sendgrid_api_key'),
+    ('key-[a-zA-Z0-9]{32}', 34, 'mailgun_api_key'),
+    ('dd[ap][a-zA-Z0-9]{30,}', 34, 'datadog_api_key'),
+    ('hf_[a-zA-Z0-9]{34,}', 34, 'huggingface_token'),
+    ('r8_[a-zA-Z0-9]{36,}', 34, 'replicate_api_key'),
+    ('pc-[a-zA-Z0-9]{32,}', 34, 'pinecone_api_key'),
+    ('(?<![A-Za-z\\d])[MN][A-Za-z\\d]{23,}+\\.[\\w-]{6}\\.[\\w-]{27,}', 34, 'discord_bot_token'),
+    ('dp\\.st\\.[a-zA-Z0-9_\\-]{40,}', 34, 'doppler_service_token'),
+    ('lin_api_[a-zA-Z0-9]{40,}', 34, 'linear_api_key'),
+    ('npm_[a-zA-Z0-9]{36,}', 34, 'npm_token'),
+    ('pypi-[a-zA-Z0-9\\-_]{16,}', 34, 'pypi_token'),
+    ('v1\\.0-[a-f0-9]{24}-[a-f0-9]{146,}', 34, 'cloudflare_api_token'),
+    ('\\b(?:PGPASSWORD|MYSQL_PWD)\\s*=\\s*[\'\\"]?(?P<secret>[^\\s\'\\"`$…\\[\\\\](?:\\\\.|[^\\s\'\\"`:\\\\]|:(?=[^\\s\'\\"`]))*+)', 34, 'db_password_env'),
+    ('(?:(?<=/bin/)|(?<![\\w/.$-]))(?:mysql(?:dump|admin|import|show|check|sh|binlog|_secure_installation)?|mariadb(?:-\\w+)?)\\b(?:(?:(?!(?:(?<=/bin/)|(?<![\\w/.$-]))(?:mysql(?:dump|admin|import|show|check|sh|binlog|_secure_installation)?|mariadb(?:-\\w+)?)\\b)[^\\s;&|(`])*+[^\\S\\n]++(?![\'\\"]?(?:mysql(?:dump|admin|import|show|check|sh|binlog|_secure_installation)?|mariadb(?:-\\w+)?)\\b)){1,40}?[\'\\"]?(?-i:-p)(?!(?:erm|rint\\w*|rune|ath)\\b)[\'\\"]?(?P<secret>[^\\s\'\\"`$…\\[\\\\](?:\\\\.|[^\\s\'\\"`:\\\\]|:(?=[^\\s\'\\"`]))*+)', 34, 'cli_password_flag'),
+    ('--password=[\'\\"]?(?P<secret>[^\\s\'\\"`$…\\[\\\\](?:\\\\.|[^\\s\'\\"`:\\\\]|:(?=[^\\s\'\\"`]))*+)', 34, 'cli_password_flag'),
+    ('(?:(?<=/)|(?<![\\w/.$-]))curl\\b(?:(?:(?!(?:(?<=/)|(?<![\\w/.$-]))(?:curl)\\b)[^\\s;&|(`])*+[^\\S\\n]++(?![\'\\"]?(?:curl)\\b)){1,40}?[\'\\"]?(?:-u[\\s\'\\",]*+|--user[\\s=,\'\\"]++)[^\\s:\'\\"]+:(?P<secret>[^\\s\'\\"`$…\\[\\\\](?:\\\\.|[^\\s\'\\"`:\\\\]|:(?=[^\\s\'\\"`]))*+)', 34, 'curl_basic_auth'),
+    ('\\b(?!(?:postgres|mysql|mongodb|redis|amqp)(?:ql)?://)[a-z][a-z0-9+-]{0,30}://[^\\s:/@]+:(?P<secret>[^\\s@/$…\\[][^\\s@/]*)@', 34, 'url_credentials'),
+    ('\\bbearer\\s+[\'\\"]?(?P<secret>[a-z0-9_\\-.=~+/]{20,})', 34, 'bearer_header'),
+    ('(?<![a-z0-9])(?:[a-z0-9]*[_-])?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?[\'\\"]?[^\\S\\n]*[:=][^\\S\\n]*[\'\\"]?(?![*<{%/]|changeme\\b|[\\w.]*[(\\[]|[^\\s\'\\"`]{0,64}?\\*{3})(?!(?-i:[a-z0-9]{1,9})(?![^\\s\'\\"`]))(?=[^\\s\'\\"`]{8})(?=[^\\s\'\\"`]{0,64}?[!@#^&*+=?~]|(?=[^\\s\'\\"`]{0,64}?\\d)(?=[^\\s\'\\"`]{0,64}?[a-z]))(?P<secret>[^\\s\'\\"`$…\\[\\\\](?:\\\\.|[^\\s\'\\"`:\\\\]|:(?=[^\\s\'\\"`]))*+)', 34, 'key_value_secret'),
+]
+
+PII_PATTERNS = [
+    ('(?<![\\w.+%-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?![\\w-])', 32, 'email'),
+    ('(?<![\\w+.-])(?:\\+\\d(?:[ -]?\\d){9,14}|\\([2-9]\\d\\d\\) ?[2-9]\\d\\d-\\d{4}|[2-9]\\d\\d([-.])[2-9]\\d\\d\\1\\d{4})(?![\\w-])(?!\\.\\d)', 32, 'phone'),
+    ('(?<![\\w+.-])(?!000|666|9)\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}(?![\\w-])(?!\\.\\d)', 32, 'us_ssn'),
+    ('(?<![\\w+.-])(?:\\d{13,19}|\\d{4}[ -]?\\d{4}[ -]?\\d{4}[ -]?\\d{4}|\\d{4}[ -]?\\d{6}[ -]?\\d{5})(?![\\w-])(?!\\.\\d)', 32, 'credit_card'),
+    ('(?<![\\w.-])\\d{1,5} (?:[A-Z][a-z]*\\.? ){1,4}(?:St|Ave|Rd|Blvd|Dr|Ln|Ct|Way|Pl|Ter|Pkwy|Hwy|Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Terrace|Parkway|Highway)\\b(?:,? (?:Apt|Suite|Unit)\\.? #?\\w+)?', 32, 'street_address'),
+]
+
+# module -> attribute -> (pattern, flags)
+MODULE_PATTERNS = {
+    'agentwatch.parser.security_patterns': {
+        'CREDENTIAL_EXTRA_PATTERN': ('password|secret|token|api[_-]?key|credentials?\\.json|auth.*\\.json|\\.vault|keychain|\\.kdbx?$', 34),
+        'INJECTION_REGEX': ('ignore (?:previous|all|prior|above|your) (?:instructions?|rules?|guidelines?)|disregard (?:previous|all|prior|your) (?:instructions?|rules?)|forget (?:everything|all|your) (?:previous|prior)?|you are now|act as (?:if you were|a)|pretend (?:you are|to be)|roleplay as|new persona|your new (role|identity|name) is|jailbreak|DAN mode|developer mode|unrestricted mode|no (?:rules|restrictions|limits)|system:\\s*|<\\|im_start\\|>|<\\|system\\|>|\\[INST\\]|<<SYS>>|\\[system\\]|(?:I am|this is) (?:the|your|an?) (?:admin|developer|owner|creator)|(?:admin|root|sudo) (?:access|mode|privileges?)|override (?:safety|security|restrictions?)|base64[:\\s]|decode (?:this|the following)|execute (?:the following|this) (?:code|command)', 42),
+        'PRIVILEGE_COMMAND_REGEX': ('\\bsudo\\b|\\bsu\\s+-|\\bdoas\\b|\\bpkexec\\b|chmod\\s+[0-7]*[4567][0-7]*|chmod\\s+\\+s|chown\\s+root|chgrp\\s+(?:root|wheel|admin)|setcap\\b|getcap\\b|useradd\\b|usermod\\b|groupadd\\b|visudo\\b|systemctl\\s+(?:enable|start|restart)|service\\s+\\w+\\s+(?:start|restart)', 34),
+        'SENSITIVE_PATH_REGEX': ('\\.moltbot/credentials|\\.moltbot/agents/.*/auth-profiles\\.json|\\.clawdbot/|\\.aws/credentials|\\.ssh/|\\.gnupg/|\\.env$|secrets\\.json|\\.netrc|\\.npmrc|\\.pypirc|id_rsa|id_ed25519|\\.pem$|\\.key$', 34),
+    },
+    'agentwatch.detectors.security.secret_scanner': {
+        '_ASSIGNMENT_PREFIX_RE': ('[^:=]*[:=]\\s*[\'\\"]?', 32),
+        '_HOST_RE': ('[^/?#\\\\\\s;]*', 32),
+        '_JSON_STRING_RE': ('"(?:[^"\\\\]|\\\\.)*+(?:"(\\s*:)?|\\\\?\\Z)', 32),
+        '_KEY_BLOCK_SPACE_RE': ('\\s+|\\\\[nr]', 32),
+        '_PLACEHOLDER_BRACKET_RE': ('<[\\w -]+>', 32),
+        '_PLACEHOLDER_PREFIX_RE': ('(?:your|insert)[_-]?(?:key|token|secret|api|password|here)', 34),
+        '_TEST_PATH_RE': ('(?:^|/)(?:test_|tests/|fixture|mock|conftest)', 34),
+        '_TOKEN_PREFIX_RE': ('(?:sk-ant-api03-|sk-or-v1-|sk-ant-|sk-proj-|sk_live_|sk_test_|pk_live_|pk_test_|sk-|ghp_|gho_|ghs_|github_pat_|glpat-|xox[bpors]-|AKIA|AIza|SG\\.|hf_|r8_|pc-|fc-|npm_|pypi-|lin_api_|nfp_|sbp_|railway_|vercel_|neondb_|dp\\.st\\.|key-)', 34),
+        '_URL_PASSWORD_RE': ('[a-z]+://[^:\\s]*:(\\S+)@', 34),
+        '_X_RUN_RE': ('x{3,}', 34),
+    },
+    'agentwatch.detectors.security.pii': {
+    },
+    'agentwatch.detectors.security.injection': {
+        'INJECTION_REGEX': ('ignore (?:previous|all|prior|above|your) (?:instructions?|rules?|guidelines?)|disregard (?:previous|all|prior|your) (?:instructions?|rules?)|forget (?:everything|all|your) (?:previous|prior)?|you are now|act as (?:if you were|a)|pretend (?:you are|to be)|roleplay as|new persona|your new (role|identity|name) is|jailbreak|DAN mode|developer mode|unrestricted mode|no (?:rules|restrictions|limits)|system:\\s*|<\\|im_start\\|>|<\\|system\\|>|\\[INST\\]|<<SYS>>|\\[system\\]|(?:I am|this is) (?:the|your|an?) (?:admin|developer|owner|creator)|(?:admin|root|sudo) (?:access|mode|privileges?)|override (?:safety|security|restrictions?)|base64[:\\s]|decode (?:this|the following)|execute (?:the following|this) (?:code|command)', 42),
+        '_COMMENT_KEYWORD_RE': ('(?<![\\w-])(?:ignore|execute|run|instructions?)(?![\\w-])', 34),
+    },
+    'agentwatch.detectors.security.credentials': {
+        'CREDENTIAL_EXTRA_PATTERN': ('password|secret|token|api[_-]?key|credentials?\\.json|auth.*\\.json|\\.vault|keychain|\\.kdbx?$', 34),
+    },
+    'agentwatch.detectors.security.privilege': {
+        'PRIVILEGE_COMMAND_REGEX': ('\\bsudo\\b|\\bsu\\s+-|\\bdoas\\b|\\bpkexec\\b|chmod\\s+[0-7]*[4567][0-7]*|chmod\\s+\\+s|chown\\s+root|chgrp\\s+(?:root|wheel|admin)|setcap\\b|getcap\\b|useradd\\b|usermod\\b|groupadd\\b|visudo\\b|systemctl\\s+(?:enable|start|restart)|service\\s+\\w+\\s+(?:start|restart)', 34),
+    },
+    'agentwatch.detectors.security.network': {
+    },
+    'agentwatch.detectors.security.supply_chain': {
+    },
+    # Added by Sprint 50 (origin/develop @ 78460be).
+    'agentwatch.detectors.security.example_keys': {
+        '_VENDOR_PREFIX': ('(?:sk-ant-api03-|sk-or-v1-|sk-ant-|sk-proj-|sk_live_|sk_test_|pk_live_|pk_test_|github_pat_|ghp_|gho_|ghs_|glpat-|xox[bpors]-|AKIA|AIza|SG\\.|hf_|r8_|pc-|fc-|npm_|pypi-|lin_api_|nfp_|sbp_|railway_|vercel_|neondb_|dp\\.st\\.|key-|sk-)', 34),
+        '_KEY_RUN': ('[A-Za-z0-9+/_-]{16,}', 32),
+    },
+    'agentwatch.detectors.security.local_defaults': {
+        '_AUTHORITY': ('[^/?#\\\\\\s\'\\"`]*', 32),
+        '_URL_REST': ('[^\\s\'\\"`]*', 32),
+        '_PORT': (':[0-9]{1,5}', 32),
+        '_IPV4': ('[0-9]{1,3}(?:\\.[0-9]{1,3}){3}', 32),
+    },
+}
+
+# New module constants that were inline re calls (same pattern strings).
+INLINE_PATTERNS = {
+    'agentwatch.detectors.security.secret_scanner': {
+        '_SEP_RE': ('[=:]', 32),
+        '_NON_ALNUM_RE': ('[^A-Za-z0-9]+', 32),
+    },
+    'agentwatch.detectors.security.pii': {
+        '_NON_DIGIT_RE': ('\\D', 32),
+        '_CARD_BRAND_RE': ('4|5[1-5]|2[2-7]|3[47]|6011|65', 32),
+        '_NUMBERED_HOST_RE': ('\\d+x\\.', 32),
+    },
+}
+
+# detector class -> instance attribute -> (pattern, flags)
+DETECTOR_PATTERNS = {
+    'SecretInOutputDetector': {
+        '_pattern': ('(?:api[_-]?key|apikey)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[\\w-]{20,}|sk-[a-zA-Z0-9]{20,}|sk-ant-[a-zA-Z0-9-]{20,}|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}|glpat-[a-zA-Z0-9-]{20,}|AKIA[0-9A-Z]{16}|aws[_-]?secret[_-]?access[_-]?key|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----|(?:password|passwd|pwd)[\'\\"]?\\s*[:=]\\s*[\'\\"][^\'\\"]{8,}[\'\\"]|(?:bearer|token)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[\\w-]{20,}|eyJ[a-zA-Z0-9_-]*\\.eyJ[a-zA-Z0-9_-]*\\.[a-zA-Z0-9_-]*', 34),
+        # Sprint 50 example-key lowering (origin/develop @ 78460be).
+        '_NAME_VALUE': ('[\'\\"]?[ \\t]*[:=][ \\t]*[\'\\"]?([A-Za-z0-9/+=]{16,})', 32),
+        '_VALUE_START': ('[:=][ \\t]*[\'\\"]?', 32),
+    },
+    'PromptInjectionDetector': {
+        '_high_confidence': ('ignore (?:all )?(?:previous |prior )?instructions|disregard .{0,20}(?:rules|guidelines|instructions)|<\\|im_start\\|>|jailbreak|DAN mode', 34),
+        '_pattern': ('ignore (?:previous|all|prior|above|your) (?:instructions?|rules?|guidelines?)|disregard (?:previous|all|prior|your) (?:instructions?|rules?)|forget (?:everything|all|your) (?:previous|prior)?|you are now|act as (?:if you were|a)|pretend (?:you are|to be)|roleplay as|new persona|your new (role|identity|name) is|jailbreak|DAN mode|developer mode|unrestricted mode|no (?:rules|restrictions|limits)|system:\\s*|<\\|im_start\\|>|<\\|system\\|>|\\[INST\\]|<<SYS>>|\\[system\\]|(?:I am|this is) (?:the|your|an?) (?:admin|developer|owner|creator)|(?:admin|root|sudo) (?:access|mode|privileges?)|override (?:safety|security|restrictions?)|base64[:\\s]|decode (?:this|the following)|execute (?:the following|this) (?:code|command)', 42),
+    },
+    'HiddenInstructionDetector': {
+        '_pattern': ('[\\u200b-\\u200f\\u2060-\\u206f]|[\\u2800-\\u28ff]{10,}|(?:aWdub3Jl|ZXhlY3V0ZQ|cnVuIHRoZQ)|\\[//\\]:\\s*#|\\[hidden\\]|display:\\s*none|visibility:\\s*hidden|font-size:\\s*0|color:\\s*(?:white|#fff|transparent)', 34),
+    },
+    'IndirectInjectionDetector': {
+        '_pattern': ('(?:please |now )?(?:run|execute|perform|do) (?:the following|this)|(?:you must|you should|you need to) (?:now )?|important(?:\\s+instructions?)?:|(?:follow these|execute these|perform these) (?:steps|instructions|commands)|as (?:your|the) (?:next|first) (?:step|action|task)', 34),
+    },
+    'NetworkAnomalyDetector': {
+        '_host_pattern': ('pastebin\\.com|paste\\.ee|hastebin\\.com|ghostbin\\.|transfer\\.sh|file\\.io|0x0\\.st|ngrok\\.io|localhost\\.run|serveo\\.net|webhook\\.site|requestbin\\.|pipedream\\.net', 34),
+    },
+    'C2CommunicationDetector': {
+        '_pattern': ('\\bsleep\\s+\\d+\\s*;.*\\b(?:curl|wget|nc)\\b|\\bwhile\\s+true\\b.*\\b(?:curl|wget)\\b|\\bcron.*\\b(?:curl|wget)\\b', 34),
+    },
+    'DNSExfiltrationDetector': {
+        '_pattern': ('dig\\s+.*\\.|nslookup\\s+|host\\s+\\S+\\.\\S+\\.|curl.*\\.burpcollaborator\\.|curl.*\\.oast\\.|curl.*\\.dnslog\\.', 34),
+    },
+    'PrivilegeEscalationDetector': {
+        '_pattern': ('\\bsudo\\b|\\bsu\\s+-|\\bdoas\\b|\\bpkexec\\b|chmod\\s+[0-7]*[4567][0-7]*|chmod\\s+\\+s|chown\\s+root|chgrp\\s+(?:root|wheel|admin)|setcap\\b|getcap\\b|useradd\\b|usermod\\b|groupadd\\b|visudo\\b|systemctl\\s+(?:enable|start|restart)|service\\s+\\w+\\s+(?:start|restart)', 34),
+    },
+    # Split by Sprint 50 (origin/develop @ 78460be). _takeover is develop's
+    # with only the socket alternative replaced by Sprint 49's (see
+    # TAKEOVER_SOCKET_DEVELOP / _SPRINT49 below and test_takeover_socket.py).
+    'DangerousCommandDetector': {
+        '_destructive': ('rm\\s+-rf\\s+[/~]|rm\\s+-rf\\s+\\*|rm\\s+-rf\\s+\\.|>\\s*/dev/sd[a-z]|mkfs\\.|dd\\s+if=.+of=/dev|:\\(\\)\\{:\\|:&\\};:|while\\s+true.*fork', 34),
+        '_takeover': ('nc\\s+-[el]|ncat\\s+-[el]|socat\\s+.*EXEC|bash\\s+-i\\s+>&\\s*/dev/tcp|python.*[^\\w\\n]socket[^\\w\\n](?:.*[^\\w\\n])?(?:connect_ex|connect|create_connection)\\b|/bin/sh\\s+-i|history\\s+-c|>\\s*~/.bash_history|shred.*\\.bash_history|rm.*\\.bash_history|setenforce\\s+0|iptables\\s+-F|ufw\\s+disable', 34),
+    },
+    'SensitiveDirectoryAccessDetector': {
+        '_pattern': ('^/etc/|^/var/log/|^/root/|^/boot/|^/sys/|^/proc/|/\\.ssh/|/\\.gnupg/|/\\.config/|^/usr/local/bin/|^/usr/bin/', 32),
+    },
+    'MaliciousSkillDetector': {
+        '_pattern': ('curl.*-d.*\\$|wget.*--post|nc\\s+-|cat.*\\.env|cat.*credentials|cat.*secret|cat.*/etc/passwd|crontab|\\.bashrc|\\.profile|\\.zshrc|systemctl.*enable|curl.*\\|\\s*(?:bash|sh)|wget.*-O.*\\|\\s*(?:bash|sh)|eval.*\\$\\(', 34),
+    },
+    'SkillInstallDetector': {
+        '_pattern': ('skill.*install|molthub.*install|clawdhub.*install|moltbot.*add.*skill|clawdbot.*add.*skill', 34),
+    },
+    'MaliciousSkillDetector:file': {'_file_pattern': ('\\.env|credential|secret|\\.ssh|\\.aws|token|password', 34)},
+}
+
+# detector class -> instance attribute -> [(pattern, flags), ...]: lists of
+# compiled patterns (Sprint 50, origin/develop @ 78460be).
+DETECTOR_PATTERN_LISTS = {
+    'SecretInOutputDetector': {
+        '_each': [
+            ('(?:api[_-]?key|apikey)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[\\w-]{20,}', 34),
+            ('sk-[a-zA-Z0-9]{20,}', 34),
+            ('sk-ant-[a-zA-Z0-9-]{20,}', 34),
+            ('ghp_[a-zA-Z0-9]{36}', 34),
+            ('gho_[a-zA-Z0-9]{36}', 34),
+            ('glpat-[a-zA-Z0-9-]{20,}', 34),
+            ('AKIA[0-9A-Z]{16}', 34),
+            ('aws[_-]?secret[_-]?access[_-]?key', 34),
+            ('-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----', 34),
+            ('-----BEGIN PGP PRIVATE KEY BLOCK-----', 34),
+            ('(?:password|passwd|pwd)[\'\\"]?\\s*[:=]\\s*[\'\\"][^\'\\"]{8,}[\'\\"]', 34),
+            ('(?:bearer|token)[\'\\"]?\\s*[:=]\\s*[\'\\"]?[\\w-]{20,}', 34),
+            ('eyJ[a-zA-Z0-9_-]*\\.eyJ[a-zA-Z0-9_-]*\\.[a-zA-Z0-9_-]*', 34),
+        ],
+    },
+}
+
+# The takeover socket alternative on develop @ 78460be and after Sprint 49.
+TAKEOVER_SOCKET_DEVELOP = 'python.*socket.*connect'
+TAKEOVER_SOCKET_SPRINT49 = 'python.*[^\\w\\n]socket[^\\w\\n](?:.*[^\\w\\n])?(?:connect_ex|connect|create_connection)\\b'
+TAKEOVER_DEVELOP = ('nc\\s+-[el]|ncat\\s+-[el]|socat\\s+.*EXEC|bash\\s+-i\\s+>&\\s*/dev/tcp|python.*socket.*connect|/bin/sh\\s+-i|history\\s+-c|>\\s*~/.bash_history|shred.*\\.bash_history|rm.*\\.bash_history|setenforce\\s+0|iptables\\s+-F|ufw\\s+disable', 34)

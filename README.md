@@ -20,8 +20,16 @@ your own computer and reads the logs your assistant already writes.
 ## Install
 
 ```bash
-pipx install agentwatch-monitor
+pipx install "agentwatch-monitor[re2]"
+# or, with pip (ideally in a virtual environment):
+pip install "agentwatch-monitor[re2]"
 ```
+
+The `re2` extra is recommended: it adds Google's RE2 regex engine, which makes the
+security scans faster and exact on lines of any length. It is optional because RE2 has
+no prebuilt wheel on some systems (Alpine/musl, old glibc, free-threaded Python), where
+pip would try to compile it. Without it AgentWatch uses Python's own regex engine:
+slower, but a scan of a megabyte of hostile input still takes about a second at most.
 
 ## Quick start
 

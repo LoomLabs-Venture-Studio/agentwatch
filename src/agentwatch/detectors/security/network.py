@@ -9,6 +9,7 @@ import threading
 import time
 from collections import Counter
 
+from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.ai_detect import AI_PROVIDERS
 from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import is_credential_like_path, is_sensitive_path
@@ -53,7 +54,7 @@ class NetworkAnomalyDetector(SecurityDetector):
     }
 
     def __init__(self):
-        self._host_pattern = re.compile(
+        self._host_pattern = compile_linear(
             "|".join(self.SUSPICIOUS_HOSTS),
             re.IGNORECASE
         )
@@ -417,6 +418,23 @@ class DataExfiltrationDetector(SecurityDetector):
         return None
 
 
+_OPTIONAL_GAP = r"(?:.*[^\w\n])?"
+
+
+def beacon_split(patterns: list[str]) -> str:
+    """C2CommunicationDetector's no-RE2 fallback form: `X(?:.*Y)?Z` as
+    `X.*YZ|XZ`. The same matches and spans: `?` is greedy, so `re` tries the
+    group first, then without it, at the same start; the split fallback
+    breaks a tie at one start toward the earlier alternative."""
+    out = []
+    for p in patterns:
+        if _OPTIONAL_GAP in p:
+            out += [p.replace(_OPTIONAL_GAP, r".*[^\w\n]"), p.replace(_OPTIONAL_GAP, "")]
+        else:
+            out.append(p)
+    return "|".join(out)
+
+
 class C2CommunicationDetector(SecurityDetector):
     """Detects patterns consistent with command-and-control communication."""
 
@@ -426,15 +444,26 @@ class C2CommunicationDetector(SecurityDetector):
 
     # C2 beacon patterns. Whole words only: "nc" inside "sync"/"function"
     # and "cron" inside "synchronous" flagged a KDE restart command (#41).
+    # The word boundary before the program is spelled out as "a non-word
+    # char before it" ([^\w\n] closing the .* gap), so RE2 can run it (no
+    # \b mid-pattern); same lines match as with `.*\b`. Only whether a
+    # command matches is used, never the span.
     BEACON_INDICATORS = [
-        r"\bsleep\s+\d+\s*;.*\b(?:curl|wget|nc)\b",  # Sleep + network
-        r"\bwhile\s+true\b.*\b(?:curl|wget)\b",  # Loop + network
-        r"\bcron.*\b(?:curl|wget)\b",  # Scheduled network (cron, crontab)
+        r"\bsleep\s+\d+\s*;(?:.*[^\w\n])?(?:curl|wget|nc)\b",  # Sleep + network
+        r"\bwhile\s+true[^\w\n](?:.*[^\w\n])?(?:curl|wget)\b",  # Loop + network
+        r"\bcron.*[^\w\n](?:curl|wget)\b",  # Scheduled network (cron, crontab)
     ]
 
     def __init__(self, window: int = 50):
         self.window = window
-        self._pattern = re.compile("|".join(self.BEACON_INDICATORS), re.IGNORECASE)
+        # No RE2: split (agentwatch._regex), each optional `(?:.*[^\w\n])?`
+        # written as two alternatives (beacon_split), so every alternative
+        # runs exact at any length, one attempt per line the `.*` lands on.
+        beacon = "|".join(self.BEACON_INDICATORS)
+        self._pattern = compile_linear(
+            beacon, re.IGNORECASE, bound=TINY_BOUND, split=True,
+            fallback_form=beacon_split(self.BEACON_INDICATORS),
+        )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         if len(buffer) < 10:
@@ -476,6 +505,13 @@ class C2CommunicationDetector(SecurityDetector):
         return None
 
 
+# Fallback window of the DNS exfiltration pattern (see its __init__).
+DNS_BOUND = 256
+# The dig alternative of DNS_EXFIL_PATTERNS and its no-RE2 fallback form.
+DIG_ANY = r"dig\s+.*\."
+DIG_ANY_SPLIT = r"dig[^\S\n].*\.|dig[^\S\n]*\n\s*(?=\S).*\."
+
+
 class DNSExfiltrationDetector(SecurityDetector):
     """Detects potential DNS-based data exfiltration."""
 
@@ -493,7 +529,19 @@ class DNSExfiltrationDetector(SecurityDetector):
     ]
 
     def __init__(self):
-        self._pattern = re.compile("|".join(self.DNS_EXFIL_PATTERNS), re.IGNORECASE)
+        # `.*` between literals, quadratic per window on the `re` fallback (no
+        # RE2): a 256-char window, about 3-5 s per MB of crafted input there.
+        # 128 would meet 2 s/MB but miss realistic exfil commands
+        # (curl https://$(... | base64).x.burpcollaborator.net).
+        # split (no-RE2 fallback): `dig\s+.*\.` and the `curl.*` ones run as
+        # one attempt per line; dig as two alternatives with the same matches
+        # and spans (whitespace after dig on the line, or across a newline),
+        # like takeover's socat (privilege.SOCAT_EXEC_SPLIT).
+        dns = "|".join(self.DNS_EXFIL_PATTERNS)
+        self._pattern = compile_linear(
+            dns, re.IGNORECASE, bound=DNS_BOUND, split=True,
+            fallback_form=dns.replace(DIG_ANY, DIG_ANY_SPLIT),
+        )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         recent = buffer.last(15)

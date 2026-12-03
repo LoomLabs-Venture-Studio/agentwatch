@@ -55,7 +55,10 @@ WORST_SNAPSHOT = {"critical": 10, "high": 2, "medium": 6, "low": 2, "none": 16}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 6, "sessions": 6},
-    ("c2_beacon", r"\bsleep\s+\d+\s*;.*\b(?:curl|wget|nc)\b"): {"critical": 2, "sessions": 2},
+    # Sprint 49 rewrote the beacon pattern without a mid-pattern \b (same
+    # matches, RE2-compatible): same counts, new source text.
+    ("c2_beacon", r"\bsleep\s+\d+\s*;(?:.*[^\w\n])?(?:curl|wget|nc)\b"): {
+        "critical": 2, "sessions": 2},
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},

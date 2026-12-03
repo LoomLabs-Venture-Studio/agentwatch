@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from agentwatch._regex import MatchLike, PatternLike, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
@@ -29,12 +30,23 @@ from .pii import _PII_VALIDATORS, PII_LABELS
 # ---------------------------------------------------------------------------
 # Pattern registry — each entry: (compiled regex, secret_type label)
 # ---------------------------------------------------------------------------
+# Every pattern runs on untrusted text (logs, tool output, commands), so it is
+# compiled with compile_linear (agentwatch._regex): RE2 when the pattern
+# translates exactly, else `re` in overlapping windows. The ones that stay on
+# `re` (lookaround in the middle, backrefs, possessive groups) are written to
+# be linear in `re` too (bounded, possessive); test_regex_timing holds them to it.
 
-_SECRET_PATTERNS: list[tuple[re.Pattern, str]] = []
+# Exact on the `re` fallback for matches up to this long (texts up to 4x it
+# are one window): far above any real secret, PEM block or URL.
+_SECRET_BOUND = 16384
+
+_SECRET_PATTERNS: list[tuple[PatternLike, str]] = []
 
 
 def _p(pattern: str, label: str) -> None:
-    _SECRET_PATTERNS.append((re.compile(pattern, re.IGNORECASE), label))
+    _SECRET_PATTERNS.append(
+        (compile_linear(pattern, re.IGNORECASE, bound=_SECRET_BOUND), label)
+    )
 
 
 # Anthropic (Claude) — full API key format (must be before generic anthropic)
@@ -323,11 +335,11 @@ _NO_TAIL_LABELS = frozenset({
 #
 # 1. It starts with "your_key" / "insert_token" ...: nobody's real secret does,
 #    and what follows ("_here_abcdef12") is filler.
-_PLACEHOLDER_PREFIX_RE = re.compile(
+_PLACEHOLDER_PREFIX_RE = compile_linear(
     r"(?:your|insert)[_-]?(?:key|token|secret|api|password|here)", re.IGNORECASE
 )
 # 2. It is a bracketed name: <password>.
-_PLACEHOLDER_BRACKET_RE = re.compile(r"<[\w -]+>")
+_PLACEHOLDER_BRACKET_RE = compile_linear(r"<[\w -]+>")
 # 3. Every word of it (split on non-alphanumerics) is a placeholder word, a
 #    filler word, digits or a run of x's, with at least one placeholder word:
 #    "example", "TODO_replace_me", "xxxxxxxx", "placeholder_value_123".
@@ -338,16 +350,19 @@ _FILLER_WORDS = frozenset({
     "key", "token", "secret", "password", "passwd", "api", "value", "here", "my", "the",
     "a", "an", "me", "replace", "goes", "with", "com",
 })
-_X_RUN_RE = re.compile(r"x{3,}", re.IGNORECASE)
+_X_RUN_RE = compile_linear(r"x{3,}", re.IGNORECASE)
 # The vendor prefix of a token (as in the patterns above). A placeholder keeps
 # it ("sk-xxxxxxxx", "ghp_xxxx...", "sk-your-key-here"), so it is stripped
 # before judging what is left. Longest first: sk-ant-api03- before sk-ant-.
-_TOKEN_PREFIX_RE = re.compile(
+_TOKEN_PREFIX_RE = compile_linear(
     r"(?:sk-ant-api03-|sk-or-v1-|sk-ant-|sk-proj-|sk_live_|sk_test_|pk_live_|pk_test_|sk-"
     r"|ghp_|gho_|ghs_|github_pat_|glpat-|xox[bpors]-|AKIA|AIza|SG\.|hf_|r8_|pc-|fc-|npm_"
     r"|pypi-|lin_api_|nfp_|sbp_|railway_|vercel_|neondb_|dp\.st\.|key-)",
     re.IGNORECASE,
 )
+
+
+_NON_ALNUM_RE = compile_linear(r"[^A-Za-z0-9]+")
 
 
 def _is_placeholder_value(value: str) -> bool:
@@ -357,7 +372,7 @@ def _is_placeholder_value(value: str) -> bool:
     prefix = _TOKEN_PREFIX_RE.match(value)
     if prefix and prefix.end() < len(value):
         return _is_placeholder_value(value[prefix.end() :])
-    words = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", value) if w]
+    words = [w.lower() for w in _NON_ALNUM_RE.split(value) if w]
     strong = False
     for w in words:
         if w in _PLACEHOLDER_WORDS or _X_RUN_RE.fullmatch(w):
@@ -382,7 +397,7 @@ _PLACEHOLDER_PASSWORDS = frozenset({"pass", "passwd", "password", "secret"})
 # redaction that the per-run backup can undo.
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-_TEST_PATH_RE = re.compile(r"(?:^|/)(?:test_|tests/|fixture|mock|conftest)", re.IGNORECASE)
+_TEST_PATH_RE = compile_linear(r"(?:^|/)(?:test_|tests/|fixture|mock|conftest)", re.IGNORECASE)
 
 
 def _shannon_entropy(s: str) -> float:
@@ -423,7 +438,7 @@ def _is_false_positive(
     return stock_ok and value.lower() in _DEFAULT_CREDENTIALS
 
 
-_HOST_RE = re.compile(r"[^/?#\\\s;]*")
+_HOST_RE = compile_linear(r"[^/?#\\\s;]*")
 
 
 def _url_host(rest: str) -> str:
@@ -600,6 +615,9 @@ _MASK_TAIL_MIN_LEN = 20
 _MASK_TAIL_CHARS = 4
 
 
+_SEP_RE = compile_linear(r"[=:]")
+
+
 def mask_secret(match_text: str, label: str | None = None) -> str:
     """Return a display-safe form of a matched secret.
 
@@ -616,7 +634,7 @@ def mask_secret(match_text: str, label: str | None = None) -> str:
     if url:
         value = url.group(1)
     else:
-        sep = re.search(r"[=:]", match_text)  # the first separator, = or : (#64)
+        sep = _SEP_RE.search(match_text)  # the first separator, = or : (#64)
         if sep:
             value = match_text[sep.end() :].strip().strip("'\"").strip()
     return _mask_value(value, label)
@@ -629,12 +647,12 @@ def _mask_value(value: str, label: str | None = None) -> str:
     return f"[hidden, {len(value)} chars]"
 
 
-def _match_value(m: re.Match) -> str:
+def _match_value(m: MatchLike) -> str:
     """The secret part of a match: its ``secret`` group if it has one."""
     return m.group("secret") if "secret" in m.re.groupindex else m.group(0)
 
 
-def _mask_match_value(m: re.Match, label: str | None = None) -> str:
+def _mask_match_value(m: MatchLike, label: str | None = None) -> str:
     """Masked secret of *m*. A ``secret`` group is already the bare value, so
     it is not split again on ``=``/``:`` (#64)."""
     if "secret" in m.re.groupindex:
@@ -642,7 +660,7 @@ def _mask_match_value(m: re.Match, label: str | None = None) -> str:
     return mask_secret(m.group(0), label)
 
 
-def _mask_match(m: re.Match, label: str) -> str:
+def _mask_match(m: MatchLike, label: str) -> str:
     """*m*'s text with only its secret value masked.
 
     Keeps the key name and quotes of an assignment match, so
@@ -768,10 +786,10 @@ def secret_fingerprint(value: str) -> str:
     return hmac.new(_fingerprint_key, data, hashlib.sha256).hexdigest()[:_FINGERPRINT_HEX]
 
 
-_KEY_BLOCK_SPACE_RE = re.compile(r"\s+|\\[nr]")
+_KEY_BLOCK_SPACE_RE = compile_linear(r"\s+|\\[nr]")
 
 
-def _match_fingerprint(m: re.Match, label: str) -> str:
+def _match_fingerprint(m: MatchLike, label: str) -> str:
     """Fingerprint of a match's secret value (a key block: its whole text,
     whitespace and JSON-escaped newlines removed)."""
     if label == "private_key_block":
@@ -783,8 +801,8 @@ def _match_fingerprint(m: re.Match, label: str) -> str:
 def _claimed_matches(
     text: str,
     file_path: str | None,
-    patterns: list[tuple[re.Pattern, str]] = _BLOCKS_FIRST,
-) -> Iterator[tuple[str, str, re.Match]]:
+    patterns: list[tuple[PatternLike, str]] = _BLOCKS_FIRST,
+) -> Iterator[tuple[str, str, MatchLike]]:
     """(secret_type, fingerprint, match) for every secret value in *text*,
     each value under one pattern only.
 
@@ -884,7 +902,7 @@ _KEY_LABELS = frozenset({"private_key", "pgp_private_key", "private_key_block"})
 _LOCAL_DB_LABELS = frozenset({"url_credentials", "database_connection_string"})
 
 
-def _example_cap(m: re.Match, label: str) -> Severity | None:
+def _example_cap(m: MatchLike, label: str) -> Severity | None:
     """LOW when this match's value is a whole documented example key or an
     obvious dummy (example_keys), or a default local database password
     (local_defaults); None keeps the channel severity."""
@@ -964,7 +982,7 @@ class SecretLeakScanner(SecurityDetector):
         tool_name = getattr(action, "tool_name", None) or ""
         for text, channel, file_path in extract_scannable_content(action):
             severity = _CHANNEL_SEVERITY.get(channel, Severity.MEDIUM)
-            by_type: dict[str, dict[str, re.Match]] = {}
+            by_type: dict[str, dict[str, MatchLike]] = {}
             # (type, fingerprint) -> severity cap; every match of that secret
             # in the text must be lowerable, else it keeps the channel's.
             caps: dict[tuple[str, str], list[Severity | None]] = {}
@@ -1047,7 +1065,7 @@ def audit_log_file(
     log_path: Path,
     *,
     project_name: str = "",
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
 ) -> list[AuditFinding]:
     """Scan a single JSONL log file for secret leaks. Returns all findings."""
     from agentwatch.parser import parse_file
@@ -1069,7 +1087,7 @@ def audit_log_file(
                 _add(m, secret_type, channel, file_path, fingerprint, ts_str)
 
     def _add(
-        m: re.Match,
+        m: MatchLike,
         secret_type: str,
         channel: str,
         file_path: str | None,
@@ -1169,14 +1187,14 @@ _ASSIGNMENT_LABELS = frozenset({
     "generic_api_key",
     "high_entropy_secret",
 })
-_ASSIGNMENT_PREFIX_RE = re.compile(r"[^:=]*[:=]\s*['\"]?")
+_ASSIGNMENT_PREFIX_RE = compile_linear(r"[^:=]*[:=]\s*['\"]?")
 
 # Connection-string patterns: only the password between ``user:`` and ``@``.
 _URL_LABELS = frozenset({"neondb_connection_string", "database_connection_string"})
-_URL_PASSWORD_RE = re.compile(r"[a-z]+://[^:\s]*:(\S+)@", re.IGNORECASE)
+_URL_PASSWORD_RE = compile_linear(r"[a-z]+://[^:\s]*:(\S+)@", re.IGNORECASE)
 
 
-def _value_span(m: re.Match, label: str) -> tuple[int, int]:
+def _value_span(m: MatchLike, label: str) -> tuple[int, int]:
     """Return the (start, end) span of the secret value inside a pattern match.
 
     Detection patterns may include the key name, separator, quotes or a URL
@@ -1200,7 +1218,7 @@ def _value_span(m: re.Match, label: str) -> tuple[int, int]:
     return start, end
 
 
-def _is_redacted_value(m: re.Match, label: str) -> bool:
+def _is_redacted_value(m: MatchLike, label: str) -> bool:
     """True if the secret VALUE of this match already holds [REDACTED].
 
     Only the value span is checked, never the whole match: greedy tails (e.g.
@@ -1211,7 +1229,7 @@ def _is_redacted_value(m: re.Match, label: str) -> bool:
     return _REDACTED in m.string[vstart:vend]
 
 
-def _iter_matches(pattern: re.Pattern, label: str, text: str) -> Iterator[re.Match]:
+def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[MatchLike]:
     """Like ``pattern.finditer(text)``, but resume after a DB URL's password.
 
     A DB URL's host tail stops only at whitespace, so it can run over the
@@ -1224,7 +1242,7 @@ def _iter_matches(pattern: re.Pattern, label: str, text: str) -> Iterator[re.Mat
         pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
 
 
-def _is_placeholder(m: re.Match, label: str, file_path: str | None = None) -> bool:
+def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
     """``_is_false_positive`` for a match, judged on the right text.
 
     For a URL that is only its password: a host like ``db.example.com``
@@ -1243,8 +1261,8 @@ def _is_placeholder(m: re.Match, label: str, file_path: str | None = None) -> bo
 
 
 def _first_live_match(
-    pattern: re.Pattern, label: str, text: str, file_path: str | None = None
-) -> re.Match | None:
+    pattern: PatternLike, label: str, text: str, file_path: str | None = None
+) -> MatchLike | None:
     """First match of *pattern* in *text* that is neither redacted nor a placeholder.
 
     Both are skipped here, not by the caller: a placeholder or redacted
@@ -1257,7 +1275,7 @@ def _first_live_match(
 
 
 def _find_spans(
-    text: str, patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS
+    text: str, patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS
 ) -> list[tuple[int, int, str]]:
     """Merged (start, end, label) value spans of every real match in *text*.
 
@@ -1290,7 +1308,7 @@ def _find_spans(
 
 def _redact_text(
     text: str,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     found: list[dict] | None = None,
     line: int | None = None,
 ) -> tuple[str, int]:
@@ -1321,11 +1339,18 @@ def _redact_text(
 # unterminated one (only in nested, non-JSON text) runs to the end of the
 # text and fails to decode: failing the match instead would rescan the rest
 # of the text from every later quote (quadratic).
-_JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*+(?:"(\s*:)?|\\?\Z)')
+_JSON_STRING_RE = compile_linear(
+    r'"(?:[^"\\]|\\.)*+(?:"(\s*:)?|\\?\Z)',
+    # Same matches for RE2: the loop never gives back, since after its last
+    # turn the text holds '"', a lone trailing '\\' or nothing, and each of
+    # those ends the match; a turn given back leaves a char that cannot.
+    re2_form=r'"(?:[^"\\]|\\.)*(?:"(\s*:)?|\\?\Z)',
+    bound=_SECRET_BOUND,
+)
 
 
 def _redact_json_strings(
-    text: str, patterns: list[tuple[re.Pattern, str]], found: list[dict]
+    text: str, patterns: list[tuple[PatternLike, str]], found: list[dict]
 ) -> tuple[str, int]:
     """Redact secrets in the decoded value of every string value of *text*,
     a JSON document. Only strings that change are re-encoded, so every other
@@ -1339,7 +1364,7 @@ def _redact_json_strings(
     count = 0
     pos, lineno = 0, 1  # line of *pos*, counted incrementally (sub goes in order)
 
-    def _sub(m: re.Match) -> str:
+    def _sub(m: MatchLike) -> str:
         nonlocal count, pos, lineno
         if m.group(1):
             return m.group(0)
@@ -1392,7 +1417,7 @@ def _json_skeleton(text: str) -> Any:
 
 def _redact_line(
     line: str,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     found: list[dict] | None = None,
 ) -> tuple[str, int]:
     """Redact one JSONL line (without its newline) or one JSON document.
@@ -1518,7 +1543,7 @@ def _backup_path(log_path: Path) -> Path:
 
 def _redact_log_once(
     log_path: Path,
-    patterns: list[tuple[re.Pattern, str]],
+    patterns: list[tuple[PatternLike, str]],
     force: bool,
 ) -> tuple[int, Path | None]:
     """One read-redact-replace pass. Raises ``LogChangedError`` if the file
@@ -1577,7 +1602,7 @@ def redact_log_file(
     log_path: Path,
     backups: list[Path] | None = None,
     *,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     force: bool = False,
 ) -> int:
     """Replace the values of detected secrets in a JSONL log file with [REDACTED].
@@ -1630,7 +1655,7 @@ class ScrubResult:
 
 
 def _redact_lines(
-    text: str, patterns: list[tuple[re.Pattern, str]], findings: list[dict]
+    text: str, patterns: list[tuple[PatternLike, str]], findings: list[dict]
 ) -> tuple[str, int]:
     """``_redact_line`` on each line of *text*, findings on file line numbers.
 
@@ -1658,7 +1683,7 @@ _JSON_PADDING = " \t\r\n﻿"
 def scrub_file(
     path: Path,
     *,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     in_place: bool = False,
     dry_run: bool = False,
     force: bool = False,
@@ -1724,7 +1749,7 @@ def scrub_file(
 # ---------------------------------------------------------------------------
 
 
-def _pattern_for_secret_type(secret_type: str) -> re.Pattern | None:
+def _pattern_for_secret_type(secret_type: str) -> PatternLike | None:
     """Look up compiled regex by label from _SECRET_PATTERNS."""
     for pattern, label in _SECRET_PATTERNS:
         if label == secret_type:
