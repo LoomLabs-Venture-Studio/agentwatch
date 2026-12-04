@@ -460,6 +460,16 @@ src/agentwatch/
                        [~$x]" alert per turn end (same message_id = same),
                        baselined like findings, not rate-limited; headless
                        DONE line
+  _regex.py            compile_linear(pattern, flags, split=False) (Sprint 49
+                       Wave A, #274): every security pattern on untrusted
+                       text goes through it (test_regex_no_raw_patterns).
+                       RE2 (optional extra `agentwatch-monitor[re2]`,
+                       google-re2) when the pattern translates exactly;
+                       else `re` on overlapping windows; split=True runs
+                       each top-level alternative alone (leftmost wins,
+                       ties to the earlier one; linear finditer). Patterns
+                       frozen in tests/regex_frozen.py; equivalence,
+                       timing (1 MB adversarial) and fallback tests
   _entry.py            Console-script entry: `hook` and `statusline` go
                        straight to coach.py / statusline.py without
                        importing cli.py, the rest to cli.main. The package
@@ -1201,6 +1211,15 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
 - `AGENTWATCH_LOOP_BREAKER` (read only, Feature 7, board approved): `off`
   (case-insensitive) turns off the coach hook's PreToolUse loop breaker.
   Default on.
+- **Sprint 49 Wave A linear regex** (#274, merged fc08888, 2026-12-04).
+  Security scanners use `_regex.compile_linear`; findings identical to
+  the frozen `re` patterns. Without RE2 the fallback stays < 1 s/MB on
+  crafted input except `key_value_secret` (~2.6 s/MB with or without RE2,
+  pre-existing, timing-tested); without RE2 a single match longer than
+  the window (e.g. a 70 KB JWT, 20 KB email) is missed. The socket
+  pattern no longer flags `python socketconnect` or a comment
+  "opens socket and connects". CI takes ~18 min (timing/fuzz tests).
+  Waves B (guard, ledger, config_scan) and C (hook import cost) open.
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
@@ -1215,6 +1234,7 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   lowerings, detection set unchanged, regexes linear. Open, pre-existing:
   #268 (Windows backslash paths missed by credential detectors), #269 (one
   finding per signal per session hides later commands), #270
-  (`ActionBuffer.add` superlinear regex on a huge path, Sprint 49), #271
+  (`ActionBuffer.add` superlinear regex on a huge path; fixed in Sprint 49
+  Wave A), #271
   (Claude Code actions carry no port/skill, so suspicious_port/skill_*
   only fire on Moltbot).
