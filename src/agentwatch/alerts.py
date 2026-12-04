@@ -48,7 +48,7 @@ from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from agentwatch.agents import display_name
+from agentwatch.agent_names import display_name
 from agentwatch.detectors.base import Severity, findings_spend, warning_dedup_key
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.statusline import _LABELS, _cost
