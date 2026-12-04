@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from agentwatch._regex import MatchLike, compile_linear
 from agentwatch.parser.models import ActionBuffer
 from agentwatch.parser.security_patterns import (
     CREDENTIAL_EXTRA_PATTERN,
@@ -103,18 +104,24 @@ class SecretInOutputDetector(SecurityDetector):
     })
     # A bare variable name; its value is what follows: NAME=value.
     _NAME_ONLY = r"aws[_-]?secret[_-]?access[_-]?key"
-    _NAME_VALUE = re.compile(r"['\"]?[ \t]*[:=][ \t]*['\"]?([A-Za-z0-9/+=]{16,})")
+    _NAME_VALUE = compile_linear(r"['\"]?[ \t]*[:=][ \t]*['\"]?([A-Za-z0-9/+=]{16,})")
     # Assignment patterns: the value starts after the separator, spaces and
     # an opening quote, and ends before any closing quote.
-    _VALUE_START = re.compile(r"[:=][ \t]*['\"]?")
+    _VALUE_START = compile_linear(r"[:=][ \t]*['\"]?")
     # Texts longer than this are never lowered (bounded extra work).
     _MAX_LEN = 16_384
 
     def __init__(self):
-        self._pattern = re.compile("|".join(self.SECRET_PATTERNS), re.IGNORECASE)
-        self._each = [(p, re.compile(p, re.IGNORECASE)) for p in self.SECRET_PATTERNS]
+        # split: on the no-RE2 fallback the JWT alternative runs as one
+        # attempt per run of key chars (agentwatch._regex), not windowed.
+        self._pattern = compile_linear(
+            "|".join(self.SECRET_PATTERNS), re.IGNORECASE, split=True
+        )
+        self._each = [
+            (p, compile_linear(p, re.IGNORECASE, split=True)) for p in self.SECRET_PATTERNS
+        ]
 
-    def _match_cap(self, rule: str, m: re.Match) -> Severity | None:
+    def _match_cap(self, rule: str, m: MatchLike) -> Severity | None:
         text = m.string
         if rule in self._KEY_HEADERS:
             return None

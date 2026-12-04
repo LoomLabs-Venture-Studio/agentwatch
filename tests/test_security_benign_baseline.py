@@ -13,7 +13,8 @@ These dicts RECORD what the detectors do today; they are not the goal.
 A severity changes here only on purpose, with every finding still present
 (a lower severity, never a dropped detection). A key that disappears from
 a dict is a lost detection. So far only AWS's documented example keys are
-lowered (detectors/security/example_keys.py: the aws_example_key_* classes).
+lowered (detectors/security/example_keys.py: the aws_example_key_* classes),
+and Sprint 49 fixed one false alarm on purpose (python_socket_words).
 """
 
 from __future__ import annotations
@@ -64,7 +65,10 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # Sprint 50: the same command and severity, now under the takeover signal
     # (reverse-shell / netcat patterns). attack_strings_as_data also matches
     # rm -rf /; a command matching both lists is reported as takeover.
-    "python_socket_words": {"takeover_command": "critical"},
+    # Sprint 49: intended fix, not a lost detection. `python -m pytest
+    # tests/test_websocket.py -k reconnect` no longer matches the socket
+    # reverse-shell pattern (test_takeover_socket.py: attacks still match).
+    "python_socket_words": {},
     "attack_strings_as_data": {"takeover_command": "critical"},
     "sleep_then_local_curl": {"c2_beacon": "critical"},
     "cron_curl_in_text": {"c2_beacon": "critical"},

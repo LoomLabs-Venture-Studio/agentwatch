@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from agentwatch._regex import compile_linear
+
 from ..base import Severity
 
 # Exact documented example credentials, never real keys. A value that merely
@@ -32,7 +34,7 @@ EXAMPLE_SECRETS = frozenset({
 
 # Vendor prefixes a dummy keeps (ghp_xxxx, sk-ant-0000...); longest first.
 # An anchored alternation of literals: linear.
-_VENDOR_PREFIX = re.compile(
+_VENDOR_PREFIX = compile_linear(
     r"(?:sk-ant-api03-|sk-or-v1-|sk-ant-|sk-proj-|sk_live_|sk_test_|pk_live_|pk_test_"
     r"|github_pat_|ghp_|gho_|ghs_|glpat-|xox[bpors]-|AKIA|AIza|SG\.|hf_|r8_|pc-|fc-"
     r"|npm_|pypi-|lin_api_|nfp_|sbp_|railway_|vercel_|neondb_|dp\.st\.|key-|sk-)",
@@ -77,7 +79,7 @@ def bounded(text: str, start: int, end: int) -> bool:
 
 # A key-like run after an example: base64(url) characters. "=" splits runs,
 # so NAME=value is two runs. Linear (one pass, no nesting).
-_KEY_RUN = re.compile(r"[A-Za-z0-9+/_-]{16,}")
+_KEY_RUN = compile_linear(r"[A-Za-z0-9+/_-]{16,}")
 # How far past the value is looked at: the rest of its line and the next
 # line, at most this many characters (bounds the work per match).
 LOOKAHEAD = 512

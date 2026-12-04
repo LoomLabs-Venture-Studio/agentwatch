@@ -13,7 +13,8 @@ Exact-string matching only, no shell parsing.
 from __future__ import annotations
 
 import ipaddress
-import re
+
+from agentwatch._regex import compile_linear
 
 from ..base import Severity
 from . import example_keys as _examples
@@ -30,15 +31,15 @@ COMPOSE_HOSTS = frozenset({"db", "postgres", "mysql", "redis", "mongo"})
 
 # The authority (host[:port]) of a URL, as written: up to /, ?, #, \,
 # whitespace or quote. A character class with no nesting: linear.
-_AUTHORITY = re.compile(r"[^/?#\\\s'\"`]*")
+_AUTHORITY = compile_linear(r"[^/?#\\\s'\"`]*")
 # How far back from the password the scheme's "://" is looked for: the
 # user part is at most 256 chars in every URL pattern (secret_scanner).
 SCHEME_LOOKBACK = 300
 
 # The rest of the URL after its authority, up to whitespace or a quote.
-_URL_REST = re.compile(r"[^\s'\"`]*")
-_PORT = re.compile(r":[0-9]{1,5}")
-_IPV4 = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
+_URL_REST = compile_linear(r"[^\s'\"`]*")
+_PORT = compile_linear(r":[0-9]{1,5}")
+_IPV4 = compile_linear(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
 
 
 def loopback(host: str) -> bool:

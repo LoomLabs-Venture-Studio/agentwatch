@@ -94,6 +94,33 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Security scanners no longer backtrack for seconds on one hostile line (Sprint 49,
+  Wave A). Their patterns (secret and PII scanners, injection, privilege, network,
+  supply-chain and credential detectors, `parser/security_patterns.py`) go through
+  `agentwatch/_regex.py`: RE2 when the new optional `re2` extra is installed
+  (`pipx install "agentwatch-monitor[re2]"`; wheels for CPython 3.11-3.14 on Windows,
+  macOS 13+ and Linux x86_64/aarch64), with Python's own matching rules kept (Unicode
+  classes, case folding, spans); otherwise, and for the few patterns RE2 cannot take,
+  Python's `re` in overlapping windows, so no input can stall a scan. Before, 100 KB of
+  crafted text took over 60 s in the dangerous-command detector, 35 s in the C2-beacon
+  detector and 3 s in the sensitive-path check. With RE2, findings are identical to
+  before (checked against the old patterns over every test fixture and a fuzzed
+  corpus). Without RE2 the `x.*y` and JWT-shaped alternatives (credential and
+  sensitive paths, dangerous and takeover commands, the C2 beacon, malicious skills,
+  DNS exfiltration, the JWT in secret output) run as one attempt per line or run of
+  key characters: exact at any length, and at most about 0.6 s per MB of crafted
+  input; the rest run in windows and are identical except for a match longer than the
+  window (64 chars for the other skill patterns, 256 for DNS, 512 for paths, 4,096 or
+  more for the rest, e.g. a JWT over ~70 KB). Sprint 50's patterns (takeover commands, example-key and local-default checks)
+  are covered too. `pip install "agentwatch-monitor[re2]"` is recommended.
+- Recording an action with a 1 MB file path no longer hangs (#270): the sensitive-path
+  and credential-path checks in `ActionBuffer.add` took over 20 s on `"auth" * 250000`;
+  now about 0.03 s with RE2 and about 0.2 s without it.
+- Security: `takeover_command` no longer fires on `python -m pytest
+  tests/test_websocket.py -k reconnect`. The Python reverse-shell pattern now needs
+  `socket` and then `connect`, `connect_ex` or `create_connection` as whole words;
+  real reverse shells match as before, including `getattr(s, 'connect')`,
+  `c = s.connect` and `from socket import create_connection as cc`.
 - `watch`: `q` quits, as the footer says. `watch` opens on the session's detail
   view, where `q` went back to the dashboard. Esc and Backspace still go back;
   in `watch-all`'s detail view `q` still goes back to the table.
