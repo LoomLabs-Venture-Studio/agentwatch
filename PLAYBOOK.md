@@ -5765,7 +5765,11 @@ Dependency (board-approved with the plan): `google-re2`, a core dependency with 
 - Shipped: #274 merged fc08888 (2026-12-04), 3 QA rounds (last PASS: 0 differences over 4,500 texts), CI green 3.11/3.12. Board changed the dependency (2026-12-03): google-re2 is an OPTIONAL extra (`agentwatch-monitor[re2]`), fallback fixed to <= 1 s/MB. Exceptions: `key_value_secret` ~2.6 s/MB with or without RE2 (pre-existing, timing-tested); `INJECTION_REGEX` 1.37 and `PRIVILEGE_COMMAND_REGEX` 1.26 s/MB over three scans (< 0.5 s per search); fallback misses single matches longer than the window (70 KB JWT, 20 KB email). Also fixed #270 and the `pytest -k reconnect` socket false alarm (`python socketconnect` and "# opens socket and connects" no longer flagged). CI now ~18 min: trim in Wave B.
 
 **Wave B: guard.py and the remaining command parsers (`fix/regex-linear-guard`)**
-- [ ] Same helper in guard.py, ledger and config_scan (after #247), with guard's own 1 s budget kept. Guard decisions identical on the whole guard test corpus (no new allow); timing tests on 1 MB commands.
+- [ ] B1 guard.py (30 patterns): every pattern via `compile_linear` (or listed as exempt with a reason: fixed-length/anchored tokenizers already linear). Guard decisions identical on the whole guard corpus (test_guard.py, test_guard_switch.py, test_guard_cli.py) plus a differential test old-vs-new over fuzzed/adversarial commands: no decision changes, above all no new allow. 1 s budget kept. Timing: 1 MB adversarial commands, each pattern < 0.5 s, check_command answers within budget (ask, never hang). Hook cost: PreToolUse import + first check not slower by more than 20 ms vs develop (measured, in PR body); guard stays stdlib-only when re2 is absent
+- [ ] B2 ledger.py (9 patterns): same helper; ledger output identical on test_ledger.py fixtures
+- [ ] B3 config_scan.py (51 patterns): same helper; findings identical on test_config_scan*.py; guard, ledger and config_scan added to test_regex_no_raw_patterns
+- [ ] CI time back under ~10 min (fuzz/timing at full size once, smaller elsewhere) without dropping coverage
+- [ ] ruff + full pytest green on CI (3.11, 3.12), fallback (no re2) green; QA pass per task
 
 **Wave C: hook import cost (small)**
 - [ ] `parser/__init__` really lazy, as CLAUDE.md claims (today the PostToolUse hook imports 258 modules: asyncio, watchfiles, psutil, sqlite3, aider/cursor parsers). Test: importing `agentwatch.coach` does not import watchfiles, psutil, sqlite3 or textual.
