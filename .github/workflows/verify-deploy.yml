@@ -36,4 +36,9 @@ jobs:
       - name: Lint with ruff
         run: ruff check .
       - name: Run tests
-        run: python -m pytest tests/ --durations=60
+        # The Sprint 49 regex suites (tests/regex_sizes.py) run their
+        # full-size corpora and timing inputs on ONE leg (3.12) and a reduced
+        # size on the other; every test runs on both legs.
+        env:
+          AGENTWATCH_FULL_SIZE: ${{ matrix.python-version == '3.12' && '1' || '0' }}
+        run: python -m pytest tests/ --durations=40

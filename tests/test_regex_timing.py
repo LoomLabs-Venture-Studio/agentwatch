@@ -14,7 +14,12 @@
 Helpers only ever used anchored (``.match`` on one match's text) are timed
 through ``.match``, the way they run.
 
-Each budget gets one retry, so a loaded CI runner does not fail it.
+Budgets are on CPU time, best of three runs near the budget (regex_sizes):
+a loaded runner does not fail them. Sizes: the full-size CI leg
+(AGENTWATCH_FULL_SIZE=1) times every adversarial input at full size; the
+default run screens them at 1/8 of the size and times the slowest at full
+size (regex_sizes.slow_inputs). Patterns that run on plain `re` whatever the
+engine are timed once, not once per engine.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import time
 
 import pytest
 import regex_frozen as frozen
+from regex_sizes import FULL, best_cpu, cpu, slow_inputs
 
 from agentwatch import _regex
 from agentwatch.detectors.registry import create_registry
@@ -148,18 +154,16 @@ def _inputs(p: _regex.LinearPattern, size: int) -> list[str]:
 _MAX_MATCHES = 1000
 
 
-def _scan_time(p, text: str) -> float:
+def _scan(p, text: str) -> None:
     """search from the start and from the middle (a whole scan when nothing
     matches) plus finditer up to 1000 matches. Matches past that cost the
     same per match on any engine (one match object each), so they say
     nothing about backtracking."""
-    start = time.perf_counter()
     p.search(text)
     p.search(text, len(text) // 2)
     for n, _ in enumerate(p.finditer(text)):
         if n >= _MAX_MATCHES:
             break
-    return time.perf_counter() - start
 
 
 # Used only through .match/.fullmatch on one match's text (see their callers).
@@ -174,23 +178,27 @@ ANCHORED_ONLY = {
 }
 
 
-def _run(name, p, text: str) -> float:
-    start = time.perf_counter()
+def _call(name, p, text: str) -> None:
     if name in ANCHORED_ONLY:
         p.match(text)
         p.match(text, 1)
     else:
-        _scan_time(p, text)
-    return time.perf_counter() - start
+        _scan(p, text)
 
 
-def _worst(name, p, size: int) -> float:
-    return max(_run(name, p, t) for t in _inputs(p, size))
+def _run(name, p, text: str) -> float:
+    """CPU seconds of one call the way the scanners make it."""
+    return cpu(lambda: _call(name, p, text))
 
 
-def _within(name, p, size: int, budget: float) -> float:
-    t = _worst(name, p, size)
-    return t if t <= budget else _worst(name, p, size)  # one retry
+def _cases(pats):
+    """slow_inputs cases: every adversarial input of every pattern."""
+    out = []
+    for name, p in pats:
+        for i in range(len(_inputs(p, 64))):
+            out.append((name, i, lambda n, p=p, i=i: _inputs(p, n)[i],
+                        lambda text, name=name, p=p: _call(name, p, text)))
+    return out
 
 
 SLOW = os.environ.get("AGENTWATCH_SLOW_TESTS") == "1"
@@ -198,7 +206,7 @@ SLOW = os.environ.get("AGENTWATCH_SLOW_TESTS") == "1"
 
 _GROWTH_MAX = 8.0  # 4x input -> at most this x time (true growth is about 4x)
 _GROWTH_BASE_S = 0.05  # base time at least this, so ratios are not noise
-_GROWTH_RUNS = 5  # median of this many runs per size
+_GROWTH_RUNS = 5 if FULL else 3  # median of this many runs per size (CPU time)
 
 
 def _growth_start(p) -> int:
@@ -246,12 +254,8 @@ def test_patterns_in_scope_are_linear_objects():
 @pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
 def test_re2_mode_0_1s_per_mb():
     _regex._reset()
-    slow = []
-    for name, p in _patterns():
-        if p.engine == "re2":
-            t = _within(name, p, _MB, _BUDGET_S)
-            if t > _BUDGET_S:
-                slow.append((name, round(t, 3)))
+    slow = slow_inputs(_cases([(n, p) for n, p in _patterns() if p.engine == "re2"]),
+                       _BUDGET_S)
     assert not slow, slow
 
 
@@ -262,13 +266,12 @@ def test_patterns_left_on_re_linear_and_1s_per_mb():
     _regex._reset()
     left = [(n, p) for n, p in _patterns() if p.engine == "re"]
     assert 5 <= len(left) <= 15, [n for n, _ in left]
-    bad = []
-    for name, p in left:
-        # Growth from 256 KB to 1 MB takes over a minute: slow run only.
-        g = _growth(name, p, _growth_start(p)) if SLOW else 0.0
-        t = _within(name, p, _MB, 1.0)
-        if g > _GROWTH_MAX or t > 1.0:
-            bad.append((name, round(t, 3), round(g, 1)))
+    bad = slow_inputs(_cases(left), 1.0)
+    # Growth from 256 KB to 1 MB takes over a minute: slow run only.
+    for name, p in left if SLOW else []:
+        g = _growth(name, p, _growth_start(p))
+        if g > _GROWTH_MAX:
+            bad.append((name, "growth", round(g, 1)))
     assert not bad, bad
 
 
@@ -334,14 +337,12 @@ def test_key_value_secret_probes():
 
 
 def test_fallback_2s_per_mb(fallback):
+    size = _MB // 4
     slow = []
     for name, p in _patterns():
-        size = _MB // 4
         budget = _FALLBACK_BUDGET_PER_MB.get(name, 2.0) * size / _MB
-        t = _within(name, p, size, budget)
-        if t > budget:
-            slow.append((name, round(t * _MB / size, 2)))
-    assert not slow, f"seconds per MB: {slow}"
+        slow += slow_inputs(_cases([(name, p)]), budget, size)
+    assert not slow, f"seconds at 256 KB: {slow}"
 
 
 # --- the command guard (Sprint 49 Wave B) ---------------------------------------
@@ -402,8 +403,7 @@ def _guard_inputs(name, p, size: int) -> list[str]:
     return texts
 
 
-def _guard_run(name, p, text: str) -> float:
-    start = time.perf_counter()
+def _guard_call(name, p, text: str) -> None:
     if name in _GUARD_MATCH:
         p.match(text)
         p.match(text, 1)
@@ -422,19 +422,20 @@ def _guard_run(name, p, text: str) -> float:
             pass
     else:
         p.search(text)  # one search: with no match, a scan of the whole text
-    return time.perf_counter() - start
 
 
-def _guard_slow(size: int) -> list:
-    slow = []
+def _guard_slow(size: int, linear_only: bool = False) -> list:
+    """linear_only: only the compile_linear patterns (the plain `re` ones,
+    GUARD_EXEMPT, run the same whatever the engine: timed once, in the
+    fallback test)."""
+    cases = []
     for name, p in _guard_patterns():
-        for text in _guard_inputs(name, p, size):
-            t = _guard_run(name, p, text)
-            if t > _GUARD_BUDGET_S:
-                t = _guard_run(name, p, text)  # one retry
-            if t > _GUARD_BUDGET_S:
-                slow.append((name, repr(text[:12]), round(t, 3)))
-    return slow
+        if linear_only and not isinstance(p, _regex.LinearPattern):
+            continue
+        for i in range(len(_guard_inputs(name, p, 64))):
+            cases.append((name, i, lambda n, name=name, p=p, i=i: _guard_inputs(name, p, n)[i],
+                          lambda text, name=name, p=p: _guard_call(name, p, text)))
+    return slow_inputs(cases, _GUARD_BUDGET_S, size)
 
 
 def test_guard_calls_are_classified():
@@ -448,10 +449,12 @@ def test_guard_calls_are_classified():
 @pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
 def test_guard_patterns_1mb_re2():
     _regex._reset()
-    assert not _guard_slow(_MB)
+    assert not _guard_slow(_MB, linear_only=True)
 
 
 def test_guard_patterns_1mb_fallback(fallback):
+    """Every guard pattern: the compile_linear ones on the fallback, the plain
+    `re` ones (engine-independent) once, here."""
     assert not _guard_slow(_MB)
 
 
@@ -507,13 +510,8 @@ def test_guard_raw_4mb():
     slow = []
     for unit in ("guard ", "guard\t", "agentwatch/", "agentwatch/coach/", "a", " ", "g"):
         text = (unit * (size // len(unit) + 1))[:size]
-        for _ in range(2):  # one retry
-            start = time.perf_counter()
-            guard._GUARD_RAW.search(text)
-            t = time.perf_counter() - start
-            if t <= 0.5 * size / _MB:
-                break
-        else:
+        t = best_cpu(lambda text=text: guard._GUARD_RAW.search(text), 0.5 * size / _MB)
+        if t > 0.5 * size / _MB:
             slow.append((unit, round(t, 2)))
     assert not slow, slow
 
@@ -546,10 +544,9 @@ def _ledger_patterns(home: str = "/home/u"):
     return out
 
 
-def _ledger_run(name, p, text: str) -> float:
+def _ledger_call(name, p, text: str) -> None:
     from agentwatch import ledger
 
-    start = time.perf_counter()
     if name in _LEDGER_MATCH:
         p.match(text)
     elif name in _LEDGER_FULLMATCH:
@@ -560,21 +557,24 @@ def _ledger_run(name, p, text: str) -> float:
         p.sub(ledger._scrub_url if name == "_URL" else "~", text)
     else:
         p.split(text, maxsplit=1)
-    return time.perf_counter() - start
 
 
-def _ledger_slow(size: int) -> list:
+def _ledger_slow(size: int, linear_only: bool = False) -> list:
+    """Every input at full size (cheap: ~2 s). linear_only: skip the plain
+    `re` patterns (LEDGER_EXEMPT, engine-independent: timed in the fallback
+    test)."""
     slow = []
     for home in ("/home/u", "C:\\Users\\Kiss"):
         for name, p in _ledger_patterns(home):
             if name != "home" and home != "/home/u":
                 continue  # only the home pattern depends on the home
+            if linear_only and not isinstance(p, _regex.LinearPattern):
+                continue
             units = ["a", " ", "\\n", "éa "] + _LEDGER_SHAPES + [home, home + "x"]
             for u in units + _literals(p.pattern, p.flags)[:2]:
                 text = (u * (size // len(u) + 1))[:size]
-                t = _ledger_run(name, p, text)
-                if t > _GUARD_BUDGET_S:
-                    t = _ledger_run(name, p, text)  # one retry
+                t = best_cpu(lambda name=name, p=p, text=text: _ledger_call(name, p, text),
+                             _GUARD_BUDGET_S)
                 if t > _GUARD_BUDGET_S:
                     slow.append((name, home, repr(u), round(t, 3)))
     return slow
@@ -591,7 +591,7 @@ def test_ledger_calls_are_classified():
 @pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
 def test_ledger_patterns_1mb_re2():
     _regex._reset()
-    assert not _ledger_slow(_MB)
+    assert not _ledger_slow(_MB, linear_only=True)
 
 
 def test_ledger_patterns_1mb_fallback(fallback):
@@ -612,13 +612,12 @@ def test_ledger_wrapped_shell_option_20k(mode, monkeypatch):
     _regex._reset()
     try:
         word = "-" + "c" * (guard.MAX_PARSE - 20) + "!"
-        for _ in range(2):  # one retry
-            start = time.perf_counter()
+
+        def run():
             ledger._wrapped("bash", [word, "x"])
             ledger.command_effects("bash " + word + " x")
-            t = time.perf_counter() - start
-            if t <= _GUARD_BUDGET_S:
-                break
+
+        t = best_cpu(run, _GUARD_BUDGET_S)
         assert t <= _GUARD_BUDGET_S, t
     finally:
         _regex._reset()
@@ -675,10 +674,9 @@ def _fill(unit: str, size: int) -> str:
     return (unit * (size // len(unit) + 1))[:size]
 
 
-def _cs_run(name, p, text: str) -> float:
+def _cs_call(name, p, text: str) -> None:
     from agentwatch import config_scan
 
-    start = time.perf_counter()
     if name in _CS_MATCH:
         for pos in (0, 1, len(text) // 2):
             p.match(text, pos)
@@ -695,7 +693,10 @@ def _cs_run(name, p, text: str) -> float:
         config_scan._strip_var_refs(text)
     else:
         p.search(text)
-    return time.perf_counter() - start
+
+
+def _cs_run(name, p, text: str) -> float:
+    return cpu(lambda: _cs_call(name, p, text))
 
 
 def _cs_slow(size: int, names=None) -> list:
@@ -709,9 +710,8 @@ def _cs_slow(size: int, names=None) -> list:
         worst = sorted(units, key=lambda u: -_cs_run(name, p, _fill(u, 32_000)))[:3]
         for unit in worst:
             text = _fill(unit, size)
-            t = _cs_run(name, p, text)
-            if t > _GUARD_BUDGET_S:
-                t = _cs_run(name, p, text)  # one retry
+            t = best_cpu(lambda name=name, p=p, text=text: _cs_call(name, p, text),
+                         _GUARD_BUDGET_S)
             if t > _GUARD_BUDGET_S:
                 slow.append((name, repr(text[:12]), round(t, 3)))
     return slow
@@ -744,17 +744,16 @@ def test_config_scan_window_patterns_per_window():
             continue
         for unit in _CS_SHAPES + _literals(p.pattern, p.flags)[:3]:
             window = (unit * (config_scan._WINDOW // len(unit) + 1))[:config_scan._WINDOW]
-            for _ in range(2):  # one retry
-                start = time.perf_counter()
+
+            def run(name=name, p=p, window=window):
                 if name == "_DECODE_EXEC":
                     p.search(window)
                 else:
                     for _ in p.finditer(window):
                         pass
-                t = time.perf_counter() - start
-                if t <= _CS_WINDOW_BUDGET_S:
-                    break
-            else:
+
+            t = best_cpu(run, _CS_WINDOW_BUDGET_S)
+            if t > _CS_WINDOW_BUDGET_S:
                 slow.append((name, unit, round(t, 3)))
     assert not slow, slow
 
@@ -762,7 +761,10 @@ def test_config_scan_window_patterns_per_window():
 def test_config_scan_script_checks_1mb_within_budget(tmp_path):
     """1 MB of the window patterns' worst shape (one line, and short lines):
     script_checks stops on its 1 s CPU clock, with slack for one window
-    (test_config_drift.py times more shapes on 2 MB)."""
+    (test_config_drift.py times more shapes on 2 MB). The scanner spends its
+    whole clock here by design (the time is the clock plus the overshoot past
+    it), so the assertion is on the overshoot: < 0.5 s. Same clock as the
+    scanner (process CPU time)."""
     from agentwatch import config_scan
 
     unit = "xxd -r "
@@ -771,7 +773,8 @@ def test_config_scan_script_checks_1mb_within_budget(tmp_path):
         start = time.process_time()
         scanner.script_checks(text, tmp_path / "x.sh")
         t = time.process_time() - start
-        assert t < config_scan._SCRIPT_BUDGET_S + 0.5, t
+        overshoot = t - config_scan._SCRIPT_BUDGET_S
+        assert overshoot < 0.5, (round(t, 3), round(overshoot, 3))
 
 
 def test_config_scan_run_searches():
@@ -785,10 +788,11 @@ def test_config_scan_run_searches():
                  "\n", "\t", "\"", "f", "./f", "then "]:
         text = (unit * (_MB // len(unit) + 1))[:_MB]
         for style in ("shell", "ps", "code", "code-ticks"):
-            start = time.perf_counter()
-            config_scan._runs_file(style, text, 1000, 1000 + config_scan._RUN_AFTER, "f.sh")
-            config_scan._shell_runs(text[:400], "f.sh")
-            t = time.perf_counter() - start
+            def run(style=style, text=text):
+                config_scan._runs_file(style, text, 1000, 1000 + config_scan._RUN_AFTER, "f.sh")
+                config_scan._shell_runs(text[:400], "f.sh")
+
+            t = best_cpu(run, _GUARD_BUDGET_S)
             if t > _GUARD_BUDGET_S:
                 slow.append((unit, style, round(t, 3)))
     assert not slow, slow

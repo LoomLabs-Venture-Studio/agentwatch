@@ -40,7 +40,6 @@ import contextlib
 import dataclasses
 import functools
 import importlib
-import os
 import random
 import re
 import sys
@@ -49,6 +48,7 @@ from datetime import datetime
 import pytest
 import regex_corpus as corpus
 import regex_frozen as frozen
+from regex_sizes import FULL, SLOW
 
 from agentwatch import _regex
 from agentwatch.detectors.registry import create_registry
@@ -173,19 +173,22 @@ def old_patterns(registry=None):
         secret_scanner._redact_window.cache_clear()
 
 
-SLOW = os.environ.get("AGENTWATCH_SLOW_TESTS") == "1"
+# Default size: 600 sampled lines of the files under tests/ (the full-size CI
+# leg: 2,000; SLOW: all of them). Every generated line (adversarial, tokens,
+# window edges, surrogates) and every fixture-log line is always compared.
+_FILE_SAMPLE = 2000 if FULL else 600
 
 
 @functools.lru_cache(maxsize=1)
 def _line_texts() -> tuple[str, ...]:
     """Every fuzz line, plus every line of every file under tests/ (SLOW) or
-    a fixed sample of 2,000 of them, always including the fixture logs'."""
+    a fixed sample of them (_FILE_SAMPLE), always including the fixture logs'."""
     file_lines, fixture_lines = [], []
     for name, text in corpus.file_texts():
         (fixture_lines if name.startswith("fixtures") else file_lines).extend(text.splitlines())
     file_lines = list(dict.fromkeys(file_lines))
     if not SLOW:
-        file_lines = random.Random(49).sample(file_lines, min(2000, len(file_lines)))
+        file_lines = random.Random(49).sample(file_lines, min(_FILE_SAMPLE, len(file_lines)))
     return tuple(dict.fromkeys([*corpus.fuzz_lines(), *fixture_lines, *file_lines]))
 
 
@@ -226,12 +229,77 @@ def _spans(p, text, groups=True):
     return [(m.span(), m.groups() if groups else ()) for m in p.finditer(text)]
 
 
+_ANCHORED_FINDITER_MAX = 10_000
+
+# One-char-class helpers whose every char is a match (\D, [^A-Za-z0-9]+,
+# \s+|\\[nr]): on RE2 each match costs a Python-level object, ~60 s over the
+# whole corpus for three patterns whose result only depends on how each char
+# is classified. Default size: every text under _MANY_MATCH_MAX chars plus
+# one text holding every distinct char of the corpus (each alone, doubled
+# and next to a letter, a digit and a space). Full-size leg: every text.
+_MANY_MATCH = {"agentwatch.detectors.security.pii._NON_DIGIT_RE",
+               "agentwatch.detectors.security.secret_scanner._NON_ALNUM_RE",
+               "agentwatch.detectors.security.secret_scanner._KEY_BLOCK_SPACE_RE"}
+_MANY_MATCH_MAX = 300
+
+
+@functools.lru_cache(maxsize=1)
+def _alphabet_text() -> str:
+    chars = sorted(set("".join(_line_texts())))
+    return "".join(f"{c} {c}{c}a{c}0{c}\\n" for c in chars)
+
+
+def _matches(p, text):
+    """.match at 0 and 1: how the _ANCHORED_USE helpers are called."""
+    return [(m.span(), m.groups()) for m in (p.match(text), p.match(text, 1)) if m]
+
+
 def test_every_frozen_pattern_is_compared():
     reg = create_registry(mode="security")
     names = [n for n, _, _ in _new_pairs(reg)]
     assert len(names) == len(set(map(str, names)))
     # 49 secret + 5 PII + 18 module + 5 inline + 18 detector attributes + 13 list
     assert len(names) >= 100
+
+
+def _anchored_calls() -> dict[str, set[str]]:
+    """'mod.attr' (or ('Class', attr)) of each _ANCHORED_USE helper -> the
+    methods called on it anywhere in agentwatch, and 'other' for any other
+    use of the name (passed along, imported elsewhere)."""
+    import ast
+    from pathlib import Path
+
+    import agentwatch
+
+    short = {}
+    for key in _ANCHORED_USE:
+        short[key[1] if isinstance(key, tuple) else key.rsplit(".", 1)[1]] = key
+    out: dict = {key: set() for key in _ANCHORED_USE}
+    for path in Path(agentwatch.__file__).parent.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.alias) and node.name in short:
+                out[short[node.name]].add("other")
+            name = (node.id if isinstance(node, ast.Name) else
+                    node.attr if isinstance(node, ast.Attribute) else None)
+            if name not in short or not isinstance(node.ctx, ast.Load):
+                continue
+            parent = parents.get(node)
+            if isinstance(parent, ast.Attribute) and parent.value is node:
+                out[short[name]].add(parent.attr)
+            else:
+                out[short[name]].add("other")
+    return out
+
+
+def test_anchored_use_helpers_are_only_matched():
+    """The premise of comparing the _ANCHORED_USE helpers by .match (and
+    finditer only on short texts): agentwatch calls them only through
+    .match / .fullmatch."""
+    for key, calls in _anchored_calls().items():
+        assert calls, key
+        assert calls <= {"match", "fullmatch"}, (key, calls)
 
 
 def test_pattern_spans_match(engine):
@@ -247,20 +315,33 @@ def test_pattern_spans_match(engine):
             run = run + _whole_texts()
 
         anchored = engine == "re-windowed" and name in _ANCHORED_USE
+        # On RE2 the anchored helpers are compared by finditer too, but only on
+        # texts under _ANCHORED_FINDITER_MAX chars (still every offset of
+        # 8,000+ lines): finditer of `[^:=]*[:=]` over a 10K+ line is
+        # quadratic on old `re` (~250 s, most of this file's time) and is a
+        # call the scanners never make. Longer texts: .match, as they run.
+        short_only = engine == "re2" and name in _ANCHORED_USE
 
         limit = _fallback_bound(new) if engine == "re-windowed" else None
         if limit is not None:
             run = tuple(t for t in run if len(t) <= limit)
+        many = not FULL and name in _MANY_MATCH
+        if many:
+            run = tuple(t for t in run if len(t) < _MANY_MATCH_MAX) + (_alphabet_text(),)
 
-        def scan(p, run=run, bool_only=bool_only, groups=groups, anchored=anchored):
+        def scan(p, run=run, bool_only=bool_only, groups=groups, anchored=anchored,
+                 short_only=short_only):
             if bool_only:
                 return [bool(p.search(t)) for t in run]
             if anchored:
-                return [[(m.span(), m.groups()) for m in (p.match(t), p.match(t, 1)) if m]
-                        for t in run]
+                return [_matches(p, t) for t in run]
+            if short_only:
+                return [_spans(p, t, groups) if len(t) < _ANCHORED_FINDITER_MAX
+                        else _matches(p, t) for t in run]
             return [_spans(p, t, groups) for t in run]
 
-        a = _old(("spans", str(name), anchored, limit), lambda old=old, scan=scan: scan(old))
+        a = _old(("spans", str(name), anchored, short_only, many, limit),
+                 lambda old=old, scan=scan: scan(old))
         b = scan(new)
         if a != b:
             i = next(i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y)
