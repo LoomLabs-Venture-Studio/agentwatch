@@ -72,7 +72,8 @@ be parsed (unbalanced quotes or substitutions), the raw string is also matched
 against DESTRUCTIVE_PATTERNS. Commands over
 MAX_PARSE chars are split on `;`, `&&`, `||` and newlines first; each piece up
 to _SMALL chars that names a guarded program or path is checked as above,
-longer pieces get the raw patterns on their first _PIECE chars.
+longer pieces get the raw patterns on their first _PIECE chars and, when nothing
+else asked, on the whole piece (#278).
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -133,6 +134,12 @@ _FORK_BOMB = re.compile(
 MAX_PARSE = 20_000
 _SMALL = 2_000
 _PIECE = 500
+# The longest piece _whole_pieces scans; a longer one asks ("too_long") unread.
+# The clock is read only between pieces, so one scan must fit the 1 s budget:
+# 2 MiB takes at most ~0.27 s on the `re` fallback (worst of near-miss inputs,
+# 2026-12-05), leaving room for a 3x slower machine. Past it a single piece
+# could run into coach's watchdog, which fails open.
+_WHOLE_MAX = 2 << 20
 # Plain `re` (GUARD_EXEMPT): tokens of 1-2 chars, split over the whole command
 # before the first _tick (one match object per token on RE2 is ~10x slower).
 _SPLIT = re.compile(r"&&|\|\||[;\n]")
@@ -149,6 +156,7 @@ _deadline: float | None = None  # set by the outermost check_command
 _legacy = False  # the reading in progress (see check_command)
 _subscripts = False  # the third reading: `name[...]` read up to its `]`
 _split_ops = False  # the fourth reading: `)<<<` split, redirections after `)` (see check_command)
+_long: dict[str, None] = {}  # long pieces whose head passed (_check_long), set by check_command
 # A redirection glued to an operator (`)<<<`, `;<`) or after a subshell's `)`
 # (`) 2>/dev/null`), also across `\<newline>` continuations (_group_redir): the
 # fourth reading runs only then. Linear: \s* then one char. Plain `re`
@@ -1593,10 +1601,25 @@ def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | Non
     follows a `)` or is glued to an operator) the new one with `)<<<` split and
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
-    global _deadline, _legacy, _subscripts, _split_ops
+    global _deadline, _long
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
-    _deadline = time.monotonic() + _BUDGET_S
+    _deadline, _long = time.monotonic() + _BUDGET_S, {}
+    try:
+        # #278: the whole of each long piece only after every reading allowed,
+        # so any reason develop gave is still the one given.
+        return _readings(command, depth, _sub) or _whole_pieces()
+    except _TimeUpError:
+        return REASONS["too_long"]
+    except Exception:  # a bug in the guard asks, never allows
+        return REASONS["unchecked"]
+    finally:
+        _deadline, _long = None, {}
+
+
+def _readings(command: str, depth: int, _sub: bool) -> str | None:
+    """check_command's readings, under its clock."""
+    global _legacy, _subscripts, _split_ops
     try:
         _legacy = True
         if reason := _check_command(command, depth, _sub):
@@ -1616,12 +1639,21 @@ def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | Non
         # prefixes skipped (`a[1]=1 rm -rf ~`), so neither can change develop's.
         _legacy, _subscripts = False, True
         return _check_command(command, depth, _sub)
-    except _TimeUpError:
-        return REASONS["too_long"]
-    except Exception:  # a bug in the guard asks, never allows
-        return REASONS["unchecked"]
     finally:
-        _deadline, _legacy, _subscripts, _split_ops = None, False, False, False
+        _legacy, _subscripts, _split_ops = False, False, False
+
+
+def _whole_pieces() -> str | None:
+    """The raw patterns on the whole of each long piece _check_long saw: its
+    head check alone allowed `rm -rf<1M spaces>~` (#278). Linear: _FALLBACK is
+    split, _GUARD_RAW plain `re` by its shape, _AW_RAW short matches."""
+    for piece in _long:
+        _tick()
+        if len(piece) > _WHOLE_MAX:
+            return REASONS["too_long"]
+        if reason := _raw(piece):
+            return reason
+    return None
 
 
 def _check_command(command: str, depth: int, _sub: bool) -> str | None:
@@ -1677,6 +1709,7 @@ def _check_long(command: str, depth: int) -> str | None:
                 return REASONS["guard_off"]
             if _FALLBACK.search(head):
                 return REASONS["destructive"]
+            _long[piece] = None  # the whole piece: _whole_pieces, after every reading
         elif _RELEVANT.search(piece) and (reason := check_command(piece, depth)):
             return reason
         seen.add(piece)
