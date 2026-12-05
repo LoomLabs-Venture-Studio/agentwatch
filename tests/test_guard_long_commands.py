@@ -303,9 +303,7 @@ def test_hook_answers_huge_commands(tmp_path, size):
            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
            # The agentwatch under test, not another checkout's editable install.
            "PYTHONPATH": str(Path(guard.__file__).resolve().parents[1])}
-    # stdin from a file, as Claude Code writes it at once: subprocess's input=
-    # feeds a pipe 512 bytes per select round (seconds for 64 MB), and the
-    # hook's watchdog counts that wait.
+    # stdin from a file, so the time is the hook's own.
     stdin = tmp_path / "payload.json"
     stdin.write_text(payload, encoding="utf-8")
     del payload
