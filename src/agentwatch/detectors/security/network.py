@@ -10,7 +10,6 @@ import time
 from collections import Counter
 
 from agentwatch._regex import TINY_BOUND, compile_linear
-from agentwatch.ai_detect import AI_PROVIDERS
 from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import is_credential_like_path, is_sensitive_path
 
@@ -645,6 +644,10 @@ class UndeclaredEgressDetector(SecurityDetector):
         ]
         if not seen:
             return None  # one-shot scans never sample: no DNS
+        # Here, not at module level: ai_detect pulls in psutil and every agent
+        # adapter, and the health registry (the hook) imports this module.
+        from agentwatch.ai_detect import AI_PROVIDERS
+
         hosts = {h for domains in AI_PROVIDERS.values() for h in domains}
         hosts.update(KNOWN_AGENT_HOSTS)
         # Whole buffer: a keep-alive socket from an early WebFetch can outlive 20 actions.
