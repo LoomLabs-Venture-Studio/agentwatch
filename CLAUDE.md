@@ -890,7 +890,9 @@ src/agentwatch/
 ```bash
 pip install -e ".[dev]"        # install package + pytest/ruff dev deps (SIEM tests skip)
 pip install -e ".[dev,siem,llm]"  # everything CI installs; runs every test, none skipped for SIEM
-python -m pytest tests/ -v     # run tests
+python -m pytest tests/ -v     # run tests (reduced sizes by default)
+AGENTWATCH_FULL_SIZE=1 python -m pytest tests/test_regex_timing.py tests/test_regex_split.py \
+  tests/test_secret_leak_sinks.py tests/test_regex_equivalence.py   # full-size regex checks (CI `full-size` job)
 ruff check .                   # lint
 agentwatch check                # manual smoke test (health scan of a running agent)
 agentwatch watch --security     # manual smoke test (live TUI)
@@ -1215,6 +1217,10 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
 
 - `AGENTWATCH_WEBHOOK` (read only, Sprint 35 Feature 4): default for
   `watch`/`watch-all --webhook URL`. A secret; never printed.
+- `AGENTWATCH_FULL_SIZE` (tests only, #282, board approved 2026-12-05):
+  `1` makes tests/regex_sizes.py run the full-size regex timing and
+  equivalence corpora; CI sets it in the `full-size` job, `0` elsewhere.
+  Never read by the package.
 - `AGENTWATCH_LOOP_BREAKER` (read only, Feature 7, board approved): `off`
   (case-insensitive) turns off the coach hook's PreToolUse loop breaker.
   Default on.
@@ -1228,7 +1234,10 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   "opens socket and connects". CI takes ~18 min (timing/fuzz tests).
   Guard migrated (#276); hook lazy imports (#275: the PostToolUse hook
   skips asyncio/watchfiles/psutil/sqlite3/textual, ~154 ms; tests/
-  test_hook_imports.py). Ledger + config_scan open (Wave B2/B3).
+  test_hook_imports.py). Ledger + config_scan (#279). #278 (#283): long
+  pieces of commands over MAX_PARSE get the raw patterns on the whole
+  piece; a piece over 2 MiB asks. Open: #284, #285, #286 (guard long
+  commands), #287. CI (#282): 3 jobs, see Build Commands.
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
