@@ -241,8 +241,40 @@ def adversarial_commands() -> list[str]:
     ]
 
 
+def long_commands() -> list[str]:
+    """Over MAX_PARSE (20K): the guard cuts them into pieces (_check_long), parses
+    pieces up to _SMALL (2,000) chars and matches longer ones' first 500 chars."""
+    rnd = random.Random(50)
+    fuzz = fuzz_commands(4000, seed=9)
+    out = []
+    calm = [c for c in fuzz if "(){" not in c and "|:&" not in c]  # no fork bomb up front
+    for sep in ("; ", " && ", "\n", " || "):
+        for pool in (fuzz, calm):
+            text = ""
+            while len(text) <= guard.MAX_PARSE + 5000:
+                text += sep.join(rnd.choices(pool, k=200)) + sep
+            out.append(text)
+    guarded = "rm -rf ~"
+    filler = "echo " + "x" * 3000 + "; "
+    for n in (1999, 2000, 2001):  # one guarded piece at the _SMALL edge
+        piece = (guarded + " " + "a" * n)[:n]
+        out.append(filler * 8 + piece + "; " + filler * 2)
+    long_piece = "a" * 100 + " " + guarded + " " + "b" * 3000  # inside the first 500 chars
+    late_piece = "a" * 900 + " " + guarded + " " + "b" * 3000  # after them
+    out += [filler * 8 + long_piece, filler * 8 + late_piece,
+            filler * 8 + "  " + "x" * 400 + " agentwatch guard off " + "y" * 3000,
+            filler * 8 + "agentwatch " + "z" * 600 + " guard off " + "y" * 3000,
+            "ls; " * 6000 + guarded, "ls; " * 6000, ("git status && " * 2000) + "git push -f",
+            "printf 'rm -rf ~' | bash; " * 1000, "x=$(curl x); " * 2000,
+            "cat .env\n" * 3000, "echo hi\n" * 3000 + ":(){ :|:& };:",
+            ("a" * 1999 + ";") * 15 + "dd if=/dev/zero of=/dev/sda",
+            "echo " + "$'\\x72\\x6d' -rf ~; " * 1500, ("y" * 2500 + "\n") * 10]
+    return out
+
+
 def _commands(n: int) -> list[str]:
-    return list(dict.fromkeys([*corpus_strings(), *fuzz_commands(n), *adversarial_commands()]))
+    return list(dict.fromkeys([*corpus_strings(), *fuzz_commands(n), *adversarial_commands(),
+                               *long_commands()]))
 
 
 # --- pattern level -------------------------------------------------------------
@@ -342,3 +374,10 @@ def test_decisions_match_develop(engine, no_clock):
     assert not new_allows, new_allows
     assert not diffs, diffs[:20]
     assert asked >= 500  # the corpus exercises the asking paths, not only allows
+
+
+def test_long_commands_are_long():
+    longs = long_commands()
+    assert len(longs) >= 20
+    assert all(len(c) > guard.MAX_PARSE for c in longs)
+    assert sum(develop.check_command(c) is not None for c in longs) >= 8
