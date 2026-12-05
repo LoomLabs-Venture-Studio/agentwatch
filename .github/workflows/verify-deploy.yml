@@ -36,4 +36,4 @@ jobs:
       - name: Lint with ruff
         run: ruff check .
       - name: Run tests
-        run: python -m pytest tests/
+        run: python -m pytest tests/ --durations=60
