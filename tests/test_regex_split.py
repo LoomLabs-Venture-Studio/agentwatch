@@ -11,16 +11,17 @@ chars (agentwatch/_regex.py, "Fallback: split alternation").
 * takeover's fallback form (socat) has the same matches and spans as the
   pattern.
 * Timing, RE2 forced off: each pattern on 1 MB of its worst crafted input
-  (search + search from the middle + finditer) <= 1 s.
+  (search + search from the middle + finditer) <= 1 s CPU (regex_sizes:
+  every input at 1 MB on the full-size job, screened at 64K by default).
 """
 
 from __future__ import annotations
 
 import random
 import re
-import time
 
 import pytest
+from regex_sizes import best_cpu, slow_inputs
 
 from agentwatch import _regex
 from agentwatch.detectors.registry import create_registry
@@ -227,14 +228,8 @@ def test_finditer_many_alternatives_linear(fallback):
         p = pats[name]
         assert len(p.split_alts()) > 1
         text = (unit * (_MB // len(unit) + 1))[:_MB] + tail
-        start = time.perf_counter()
-        n = sum(1 for _ in p.finditer(text))
-        t = time.perf_counter() - start
-        if t > _BUDGET_S:
-            start = time.perf_counter()
-            n = sum(1 for _ in p.finditer(text))
-            t = time.perf_counter() - start
-        assert n > 0, (name, unit)
+        assert next(p.finditer(text), None) is not None, (name, unit)
+        t = best_cpu(lambda p=p, text=text: sum(1 for _ in p.finditer(text)), _BUDGET_S)
         if t > _BUDGET_S:
             slow.append((name, unit, round(t, 2)))
     assert not slow, slow
@@ -270,24 +265,20 @@ _CRAFTED = [
 ]
 
 
-def _run(p, text: str) -> float:
-    start = time.perf_counter()
+def _scan(p, text: str) -> None:
     p.search(text)
     p.search(text, len(text) // 2)
     for n, _ in enumerate(p.finditer(text)):
         if n >= 1000:
             break
-    return time.perf_counter() - start
 
 
 def test_fallback_1s_per_mb(fallback):
-    slow = []
-    for name, p in _split_patterns().items():
-        for unit in _CRAFTED:
-            text = (unit * (_MB // len(unit) + 1))[:_MB]
-            t = _run(p, text)
-            if t > _BUDGET_S:
-                t = _run(p, text)  # one retry for a loaded runner
-            if t > _BUDGET_S:
-                slow.append((name, unit, round(t, 2)))
+    """CPU time, best of three over the budget (regex_sizes). Full-size job:
+    every crafted input at 1 MB; default: screened at 64K, the slowest
+    timed at 1 MB."""
+    cases = [(name, unit, lambda n, u=unit: (u * (n // len(u) + 1))[:n],
+              lambda text, p=p: _scan(p, text))
+             for name, p in _split_patterns().items() for unit in _CRAFTED]
+    slow = slow_inputs(cases, _BUDGET_S, _MB)
     assert not slow, slow
