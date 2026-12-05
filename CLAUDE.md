@@ -372,7 +372,11 @@ src/agentwatch/
                        any non-shlex parse error -> ask (`unchecked`, #225);
                        an unclear `#` (open (( / extglob across lines)
                        -> ask; any shell name (bash5, ksh93, ...) (#228);
-                       regexes must stay linear (watchdog)
+                       regexes must stay linear (watchdog): since #276
+                       via _regex.compile_linear or plain `re` listed in
+                       GUARD_EXEMPT with a reason + timing test; a searched
+                       pattern with unbounded matches is split or plain `re`
+                       (never windowed)
                        `agentwatch guard off` writes {"on": false} to
                        user_state_dir()/guard (coach.GUARD); only that
                        exact value turns it off (`on` deletes the file)
@@ -470,6 +474,9 @@ src/agentwatch/
                        ties to the earlier one; linear finditer). Patterns
                        frozen in tests/regex_frozen.py; equivalence,
                        timing (1 MB adversarial) and fallback tests
+  agent_names.py       DISPLAY_NAMES / display_name (stdlib only; re-exported
+                       by agentwatch.agents): alerts.who() runs in the hook,
+                       and importing agentwatch.agents loads every adapter
   _entry.py            Console-script entry: `hook` and `statusline` go
                        straight to coach.py / statusline.py without
                        importing cli.py, the rest to cli.main. The package
@@ -1219,7 +1226,9 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   the window (e.g. a 70 KB JWT, 20 KB email) is missed. The socket
   pattern no longer flags `python socketconnect` or a comment
   "opens socket and connects". CI takes ~18 min (timing/fuzz tests).
-  Waves B (guard, ledger, config_scan) and C (hook import cost) open.
+  Guard migrated (#276); hook lazy imports (#275: the PostToolUse hook
+  skips asyncio/watchfiles/psutil/sqlite3/textual, ~154 ms; tests/
+  test_hook_imports.py). Ledger + config_scan open (Wave B2/B3).
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
