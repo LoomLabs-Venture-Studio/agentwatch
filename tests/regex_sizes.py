@@ -3,9 +3,10 @@
 Sizes (Sprint 49 Wave B, CI time):
 
 * FULL (AGENTWATCH_FULL_SIZE=1, or AGENTWATCH_SLOW_TESTS=1): the full-size
-  corpora and every timing input at full size. CI sets it on ONE matrix leg
-  (Python 3.12, .github/workflows/verify-deploy.yml).
-* Default (the other leg, and a local run): the same tests on a reduced size.
+  corpora and every timing input at full size. CI sets it in the `full-size`
+  job (.github/workflows/verify-deploy.yml), which runs every file that reads
+  it. Test-only: nothing in agentwatch reads it.
+* Default (both matrix legs, and a local run): the same tests on a reduced size.
   Every hand-written, adversarial and boundary case is kept; only the random
   (fuzzed / sampled) part shrinks, and timing inputs are screened at a smaller
   size, the worst of them timed at full size (see `slow_inputs`).

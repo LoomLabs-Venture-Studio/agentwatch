@@ -28,7 +28,7 @@ Intended differences (documented in the PR):
   bound: the fallback is compared on texts up to 4 * bound chars for them
   (one window, plain `re`). RE2 is compared on everything.
 
-Sizes (tests/regex_sizes.py): the full-size CI leg (AGENTWATCH_FULL_SIZE=1)
+Sizes (tests/regex_sizes.py): the full-size CI job (AGENTWATCH_FULL_SIZE=1)
 compares every generated line, every fixture-log line and 2,000 sampled lines
 of the files under tests/; the default run samples 600 of those, compares the
 one-char-class helpers (_MANY_MATCH) on short texts plus every distinct char,

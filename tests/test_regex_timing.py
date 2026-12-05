@@ -15,7 +15,7 @@ Helpers only ever used anchored (``.match`` on one match's text) are timed
 through ``.match``, the way they run.
 
 Budgets are on CPU time, best of three runs over the budget (regex_sizes):
-a loaded runner does not fail them. Sizes: the full-size CI leg
+a loaded runner does not fail them. Sizes: the full-size CI job
 (AGENTWATCH_FULL_SIZE=1) times every adversarial input at full size; the
 default run screens them at 1/8 of the size and times the slowest at full
 size (regex_sizes.slow_inputs). Patterns that run on plain `re` whatever the
@@ -206,7 +206,7 @@ SLOW = os.environ.get("AGENTWATCH_SLOW_TESTS") == "1"
 
 _GROWTH_MAX = 8.0  # 4x input -> at most this x time (true growth is about 4x)
 # base time at least this, so ratios are not noise (CPU time: 25 ms is
-# steady enough for the default run; the full-size leg keeps 50 ms)
+# steady enough for the default run; the full-size job keeps 50 ms)
 _GROWTH_BASE_S = 0.05 if FULL else 0.025
 _GROWTH_RUNS = 5 if FULL else 3  # median of this many runs per size (CPU time)
 

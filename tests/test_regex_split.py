@@ -12,7 +12,7 @@ chars (agentwatch/_regex.py, "Fallback: split alternation").
   pattern.
 * Timing, RE2 forced off: each pattern on 1 MB of its worst crafted input
   (search + search from the middle + finditer) <= 1 s CPU (regex_sizes:
-  every input at 1 MB on the full-size leg, screened at 128K by default).
+  every input at 1 MB on the full-size job, screened at 128K by default).
 """
 
 from __future__ import annotations
