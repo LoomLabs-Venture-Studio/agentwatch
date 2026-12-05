@@ -30,9 +30,9 @@ Intended differences (documented in the PR):
 
 Sizes (tests/regex_sizes.py): the full-size CI job (AGENTWATCH_FULL_SIZE=1)
 compares every generated line, every fixture-log line and 2,000 sampled lines
-of the files under tests/; the default run samples 600 of those, compares the
+of the files under tests/; the default run samples 300 of those, compares the
 one-char-class helpers (_MANY_MATCH) on short texts plus every distinct char,
-and redaction on a third of the random lines. On RE2 the anchored helpers
+and redaction on a sixth of the random lines. On RE2 the anchored helpers
 (_ANCHORED_USE) are compared by finditer under 10K chars and by .match on
 everything, as they are called (test_anchored_use_helpers_are_only_matched).
 The whole corpus (about 27,000 lines, every whole file, 2 MB of long lines):
@@ -179,10 +179,10 @@ def old_patterns(registry=None):
         secret_scanner._redact_window.cache_clear()
 
 
-# Default size: 600 sampled lines of the files under tests/ (the full-size CI
+# Default size: 300 sampled lines of the files under tests/ (the full-size CI
 # leg: 2,000; SLOW: all of them). Every generated line (adversarial, tokens,
 # window edges, surrogates) and every fixture-log line is always compared.
-_FILE_SAMPLE = 2000 if FULL else 600
+_FILE_SAMPLE = 2000 if FULL else 300
 
 
 def _fixture_lines() -> list[str]:
@@ -476,13 +476,13 @@ def _redactions(text):
 @functools.lru_cache(maxsize=1)
 def _redaction_texts() -> tuple[str, ...]:
     """Full-size leg: every line and whole text. Default: every hand-built,
-    fixture-log and whole text, and a third of the random ones (fuzzed lines,
+    fixture-log and whole text, and a sixth of the random ones (fuzzed lines,
     sampled file lines): the redaction functions run the same patterns that
     test_pattern_spans_match compares on all of them."""
     if FULL:
         return _line_texts() + _whole_texts()
     rand = set(corpus.random_fuzz_lines()) | set(_file_sample())
-    lines = [t for i, t in enumerate(_line_texts()) if t not in rand or i % 3 == 0]
+    lines = [t for i, t in enumerate(_line_texts()) if t not in rand or i % 6 == 0]
     return tuple(lines) + _whole_texts()
 
 
