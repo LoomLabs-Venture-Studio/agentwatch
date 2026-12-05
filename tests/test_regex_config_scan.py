@@ -195,6 +195,7 @@ _UNITS = [
     "urlretrieve(u, 'f')", "-OutFile f", ".ssh/id_rsa", ".aws/credentials", ".netrc", ".env",
     ".env.example", ".env.local", "~/.ssh", "/.aws/", "~/.kube/config", "npx", "-y", "uvx",
     "pipx run", "uv tool run", "docker run", "pkg", "pkg@1.2.3", "pkg@latest", "@scope/pkg",
+    "npx -y pkg@1.2.3+build.1", "npx -y pkg@1.2.3-rc.1",
     "pkg==1.0", "pkg>=1", "git+https://github.com/a/b", "github:a/b#" + "a" * 40,
     "image:1.2", "image:latest", "image@sha256:" + "0" * 64, "C:\\tools\\npx.cmd", "npx.exe\n",
     "${VAR}", "$VAR", "%VAR%", "{env:X}", "${input:id}", "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",

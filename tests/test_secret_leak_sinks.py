@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
+from regex_sizes import FULL
 
 from agentwatch.detectors.base import Warning
 from agentwatch.detectors.health.errors import (
@@ -204,16 +205,20 @@ def test_goal_alignment_synopsis_masks_commands(command):
 # Linear redaction takes ~4x as long on 4x the input; a quadratic pattern
 # ~16x. Asserting on that growth, not on absolute time against a baseline
 # measured earlier, stays meaningful on a loaded CI runner (#62).
-_SMALL_SIZE, _LARGE_SIZE = 100_000, 400_000
+# Full-size CI job (tests/regex_sizes.py): 100K -> 400K; default 50K -> 200K
+# (quadratic still reads ~16x there; CPU time, best of 3).
+_SMALL_SIZE, _LARGE_SIZE = (100_000, 400_000) if FULL else (50_000, 200_000)
 _MAX_GROWTH = 8.0
 
 
 def _worst_growth(units: list[str], func: str = "_redact_text") -> tuple[str, float]:
     """(unit, large/small time ratio) for the fastest-growing of *units*.
 
-    Each time is the best of 3 runs. Runs in a subprocess with a timeout:
-    a quadratic pattern takes minutes, and a hang must fail the test
-    rather than stall the whole suite.
+    Each time is CPU time, the best of 3 runs; the large size gets its second
+    and third runs only when the first ratio is over half the limit (CI time,
+    Sprint 49). Runs in a subprocess with a timeout: a quadratic pattern
+    takes minutes, and a hang must fail the test rather than stall the whole
+    suite.
     """
     import subprocess
     import sys
@@ -221,19 +226,23 @@ def _worst_growth(units: list[str], func: str = "_redact_text") -> tuple[str, fl
     code = "\n".join([
         "import sys, json, time",
         f"from agentwatch.detectors.security.secret_scanner import {func} as f",
-        "def run(u, n):",
-        "    text = u * (n // len(u)); best = float('inf')",
-        "    for _ in range(3):",
-        "        t = time.perf_counter(); f(text); best = min(best, time.perf_counter() - t)",
-        "    return best",
-        "small, large = int(sys.argv[2]), int(sys.argv[3])",
-        "g = {u: run(u, large) / run(u, small) for u in json.loads(sys.argv[1])}",
+        "def cpu(text):",
+        "    t = time.process_time(); f(text); return time.process_time() - t",
+        "def growth(u, small, large, limit):",
+        "    s = min(cpu(u * (small // len(u))) for _ in range(3))",
+        "    text = u * (large // len(u)); g = cpu(text) / s",
+        "    if g > limit / 2:",
+        "        g = min(g, *(cpu(text) / s for _ in range(2)))",
+        "    return g",
+        "small, large, limit = int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])",
+        "g = {u: growth(u, small, large, limit) for u in json.loads(sys.argv[1])}",
         "worst = max(g, key=g.get)",
         "print(json.dumps([worst, g[worst]]))",
     ])
     try:
         out = subprocess.run(
-            [sys.executable, "-c", code, json.dumps(units), str(_SMALL_SIZE), str(_LARGE_SIZE)],
+            [sys.executable, "-c", code, json.dumps(units), str(_SMALL_SIZE), str(_LARGE_SIZE),
+             str(_MAX_GROWTH)],
             capture_output=True, text=True, timeout=120, check=True,
         ).stdout
     except subprocess.TimeoutExpired:

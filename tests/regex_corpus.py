@@ -94,11 +94,19 @@ def _fuzz_line(rng: random.Random, n_tokens: int) -> str:
 
 
 @lru_cache(maxsize=1)
-def fuzz_lines() -> tuple[str, ...]:
-    """Short and medium generated lines (up to a few KB)."""
+def random_fuzz_lines() -> tuple[str, ...]:
+    """The randomly generated part of fuzz_lines() (the rest is hand-built:
+    every token, surrogates, window edges)."""
     rng = random.Random(4949)
     out = [_fuzz_line(rng, rng.randint(1, 6)) for _ in range(1500)]
     out += [_fuzz_line(rng, rng.randint(20, 120)) for _ in range(120)]
+    return tuple(out)
+
+
+@lru_cache(maxsize=1)
+def fuzz_lines() -> tuple[str, ...]:
+    """Short and medium generated lines (up to a few KB)."""
+    out = list(random_fuzz_lines())
     # Every token alone, with a non-ASCII prefix (byte vs char offsets).
     out += list(_TOKENS)
     out += ["éé " + t for t in _TOKENS]
