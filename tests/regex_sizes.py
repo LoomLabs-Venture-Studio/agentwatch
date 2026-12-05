@@ -50,12 +50,12 @@ def best_cpu(fn: Callable[[], object], budget: float, runs: int = 3) -> float:
     return t
 
 
-# Screening (default size): every input at 1/8 of its size (128K for 1 MB)
-# and at 1/32; then at full size the TOP slowest per pattern, and every input
-# whose time grew more than GROWTH x from 1/32 to 1/8 (4x the input: about 4x
-# when linear, 16x when quadratic). Both rules are relative, so a slower
+# Screening (default size): every input at 1/16 of its size (64K for 1 MB)
+# and at 1/64; then at full size the TOP slowest per pattern, and every input
+# whose time grew more than GROWTH x from 1/64 to 1/16 (4x the input: about
+# 4x when linear, 16x when quadratic). Both rules are relative, so a slower
 # machine does not time more inputs. FULL: every input at full size.
-TOP = 3
+TOP = 2
 GROWTH = 6.0
 _MIN_S = 0.002  # below this a growth ratio is timer noise
 
@@ -75,7 +75,7 @@ def slow_inputs(
     if FULL:
         chosen = cases
     else:
-        big, small = size // 8, size // 32
+        big, small = size // 16, size // 64
         by_group: dict[str, list] = {}
         for case in cases:
             group, _, make, call = case

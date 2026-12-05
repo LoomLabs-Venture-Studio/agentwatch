@@ -17,7 +17,7 @@ through ``.match``, the way they run.
 Budgets are on CPU time, best of three runs over the budget (regex_sizes):
 a loaded runner does not fail them. Sizes: the full-size CI job
 (AGENTWATCH_FULL_SIZE=1) times every adversarial input at full size; the
-default run screens them at 1/8 of the size and times the slowest at full
+default run screens them at 1/16 and 1/64 of the size and times the slowest at full
 size (regex_sizes.slow_inputs). Patterns that run on plain `re` whatever the
 engine are timed once, not once per engine.
 """

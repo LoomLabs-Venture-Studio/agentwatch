@@ -12,7 +12,7 @@ chars (agentwatch/_regex.py, "Fallback: split alternation").
   pattern.
 * Timing, RE2 forced off: each pattern on 1 MB of its worst crafted input
   (search + search from the middle + finditer) <= 1 s CPU (regex_sizes:
-  every input at 1 MB on the full-size job, screened at 128K by default).
+  every input at 1 MB on the full-size job, screened at 64K by default).
 """
 
 from __future__ import annotations
@@ -275,7 +275,7 @@ def _scan(p, text: str) -> None:
 
 def test_fallback_1s_per_mb(fallback):
     """CPU time, best of three over the budget (regex_sizes). Full-size job:
-    every crafted input at 1 MB; default: screened at 128K, the slowest
+    every crafted input at 1 MB; default: screened at 64K, the slowest
     timed at 1 MB."""
     cases = [(name, unit, lambda n, u=unit: (u * (n // len(u) + 1))[:n],
               lambda text, p=p: _scan(p, text))
