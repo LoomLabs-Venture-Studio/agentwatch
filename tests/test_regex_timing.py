@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import statistics
 import time
 
@@ -515,3 +516,288 @@ def test_guard_raw_4mb():
         else:
             slow.append((unit, round(t, 2)))
     assert not slow, slow
+
+
+# --- the ledger (Sprint 49 Wave B2) ----------------------------------------------
+# Every ledger pattern, compile_linear or plain `re` (LEDGER_EXEMPT), and the
+# home-dir pattern _home_re() builds, on 1 MB of adversarial text the way the
+# ledger calls it: < 0.5 s each, on RE2 and on the fallback.
+
+_LEDGER_MATCH = {"_WIN_ABS", "_HOME_VAR", "_DISCORD_PATH"}
+_LEDGER_FULLMATCH = {"_WEBHOOK_HOST", "_DISCORD_HOST", "_CMD_SWITCH"}
+_LEDGER_SEARCH = {"_DRIVE", "_DELETE_TOOL"}
+_LEDGER_SUB = {"_URL", "home"}  # .sub over a whole command
+_LEDGER_SHAPES = ["a.", "a-", "ab+", "a:/", "http://a", "http://a?", "/q:", "/", "C:", "C:\\",
+                  "~", "$HOME", "${HOME", "hooks.slack.", "discord", "/api/v1", "/home/u",
+                  "/home/uu", "c:\\users\\k", "İ", "\u212a"]
+
+
+def _ledger_patterns(home: str = "/home/u"):
+    from agentwatch import ledger
+
+    out = [(n, getattr(ledger, n)) for n in sorted(
+        _LEDGER_MATCH | _LEDGER_FULLMATCH | _LEDGER_SEARCH | {"_HOST_END", "_URL"})]
+    orig = ledger._home
+    ledger._home = lambda: home
+    try:
+        out.append(("home", ledger._home_re()))
+    finally:
+        ledger._home = orig
+    return out
+
+
+def _ledger_run(name, p, text: str) -> float:
+    from agentwatch import ledger
+
+    start = time.perf_counter()
+    if name in _LEDGER_MATCH:
+        p.match(text)
+    elif name in _LEDGER_FULLMATCH:
+        p.fullmatch(text)
+    elif name in _LEDGER_SEARCH:
+        p.search(text)
+    elif name in _LEDGER_SUB:
+        p.sub(ledger._scrub_url if name == "_URL" else "~", text)
+    else:
+        p.split(text, maxsplit=1)
+    return time.perf_counter() - start
+
+
+def _ledger_slow(size: int) -> list:
+    slow = []
+    for home in ("/home/u", "C:\\Users\\Kiss"):
+        for name, p in _ledger_patterns(home):
+            if name != "home" and home != "/home/u":
+                continue  # only the home pattern depends on the home
+            units = ["a", " ", "\\n", "éa "] + _LEDGER_SHAPES + [home, home + "x"]
+            for u in units + _literals(p.pattern, p.flags)[:2]:
+                text = (u * (size // len(u) + 1))[:size]
+                t = _ledger_run(name, p, text)
+                if t > _GUARD_BUDGET_S:
+                    t = _ledger_run(name, p, text)  # one retry
+                if t > _GUARD_BUDGET_S:
+                    slow.append((name, home, repr(u), round(t, 3)))
+    return slow
+
+
+def test_ledger_calls_are_classified():
+    from agentwatch import ledger
+
+    held = {n for n, v in vars(ledger).items()
+            if isinstance(v, (_regex.LinearPattern, re.Pattern))}
+    assert held == {n for n, _ in _ledger_patterns()} - {"home"}
+
+
+@pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
+def test_ledger_patterns_1mb_re2():
+    _regex._reset()
+    assert not _ledger_slow(_MB)
+
+
+def test_ledger_patterns_1mb_fallback(fallback):
+    assert not _ledger_slow(_MB)
+
+
+@pytest.mark.parametrize("mode", ["re2", "fallback"])
+def test_ledger_wrapped_shell_option_20k(mode, monkeypatch):
+    """A shell option word as long as the ledger parses (MAX_PARSE): develop's
+    inline `-[a-z]*c[a-z]*` took 2 s on it; guard's _OPT_C is linear. The
+    whole command_effects stays well inside the budget."""
+    from agentwatch import guard, ledger
+
+    if mode == "re2" and not _regex.re2_available():
+        pytest.skip("google-re2 not installed")
+    if mode == "fallback":
+        monkeypatch.setattr(_regex, "_import_re2", lambda: None)
+    _regex._reset()
+    try:
+        word = "-" + "c" * (guard.MAX_PARSE - 20) + "!"
+        for _ in range(2):  # one retry
+            start = time.perf_counter()
+            ledger._wrapped("bash", [word, "x"])
+            ledger.command_effects("bash " + word + " x")
+            t = time.perf_counter() - start
+            if t <= _GUARD_BUDGET_S:
+                break
+        assert t <= _GUARD_BUDGET_S, t
+    finally:
+        _regex._reset()
+
+
+# --- config-scan (Sprint 49 Wave B3) ---------------------------------------------
+# Every config_scan pattern, compile_linear or plain `re` (CONFIG_SCAN_EXEMPT),
+# on 1 MB of adversarial text the way config_scan calls it: < 0.5 s each (the
+# compile_linear ones on RE2 and on the fallback). Exceptions, as called:
+# * window-only script patterns (_DECODE_EXEC, _SAVED, _CRED_REF) run on
+#   <= 2,000-char windows under the 1 s per-file budget: timed per window, and
+#   script_checks on 1 MB of their worst shape answers within the budget;
+# * _VAR_REF / _VAR_REF_OPEN through _strip_var_refs (#247: _VAR_REF.sub alone
+#   is quadratic on "${" with no "}"; its caller cuts the text at the last "}");
+#   the JSONC tokenizers (_STR_BODY, _COMMA_END) per match: the whole JSONC
+#   pass is a Python loop per token, ~0.75 s on 1 MB of quotes (linear,
+#   unchanged; timed in test_config_scan_linear.py);
+# * _runs_file() searches the 20,000 chars after a download; _shell_runs() one
+#   <= 400-char string.
+
+_CS_MATCH = {"_URL_REF", "_DRIVE_PATH", "_SHEBANG_CODE", "_SHEBANG_SH", "_SUDO_FLAGS",
+             "_WORD_FLAGS", "_SHELL_WORD", "_SUB_DOWNLOAD", "_AT", "_STR_BODY", "_COMMA_END"}
+_CS_FULLMATCH = {"_SEMVER", "_IMAGE", "_PY_SPEC", "_PY_VERSION", "Scanner._ALLOW_RULE"}
+_CS_SUB = {"_WIN_EXT", "_FLAG"}
+_CS_SPLIT = {"_PATH_SEP"}
+_CS_FINDITER = {"_PIPE_SHELL", "_PIPE_SUDO", "_PIPE_SPACE_SLASH", "_WORD_SLASH_SHELL",
+                "_PIPE_SLASH", "_HIDDEN_CHAR", "_EXEC_CALL", "_CALL_STRING", "_TICK_STRING"}
+_CS_WINDOW = {"_DECODE_EXEC", "_CRED_REF"} | {f"_SAVED[{i}]" for i in range(8)}
+_CS_CALLER = {"_VAR_REF", "_VAR_REF_OPEN"}
+# the rest are searched once (a whole scan when nothing matches)
+_CS_SHAPES = ["curl ", "curl|", "curl;", "| ", "|sudo -x", "| /a", "a/", "a/sh ", "sh ",
+              "bash -x ", "eval ", "source ", "<(", "$(", "iex ", "iwr ", "iex\n", "${", "%a",
+              "\\", '"', "/*", "-a ", "1.", "a@", "0" * 39 + "g", "​", "a‍",
+              "\U0001f3f4\U000e0067", "ignore ", "disregard ", "#!", "subprocess.", "os.exec",
+              "`a", "'a", ".ssh/id_", ".env.", "xxd -r ", "base64 -d ", "curl -O ", "Bash(",
+              " \t", "\n", "é "]
+
+
+def _cs_patterns():
+    import regex_frozen as frozen
+    from test_regex_config_scan import held
+
+    return [(n, held(n)) for n in frozen.CONFIG_SCAN_PATTERNS]
+
+
+def _cs_units(p) -> list[str]:
+    units = ["a", " ", "0"] + _CS_SHAPES
+    for lit in _literals(p.pattern, p.flags)[:2]:
+        units += [lit, lit + " "]
+    return list(dict.fromkeys(u for u in units if u))
+
+
+def _fill(unit: str, size: int) -> str:
+    return (unit * (size // len(unit) + 1))[:size]
+
+
+def _cs_run(name, p, text: str) -> float:
+    from agentwatch import config_scan
+
+    start = time.perf_counter()
+    if name in _CS_MATCH:
+        for pos in (0, 1, len(text) // 2):
+            p.match(text, pos)
+    elif name in _CS_FULLMATCH:
+        p.fullmatch(text)
+    elif name in _CS_SUB:
+        p.sub("", text)
+    elif name in _CS_SPLIT:
+        p.split(text)
+    elif name in _CS_FINDITER:
+        for _ in p.finditer(text):
+            pass
+    elif name in _CS_CALLER:
+        config_scan._strip_var_refs(text)
+    else:
+        p.search(text)
+    return time.perf_counter() - start
+
+
+def _cs_slow(size: int, names=None) -> list:
+    """Every shape screened at 32 KB; the three slowest per pattern timed at
+    *size* (a superlinear pattern is slow at 32 KB already)."""
+    slow = []
+    for name, p in _cs_patterns():
+        if name in _CS_WINDOW or (names is not None and name not in names):
+            continue
+        units = _cs_units(p)
+        worst = sorted(units, key=lambda u: -_cs_run(name, p, _fill(u, 32_000)))[:3]
+        for unit in worst:
+            text = _fill(unit, size)
+            t = _cs_run(name, p, text)
+            if t > _GUARD_BUDGET_S:
+                t = _cs_run(name, p, text)  # one retry
+            if t > _GUARD_BUDGET_S:
+                slow.append((name, repr(text[:12]), round(t, 3)))
+    return slow
+
+
+def _cs_linear_names() -> set[str]:
+    return {n for n, p in _cs_patterns() if isinstance(p, _regex.LinearPattern)}
+
+
+def test_config_scan_patterns_1mb():
+    """Plain `re` patterns (engine-independent), and the compile_linear ones on
+    the default engine (RE2 when installed)."""
+    _regex._reset()
+    assert not _cs_slow(_MB)
+
+
+def test_config_scan_linear_patterns_1mb_fallback(fallback):
+    assert not _cs_slow(_MB, _cs_linear_names())
+
+
+_CS_WINDOW_BUDGET_S = 0.25  # per 2,000-char window (worst measured: ~60 ms)
+
+
+def test_config_scan_window_patterns_per_window():
+    from agentwatch import config_scan
+
+    slow = []
+    for name, p in _cs_patterns():
+        if name not in _CS_WINDOW:
+            continue
+        for unit in _CS_SHAPES + _literals(p.pattern, p.flags)[:3]:
+            window = (unit * (config_scan._WINDOW // len(unit) + 1))[:config_scan._WINDOW]
+            for _ in range(2):  # one retry
+                start = time.perf_counter()
+                if name == "_DECODE_EXEC":
+                    p.search(window)
+                else:
+                    for _ in p.finditer(window):
+                        pass
+                t = time.perf_counter() - start
+                if t <= _CS_WINDOW_BUDGET_S:
+                    break
+            else:
+                slow.append((name, unit, round(t, 3)))
+    assert not slow, slow
+
+
+def test_config_scan_script_checks_1mb_within_budget(tmp_path):
+    """1 MB of the window patterns' worst shape (one line, and short lines):
+    script_checks stops on its 1 s CPU clock, with slack for one window
+    (test_config_drift.py times more shapes on 2 MB)."""
+    from agentwatch import config_scan
+
+    unit = "xxd -r "
+    for text in ((unit * (_MB // len(unit))), (unit * 100 + "\n") * (_MB // (len(unit) * 100))):
+        scanner = config_scan.Scanner(tmp_path, tmp_path, scripts=True)
+        start = time.process_time()
+        scanner.script_checks(text, tmp_path / "x.sh")
+        t = time.process_time() - start
+        assert t < config_scan._SCRIPT_BUDGET_S + 0.5, t
+
+
+def test_config_scan_run_searches():
+    """_runs_file() over the 20,000 chars after a download (every style), and
+    _shell_runs() on 400-char strings, on adversarial text."""
+    from agentwatch import config_scan
+
+    slow = []
+    for unit in ["a", " ", "(", ";", "sh ", "sh -x ", "bash -" + "x" * 50 + " ", "cmd /c ",
+                 "chmod +x ", ". ", "& ", "start-process ", "pwsh -a -b ", "exec(open('",
+                 "\n", "\t", "\"", "f", "./f", "then "]:
+        text = (unit * (_MB // len(unit) + 1))[:_MB]
+        for style in ("shell", "ps", "code", "code-ticks"):
+            start = time.perf_counter()
+            config_scan._runs_file(style, text, 1000, 1000 + config_scan._RUN_AFTER, "f.sh")
+            config_scan._shell_runs(text[:400], "f.sh")
+            t = time.perf_counter() - start
+            if t > _GUARD_BUDGET_S:
+                slow.append((unit, style, round(t, 3)))
+    assert not slow, slow
+
+
+def test_config_scan_calls_are_classified():
+    import regex_frozen as frozen
+
+    names = set(frozen.CONFIG_SCAN_PATTERNS)
+    for group in (_CS_MATCH, _CS_FULLMATCH, _CS_SUB, _CS_SPLIT, _CS_FINDITER, _CS_WINDOW,
+                  _CS_CALLER):
+        assert group <= names, group - names

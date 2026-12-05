@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agentwatch import claude_config
+from agentwatch._regex import compile_linear
 from agentwatch.detectors.security.injection import (
     _COMMENT_KEYWORD_RE,
     PromptInjectionDetector,
@@ -121,6 +122,14 @@ def show(path: PurePath | str) -> str:
 # Value checks
 # ---------------------------------------------------------------------------
 
+# Sprint 49: every regex here reads config values, markdown or skill scripts.
+# Each is a compile_linear pattern, or plain `re` listed in CONFIG_SCAN_EXEMPT
+# (tests/test_regex_no_raw_patterns.py) with the reason it is linear there:
+# mostly patterns whose matches have no length limit (a fallback window could
+# cut one), and patterns called once per window, segment, line or match, where
+# one RE2 call at a time is several times slower than `re` (the script checks
+# also have a CPU budget, which a slower check reaches sooner).
+#
 # ${VAR}, ${VAR:-x}, $VAR, ${env:VAR}, {env:VAR}, ${input:id}, %VAR%: resolved
 # at launch, not a hard-coded value.
 _VAR_REF = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_]\w*|\{env:[^}]*\}|%[A-Za-z_]\w*%")
@@ -162,14 +171,21 @@ _DOCKER_VALUE_FLAGS = {"-e", "--env", "-v", "--volume", "-p", "--publish", "--na
                        "--network", "-w", "--workdir", "--entrypoint", "-u", "--user",
                        "--env-file", "--mount", "--platform", "-l", "--label", "-h",
                        "--hostname", "--add-host", "--pull", "-m", "--memory", "--cpus"}
-_SEMVER = re.compile(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?")
-_SHA = re.compile(r"[0-9a-f]{40}")
-_IMAGE = re.compile(r"[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?", re.I)
+_SEMVER = compile_linear(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?")
+_SHA = compile_linear(r"[0-9a-f]{40}")
+_IMAGE = compile_linear(r"[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?", re.I)
+_PATH_SEP = re.compile(r"[/\\]")
+_WIN_EXT = compile_linear(r"\.(cmd|exe|bat|ps1)$")
+_URL_REF = compile_linear(r"(git\+|git:|github:|gitlab:|bitbucket:|https?://|file:)", re.I)
+_HAS_LETTER = compile_linear(r"[a-z]", re.I)
+_DRIVE_PATH = compile_linear(r"[A-Za-z]:[\\/]")
+_PY_SPEC = compile_linear(r"([A-Za-z0-9._\[\],-]+)\s*(==|@)\s*(\S+)")
+_PY_VERSION = compile_linear(r"[\w.+!-]+")
 
 
 def _base(cmd: str) -> str:
-    name = re.split(r"[/\\]", cmd)[-1].lower()
-    return re.sub(r"\.(cmd|exe|bat|ps1)$", "", name)
+    name = _PATH_SEP.split(cmd)[-1].lower()
+    return _WIN_EXT.sub("", name)
 
 
 def _unwrap_cmd(argv: list[str]) -> list[str]:
@@ -232,7 +248,7 @@ def _package(args: list[str], value_flags: set[str], from_flags: set[str]) -> st
 
 
 def _is_url_ref(spec: str) -> bool:
-    return bool(re.match(r"(git\+|git:|github:|gitlab:|bitbucket:|https?://|file:)", spec, re.I))
+    return bool(_URL_REF.match(spec))
 
 
 def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
@@ -243,7 +259,7 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
     eco, args = r
     if eco == "docker":
         img = _package(args, _DOCKER_VALUE_FLAGS, set())
-        if not img or not _IMAGE.fullmatch(img) or not re.search(r"[a-z]", img, re.I):
+        if not img or not _IMAGE.fullmatch(img) or not _HAS_LETTER.search(img):
             return None
         if "@sha256:" in img:
             return None
@@ -255,7 +271,7 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
         spec = _package(args, _NPM_VALUE_FLAGS, {"-p", "--package"})
     else:
         spec = _package(args, _PY_VALUE_FLAGS, {"--from", "--spec"})
-    if not spec or spec.startswith((".", "/", "~", "\\")) or re.match(r"[A-Za-z]:[\\/]", spec):
+    if not spec or spec.startswith((".", "/", "~", "\\")) or _DRIVE_PATH.match(spec):
         return None  # a local path
     if spec.startswith("file:"):
         return None
@@ -269,14 +285,14 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
         if at and _SEMVER.fullmatch(ver):
             return None
         return "medium", spec, f"version '{ver}' is not exact" if at else "has no exact version"
-    m = re.fullmatch(r"([A-Za-z0-9._\[\],-]+)\s*(==|@)\s*(\S+)", spec)
-    if m and re.fullmatch(r"[\w.+!-]+", m.group(3)) and m.group(3) != "latest":
+    m = _PY_SPEC.fullmatch(spec)
+    if m and _PY_VERSION.fullmatch(m.group(3)) and m.group(3) != "latest":
         return None
     return "medium", spec, "has no exact version"
 
 
 # Credential dirs/files in a permission rule's path (beyond is_sensitive_path).
-_CREDENTIAL_DIR = re.compile(
+_CREDENTIAL_DIR = compile_linear(
     r"(^|[/\s])\.(aws|ssh|gnupg|kube|docker)(/|\s|\*|$)|(^|/)\.env(?!\.(example|sample|template))\b"
 )
 
@@ -458,11 +474,12 @@ _FLAG = re.compile("\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f")
 # A small, high-confidence subset of the injection phrases: the full shared
 # INJECTION_PATTERNS ("you are now", "act as a", "system:") match ordinary
 # skill and agent prompts.
-_INJECTION_TEXT = re.compile(
+_INJECTION_TEXT = compile_linear(
     "|".join(PromptInjectionDetector.HIGH_CONFIDENCE_PATTERNS[:2]
              + [r"<\|im_start\|>", r"<\|system\|>", r"<<SYS>>"]),
     re.I,
 )
+_INJECTION_WORD = compile_linear(r"injection", re.I)
 
 
 _QUOTES = set("\"'`\u201c\u2018")
@@ -549,11 +566,12 @@ _RUN_AS_CODE = (r"\b(?:exec\s*\(\s*open|execfile|runpy\.run_path)\s*\(\s*[\"']"
                 r"[^\"'\n]{0,200}?(?<![\w.-])")
 _CALL_STRING = re.compile(r"\"((?:[^\"\\\n]|\\.){0,400})\"|'((?:[^'\\\n]|\\.){0,400})'"
                           r"|`([^`\n]{0,400})`")
+_TICK_STRING = re.compile(r"`([^`\n]{0,400})`")  # rb, pl, php: a backtick command
 _INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "node",
                  "ruby", "perl", "pwsh", "powershell", "cmd"}
 _INLINE_FLAGS = {"-c", "/c", "/k", "-command"}  # their value is a command string
 _CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php"}
-_SHEBANG_CODE = re.compile(r"#![^\n]{0,100}?\b(?:python[\d.]*|node|ruby|perl|php)\b")
+_SHEBANG_CODE = compile_linear(r"#![^\n]{0,100}?\b(?:python[\d.]*|node|ruby|perl|php)\b")
 # Files the script checks read: by extension, else a `#!` first line, else
 # (no extension) an exec bit.
 _SCRIPT_EXT = {".sh", ".bash", ".zsh", ".fish", ".ksh", ".ps1", ".psm1", ".bat", ".cmd",
@@ -584,7 +602,7 @@ _CRED_REF = re.compile(
 _DATA_EXT = {".json", ".yaml", ".yml", ".toml", ".txt", ".csv", ".lock", ".ini", ".cfg",
              ".rst", ".html", ".xml", ".svg"}
 _SHELL_EXT = {".sh", ".bash", ".zsh", ".ksh"}
-_SHEBANG_SH = re.compile(r"#![^\n]{0,100}?\b(?:ba|z|da|k)?sh\b")
+_SHEBANG_SH = compile_linear(r"#![^\n]{0,100}?\b(?:ba|z|da|k)?sh\b")
 _MAX_DOWNLOADS = 20
 _RUN_AFTER = 20_000  # chars after a download searched for its run
 # Script checks: regexes run on windows of at most _WINDOW chars (a line, or
@@ -790,7 +808,7 @@ class Scanner:
             # A quoted phrase, or a file that names prompt injection, is most
             # likely a warning about it rather than an attack.
             quoted = text[:m.start()].rstrip()[-1:] in _QUOTES
-            mention = quoted or re.search(r"injection", text, re.I) is not None
+            mention = quoted or _INJECTION_WORD.search(text) is not None
             self.add("low" if mention else "medium", "injection_text", agent, path,
                      at(m.start()), f"Instruction-override phrase at {at(m.start())}"
                      + (" (quoted or in a file about prompt injection)" if mention else ""))
@@ -946,7 +964,7 @@ class Scanner:
 
     # Tool(arg). Possessive spaces (#247): "a" + 100 KB of spaces + "x" took
     # minutes, trying every split of the spaces between the two \s*.
-    _ALLOW_RULE = re.compile(r"\s*+([\w*]+)\s*+(?:\((.*)\))?\s*", re.S)
+    _ALLOW_RULE = compile_linear(r"\s*+([\w*]+)\s*+(?:\((.*)\))?\s*", re.S)
 
     _BROAD_TOOLS = {"Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit",
                     "WebFetch"}
@@ -1235,7 +1253,7 @@ class Scanner:
                         break
         style = _run_style(suffix, text)
         for kind, start, end, name in saved[:_MAX_DOWNLOADS]:
-            base = re.split(r"[/\\]", name.rstrip("/\\").split("?")[0])[-1]
+            base = _PATH_SEP.split(name.rstrip("/\\").split("?")[0])[-1]
             if (kind in found or base in ("", ".", "..", "-") or name.startswith("/dev/")
                     or time.process_time() > deadline):
                 continue
@@ -1346,6 +1364,7 @@ class Scanner:
 
 _STR_BODY = re.compile(r'(?:\\.|[^"\\])*+')  # a string's text, up to its closing quote
 _COMMA_END = re.compile(r"\s*+[}\]]")
+_JSONC_MARKS = {marks: re.compile("[" + re.escape(marks) + "]") for marks in ('"/', '",')}
 
 
 def _strip_jsonc(text: str) -> str:
@@ -1360,7 +1379,7 @@ def _jsonc_pass(text: str, marks: str) -> str:
     (kept in tests/test_config_scan_linear.py), in linear time: those rescanned
     an unclosed string or comment to the end from every later quote or /*
     (#247)."""
-    find = re.compile("[" + re.escape(marks) + "]").search
+    find = _JSONC_MARKS[marks].search
     out: list[str] = []
     keep = i = 0
     unclosed = -1  # a quote before here opens a string that never closes
@@ -1449,11 +1468,11 @@ def _named(base: str) -> str:
 
 def _shell_runs(command: str, base: str) -> bool:
     """True when the shell command line *command* runs the file *base*."""
-    return re.search(_RUN_SHELL + _named(base), command, re.I | re.M) is not None
+    return re.compile(_RUN_SHELL + _named(base), re.I | re.M).search(command) is not None
 
 
 def _is_file(arg: str, base: str) -> bool:
-    return re.split(r"[/\\]", arg)[-1] == base
+    return _PATH_SEP.split(arg)[-1] == base
 
 
 def _call_runs(args: str, base: str) -> bool:
@@ -1470,7 +1489,7 @@ def _call_runs(args: str, base: str) -> bool:
     for flag, value in zip(strings, strings[1:], strict=False):
         if flag.lower() in _INLINE_FLAGS and _shell_runs(value, base):
             return True
-    program = re.split(r"[/\\]", strings[0])[-1].lower().removesuffix(".exe")
+    program = _PATH_SEP.split(strings[0])[-1].lower().removesuffix(".exe")
     if program in _INTERPRETERS:
         for arg in strings[1:]:
             if arg.startswith("-") or arg.lower() in _INLINE_FLAGS:
@@ -1492,7 +1511,7 @@ def _runs_file(style: str, text: str, pos: int, endpos: int, base: str) -> bool:
         if _call_runs(text[m.end(): min(nl if nl >= 0 else len(text), m.end() + 1000)], base):
             return True
     if style == "code-ticks":
-        for m in re.compile(r"`([^`\n]{0,400})`").finditer(text, pos, endpos):
+        for m in _TICK_STRING.finditer(text, pos, endpos):
             if _shell_runs(m.group(1), base):
                 return True
     return False

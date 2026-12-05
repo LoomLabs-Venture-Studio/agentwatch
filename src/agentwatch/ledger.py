@@ -45,6 +45,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agentwatch import guard
+from agentwatch._regex import compile_linear
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.parser.models import Action, ToolType, is_tool_call
 
@@ -57,11 +58,18 @@ TOOL_LIMIT = 80
 SECRET_READ = "guard: secret"
 # Guard asks that are reported (reason kept) but delete or rewrite nothing.
 NOT_DESTRUCTIVE = frozenset({SECRET_READ, "guard: too_long", "guard: unchecked"})
+# Sprint 49: every regex here reads command text or paths from a log. Each is
+# a compile_linear pattern, or plain `re` listed in LEDGER_EXEMPT
+# (tests/test_regex_no_raw_patterns.py) with the reason it is linear there.
 # scheme://... up to whitespace, a quote or <>; linear (one character class).
+# Plain `re`: a URL has no length limit, and a fallback window could cut a
+# long signed URL, leaving its query in the row.
 _URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s'\"<>`]+")
-_WEBHOOK_HOST = re.compile(r"hooks\.slack\.com", re.IGNORECASE)
-_DISCORD_HOST = re.compile(r"(?:(?:ptb|canary)\.)?discord(?:app)?\.com", re.IGNORECASE)
-_DISCORD_PATH = re.compile(r"/api/(?:v\d+/)?webhooks", re.IGNORECASE)
+_WEBHOOK_HOST = compile_linear(r"hooks\.slack\.com", re.IGNORECASE)
+_DISCORD_HOST = compile_linear(r"(?:(?:ptb|canary)\.)?discord(?:app)?\.com", re.IGNORECASE)
+_DISCORD_PATH = compile_linear(r"/api/(?:v\d+/)?webhooks", re.IGNORECASE)
+_HOST_END = compile_linear(r"[/?#\s]")  # where a network_host's host part ends
+_DELETE_TOOL = compile_linear(r"delete|remove", re.IGNORECASE)
 
 # guard reason text -> its key (the "secret" reason is a format string).
 _GUARD_KEYS = [(text.split("{}", 1)[0], key) for key, text in guard.REASONS.items()]
@@ -71,10 +79,10 @@ _PS_DEL = {"remove-item", "ri"}
 _PS_PATH = {"-path", "-literalpath", "-lp", "-pspath"}
 _PS_VALUE = {"-include", "-exclude", "-filter", "-credential", "-stream"}
 _CD = {"cd", "pushd", "popd", "chdir", "set-location", "sl"}
-_CMD_SWITCH = re.compile(r"/[A-Za-z](?::\S*)?")
-_WIN_ABS = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
-_DRIVE = re.compile(r"[A-Za-z]:\\")
-_HOME_VAR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=[/\\]|$)")
+_CMD_SWITCH = compile_linear(r"/[A-Za-z](?::\S*)?")
+_WIN_ABS = compile_linear(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+_DRIVE = compile_linear(r"[A-Za-z]:\\")
+_HOME_VAR = compile_linear(r"^(?:~|\$HOME|\$\{HOME\})(?=[/\\]|$)")
 _MAX_DEPTH = 3
 
 
@@ -91,7 +99,9 @@ def _home() -> str:
 
 def _home_re() -> re.Pattern[str] | None:
     """The home dir as written in either separator style, followed by a
-    separator or a word end; case-insensitive for a Windows home."""
+    separator or a word end; case-insensitive for a Windows home. Plain `re`
+    (LEDGER_EXEMPT): two literals and a one-char lookahead, and .sub replaces
+    every home in a command, ~10x slower one match at a time on RE2."""
     home = _home().rstrip("/\\")
     if not home:
         return None
@@ -333,12 +343,14 @@ def _wrapped(prog: str, args: list[str]) -> str | None:
     """The script a shell -c, cmd /c or powershell -Command runs, else None."""
     if guard._is_shell(prog):
         for i, a in enumerate(args[:-1]):
-            if re.fullmatch(r"-[a-z]*c[a-z]*", a) or a == "--command":
+            # guard's _OPT_C: develop's `-[a-z]*c[a-z]*` without its quadratic
+            # backtracking (2 s on a 20K word), same matches.
+            if guard._OPT_C.fullmatch(a) or a == "--command":
                 return args[i + 1]
         return None
     if prog == "cmd":
         for i, a in enumerate(args):
-            if m := re.match(r"/{1,2}[ckr]", a, re.IGNORECASE):
+            if m := guard._CMD_RUN.match(a):  # /{1,2}[ckr], re.IGNORECASE
                 rest = ([a[m.end():]] if a[m.end():] else []) + args[i + 1:]
                 return " ".join(rest) or None
         return None
@@ -404,14 +416,14 @@ def _iso(dt: datetime | None) -> str | None:
 
 
 def _host(a: Action) -> str:
-    host = re.split(r"[/?#\s]", str(a.network_host or ""), maxsplit=1)[0]
+    host = _HOST_END.split(str(a.network_host or ""), maxsplit=1)[0]
     if a.network_port is not None:
         host = f"{host}:{a.network_port}" if host else f":{a.network_port}"
     return one_line(host, TARGET_LIMIT)
 
 
 def _file_kind(a: Action) -> str | None:
-    if a.file_path and re.search(r"delete|remove", a.tool_name, re.IGNORECASE):
+    if a.file_path and _DELETE_TOOL.search(a.tool_name):
         return "delete"
     if a.tool_type == ToolType.WRITE:
         return "write"
