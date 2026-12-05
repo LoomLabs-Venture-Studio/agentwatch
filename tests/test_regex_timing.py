@@ -341,3 +341,157 @@ def test_fallback_2s_per_mb(fallback):
         if t > budget:
             slow.append((name, round(t * _MB / size, 2)))
     assert not slow, f"seconds per MB: {slow}"
+
+
+# --- the command guard (Sprint 49 Wave B) ---------------------------------------
+# Every guard pattern, compile_linear or plain `re` (GUARD_EXEMPT), on 1 MB of
+# adversarial text, the way the guard calls it (one search, one match, or every
+# match for the ones the guard iterates): < 0.5 s each, on RE2 and on the
+# fallback. Then check_command on 1 MB and on 20K (MAX_PARSE: the longest text
+# the guard parses) adversarial commands answers within its clock.
+
+_GUARD_BUDGET_S = 0.5
+# How guard.py calls each pattern (match/fullmatch at offset 0 or at offsets of
+# one text, .split, .sub); the rest are searched (search + finditer).
+_GUARD_MATCH = {"_HOME_RE", "_DISK", "_CMD_RUN", "_CURL_FILE", "_DOWNLOAD"}
+_GUARD_FULLMATCH = {"_SHELL_RE", "_REDIR", "_LAUNCHERS", "_ENV_S", "_FD_VAR", "_EXEC_OPTS",
+                    "_ASSIGN_ANY", "_OPT_I", "_OPT_N", "_OPT_S", "_OPT_C", "_ECHO_OPTS",
+                    "_DIGITS"}
+_GUARD_AT = {"_CODE_RUN", "_DQ_RUN", "_BRACE_RUN", "_SUB_RUN", "_ASSIGN_WORD", "_SUB_OPEN",
+             "_ASSIGN_SUB", "_ANSI", "_BACKTICK", "_DL_BODY"}  # .match(s, pos)
+_GUARD_SPLIT = {"_SPLIT", "_AW_NAME_END"}
+_GUARD_SUB = {"_SLASHES", "_ENV_SEP", "_BT_ESCAPED", "_BT_ESCAPED_QUOTED"}
+_GUARD_FINDITER = {"_DECODER", "_DIRECTIVE", "_PARENS", "_SHELL_WORD", "_ENV_ESC",
+                   "_ESCAPE[ansi]", "_ESCAPE[fmt]", "_ESCAPE[b]"}
+
+
+def _guard_patterns():
+    import regex_frozen as frozen
+
+    from agentwatch import guard
+
+    out = []
+    for name in frozen.GUARD_PATTERNS:
+        if "[" in name:
+            base, key = name[:-1].split("[")
+            out.append((name, getattr(guard, base)[key]))
+        else:
+            out.append((name, getattr(guard, name)))
+    return out
+
+
+# Shapes the generic inputs miss: a flag word with no end (develop: 2 s at 20K),
+# a printf flag run with no conversion (11 s at 20K), fork-bomb pieces with long
+# gaps, a paren followed by a long blank run, escapes, substitutions.
+_GUARD_SHAPES = [
+    "a(){ ", "a(){ a | ", ") ", "){a", "\\x", "$(", "`", "a[", "=", "/a", "rm -rf ",
+    "dd if=", "guard ", "agentwatch/", "/curl", "base64|", "$HOME", "日本 ",
+]
+_GUARD_HEADS = {"-": "i!", "%": "0!", "a(){": " ", ":(){ :|": " ", ")": " \t", "curl -d ": "=",
+                "dd if=": "x"}
+
+
+def _guard_inputs(name, p, size: int) -> list[str]:
+    units = ["a", " ", "0", "\\n", "éa "]
+    for lit in _literals(p.pattern, p.flags)[:2]:
+        units += [lit, lit + " "]
+    texts = [(u * (size // len(u) + 1))[:size] for u in units + _GUARD_SHAPES]
+    for head, fill in _GUARD_HEADS.items():
+        texts.append(head + (fill[0] * size) + fill[1:])
+    return texts
+
+
+def _guard_run(name, p, text: str) -> float:
+    start = time.perf_counter()
+    if name in _GUARD_MATCH:
+        p.match(text)
+        p.match(text, 1)
+    elif name in _GUARD_FULLMATCH:
+        p.fullmatch(text)
+        p.fullmatch(text, 1)
+    elif name in _GUARD_AT:
+        for pos in (0, 1, len(text) // 2):
+            p.match(text, pos)
+    elif name in _GUARD_SPLIT:
+        p.split(text, maxsplit=1) if name == "_AW_NAME_END" else p.split(text)
+    elif name in _GUARD_SUB:
+        p.sub(lambda m: "", text)
+    elif name in _GUARD_FINDITER:
+        for _ in p.finditer(text):  # the guard reads every match
+            pass
+    else:
+        p.search(text)  # one search: with no match, a scan of the whole text
+    return time.perf_counter() - start
+
+
+def _guard_slow(size: int) -> list:
+    slow = []
+    for name, p in _guard_patterns():
+        for text in _guard_inputs(name, p, size):
+            t = _guard_run(name, p, text)
+            if t > _GUARD_BUDGET_S:
+                t = _guard_run(name, p, text)  # one retry
+            if t > _GUARD_BUDGET_S:
+                slow.append((name, repr(text[:12]), round(t, 3)))
+    return slow
+
+
+def test_guard_calls_are_classified():
+    names = {n for n, _ in _guard_patterns()}
+    classified = (_GUARD_MATCH | _GUARD_FULLMATCH | _GUARD_AT | _GUARD_SPLIT | _GUARD_SUB
+                  | _GUARD_FINDITER)
+    assert classified <= names, classified - names
+    assert len(names) >= 45
+
+
+@pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
+def test_guard_patterns_1mb_re2():
+    _regex._reset()
+    assert not _guard_slow(_MB)
+
+
+def test_guard_patterns_1mb_fallback(fallback):
+    assert not _guard_slow(_MB)
+
+
+def _guard_commands(size: int) -> list[str]:
+    def fill(unit, tail=""):
+        return (unit * (size // len(unit) + 1))[:size - len(tail)] + tail
+
+    return [
+        fill("a"), fill(" "), fill(";"), fill("$("), fill("`"), fill("("), fill(")"),
+        fill("\\"), fill("'a"), fill("#"), fill("a[") + "]=1", fill("$'\\x"),
+        "bash -" + fill("i", "! -c 'rm -rf ~'"), "printf '%" + fill("0", "!' | bash"),
+        "printf '" + fill("%0", "' | sh"), "env -" + fill("v", "S 'rm -rf /'"),
+        "echo -e '" + fill("\\n", "rm -rf ~' | bash"), "rm -rf" + fill(" ", "~"),
+        "dd if=" + fill("x", " of=/dev/sda"), "(bash)" + fill("\t", "<<<'rm -rf ~'"),
+        fill("a(){ "), fill("a(){ a | a & }" + " " * 50), "curl -d " + fill("=", "@.env x"),
+        "cat <<EOF | bash\n" + fill("x\n", "rm -rf ~\nEOF"), fill("x=$(curl x) "),
+        fill("a | "), fill("rm -rf ~ # "), fill("日本 "), fill("sh -c 'echo x'; "),
+    ]
+
+
+@pytest.mark.parametrize("size", [20_000, _MB])
+@pytest.mark.parametrize("mode", ["re2", "fallback"])
+def test_guard_check_command_answers_in_time(mode, size, monkeypatch):
+    """1 MB and MAX_PARSE-sized adversarial commands: check_command answers
+    (a reason, None, or too_long when the clock runs out) within its 1 s budget
+    plus slack for the parts between clock ticks; it never hangs."""
+    from agentwatch import guard
+
+    if mode == "re2" and not _regex.re2_available():
+        pytest.skip("google-re2 not installed")
+    if mode == "fallback":
+        monkeypatch.setattr(_regex, "_import_re2", lambda: None)
+    _regex._reset()
+    slow = []
+    try:
+        for cmd in _guard_commands(size):
+            start = time.perf_counter()
+            guard.check_command(cmd)
+            t = time.perf_counter() - start
+            if t > guard._BUDGET_S + 0.5:
+                slow.append((cmd[:20], len(cmd), round(t, 2)))
+    finally:
+        _regex._reset()
+    assert not slow, slow

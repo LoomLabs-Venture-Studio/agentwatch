@@ -81,7 +81,11 @@ xargs), and Write/Edit or a Bash `>`, `tee`, `cp`/`mv` onto the settings file
 
 Stdlib only and imported on every PreToolUse: keep it cheap. It lives
 outside `agentwatch.parser`, whose package __init__ imports the watchers
-(~180 ms).
+(~180 ms). Patterns that read command text are linear-time (Sprint 49):
+compile_linear (agentwatch._regex, stdlib; google-re2 only when installed and
+only for texts of SMALL_TEXT chars or more, imported on first use), or plain
+`re` when the pattern is linear there by its shape (each listed with its reason
+in tests/test_regex_no_raw_patterns.py GUARD_EXEMPT, each timed on 1 MB).
 """
 
 from __future__ import annotations
@@ -90,6 +94,15 @@ import posixpath
 import re
 import shlex
 import time
+
+from agentwatch._regex import compile_linear
+
+# compile_linear's `re` fallback window (no RE2): one window up to 1 MiB of
+# text, so the fallback is plain `re` on every text the guard reads (a command
+# over MAX_PARSE is cut into pieces first). Each pattern given this bound is
+# linear on `re` by its shape (tests/test_regex_timing.py times it on 1 MB);
+# the window only keeps its matches exact, at any length up to 1 MiB.
+_BOUND = 1 << 18
 
 # Raw-string patterns for destructive commands. Shared with
 # detectors.security.privilege.DangerousCommandDetector (its first entries),
@@ -102,9 +115,13 @@ DESTRUCTIVE_PATTERNS = [
     r"mkfs\.",
     r"dd\s+if=.+of=/dev",
 ]
-_FALLBACK = re.compile("|".join(DESTRUCTIVE_PATTERNS), re.IGNORECASE)
+# split: `dd\s+if=.+of=/dev` is quadratic on `re`; split, it runs as one attempt
+# per line on the fallback, exact at any length (agentwatch._regex).
+_FALLBACK = compile_linear("|".join(DESTRUCTIVE_PATTERNS), re.IGNORECASE, split=True)
 # `:(){ :|:& };:` and renamed variants, spaces allowed (shlex garbles it). The
 # lookbehind keeps it linear: without it a long word backtracks quadratically.
+# Plain `re` (GUARD_EXEMPT): RE2 cannot take the backreference, and the windowed
+# fallback could miss a bomb spread over long whitespace.
 _FORK_BOMB = re.compile(
     r"(?<![\w:])(\w+|:)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1")
 # shlex and `dd\s+if=.+of=` are quadratic on long tokens, so longer commands are
@@ -112,13 +129,15 @@ _FORK_BOMB = re.compile(
 MAX_PARSE = 20_000
 _SMALL = 2_000
 _PIECE = 500
+# Plain `re` (GUARD_EXEMPT): tokens of 1-2 chars, split over the whole command
+# before the first _tick (one match object per token on RE2 is ~10x slower).
 _SPLIT = re.compile(r"&&|\|\||[;\n]")
 # A piece without any of these cannot match a rule: skip its (~30 us) parse.
-_RELEVANT = re.compile(r"rm|git|mkfs|dd|chmod|curl|wget|/dev/|\.env|\.ssh|\.aws|netrc"
+_RELEVANT = compile_linear(r"rm|git|mkfs|dd|chmod|curl|wget|/dev/|\.env|\.ssh|\.aws|netrc"
                        r"|npmrc|pypirc|\.docker|\.kube|\.pem|\.key|agentwatch|agentguard"
                        r"|\$['\"]|base(?:32|64|nc)|xxd|uudecode|openssl|z(?:std)?cat|unzstd"
                        r"|gunzip|gzip|bunzip2|bzcat|unxz|xzcat|unlzma|lzcat",
-                       re.IGNORECASE)
+                       re.IGNORECASE, bound=_BOUND)
 # ponytail: wall-clock cap on one check; past it the guard asks instead of
 # finishing. Raise it (under coach.BUDGET_S) if real commands hit it.
 _BUDGET_S = 1.0
@@ -128,18 +147,22 @@ _subscripts = False  # the third reading: `name[...]` read up to its `]`
 _split_ops = False  # the fourth reading: `)<<<` split, redirections after `)` (see check_command)
 # A redirection glued to an operator (`)<<<`, `;<`) or after a subshell's `)`
 # (`) 2>/dev/null`), also across `\<newline>` continuations (_group_redir): the
-# fourth reading runs only then. Linear: \s* then one char.
+# fourth reading runs only then. Linear: \s* then one char. Plain `re`
+# (GUARD_EXEMPT): it reads whole commands, and its `[ \t]*` match has no length
+# limit, so a window could cut it.
 _GROUP_REDIR = re.compile(r"[;&|(]<|\)[ \t]*(?:\d+|\{\w+\})?[<>]")
 # What the new reading reads differently: comments, $'...', $"...", <(...).
-_NEW_SYNTAX = re.compile(r"#|\$['\"]|<\(")
-_HOME_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/|$)")
-_DISK = re.compile(r"/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|disk\d)")
+_NEW_SYNTAX = compile_linear(r"#|\$['\"]|<\(", bound=_BOUND)
+# re2_form: `$` (end, or before a final newline) as RE2 takes it at the end.
+_HOME_RE = compile_linear(r"(?:~|\$HOME|\$\{HOME\})(?=/|$)",
+                          re2_form=r"(?:~|\$HOME|\$\{HOME\})(?=/|\n?\Z)")
+_DISK = compile_linear(r"/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|disk\d)")
 _HARMLESS_DEV = ("/dev/null", "/dev/zero", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 # Any shell name, also versioned or renamed builds: bash5, bash-5.2, ksh93, mksh,
 # rbash, yash, tcsh, zsh-5.9 (_is_shell). Linear: no nested quantifiers.
-_SHELL_RE = re.compile(r"(?:(?:r?ba|da|z|k|mk|pdk|lk|ok|ya?|a|po|t?c|o|bo|hu)?sh|fish)"
-                       r"(?:[-_]?\d+(?:\.\d+)*)?")
+_SHELL_RE = compile_linear(r"(?:(?:r?ba|da|z|k|mk|pdk|lk|ok|ya?|a|po|t?c|o|bo|hu)?sh|fish)"
+                           r"(?:[-_]?\d+(?:\.\d+)*)?")
 # Group and loop ends: a stdin redirection after one feeds every command inside.
 _CLOSERS = {"}", "done", "fi", "esac"}
 # bash/zsh long options that take no value; any other `--opt` is read as taking
@@ -167,23 +190,27 @@ _DECODERS = {"base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gzip",
 _STDIN = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 _SEPARATORS = set(";&|()`\n")
 _OPS = set(";&|()")
-_REDIR = re.compile(r"[<>]{1,3}[&|]?|&>{1,2}")  # shlex tokens of a redirection operator
+_REDIR = compile_linear(r"[<>]{1,3}[&|]?|&>{1,2}")  # shlex tokens of a redirection operator
 _PIPES = ("|", "|&")
 _READERS = {"cat", "less", "more", "head", "tail", "cp", "scp", "bat"}
 # The guard's settings file is always <user_state_dir>/agentwatch/coach/guard
 # (coach.guard_path()); matching the tail also catches ~, $HOME and %VAR% spellings.
 _GUARD_FILE = "/agentwatch/coach/guard"
 _AW_NAMES = {"agentwatch", "agentwatch-monitor", "agentwatch.cli", "agentguard"}
-_LAUNCHERS = re.compile(r"python[\d.]*w?|py|uvx?|pipx|g?xargs|npx")
+_LAUNCHERS = compile_linear(r"python[\d.]*w?|py|uvx?|pipx|g?xargs|npx")
 _XARGS = {"xargs", "gxargs"}  # gxargs: GNU xargs as Homebrew installs it
-_AW_RAW = re.compile(r"agent(?:watch|guard)", re.IGNORECASE)
-_GUARD_RAW = re.compile(r"\bguard\s+off\b|agentwatch[/\\]+coach[/\\]+guard\b", re.IGNORECASE)
+_AW_NAME_END = compile_linear(r"[@=<>\[]")  # where a package spec's name ends
+_AW_RAW = compile_linear(r"agent(?:watch|guard)", re.IGNORECASE, bound=_BOUND)
+_GUARD_RAW = compile_linear(r"\bguard\s+off\b|agentwatch[/\\]+coach[/\\]+guard\b",
+                            re.IGNORECASE, bound=_BOUND)
 # PowerShell options that take a value: matched as a prefix of the long name,
 # plus the aliases that are not prefixes.
 _PS_VALUE = ("windowstyle", "version", "workingdirectory", "outputformat", "inputformat",
              "configurationname", "configurationfile", "psconsolefile", "settingsfile",
              "custompipename")
 _PS_ALIASES = {"wd", "of", "if"}
+# Plain `re` (GUARD_EXEMPT): matched at many offsets of one command (_Scan.code),
+# no backtracking (each run is followed by a char it cannot match).
 _ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*\+?=")
 _SUB_OPEN = re.compile(r"[A-Za-z_]\w*\[")
 _FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
@@ -251,10 +278,14 @@ def _is_shell(prog: str) -> bool:
     return prog in _SHELLS or _SHELL_RE.fullmatch(prog) is not None
 
 
+# Plain `re` (GUARD_EXEMPT): one char class run, one match object per word.
+_SHELL_WORD = re.compile(r"[^\s;&|()<>`'\"{}=]+")
+
+
 def _mentions_shell(text: str) -> bool:
     """A shell name (or /dev/stdin, for `. /dev/stdin`) appears as a word in *text*."""
     return any(_is_shell(_prog(m.group())) or m.group() in _STDIN
-               for m in re.finditer(r"[^\s;&|()<>`'\"{}=]+", text))
+               for m in _SHELL_WORD.finditer(text))
 
 
 class _UnsureError(Exception):
@@ -262,6 +293,10 @@ class _UnsureError(Exception):
 
 
 _ENV_LONG_VALUE = ("unset", "chdir")  # env long options that take a value
+_ENV_S = compile_linear(r"-[0iv]*S(.*)", re.DOTALL)  # -S / -vS / -0iS, glued value
+# Plain `re` (GUARD_EXEMPT): 2-char tokens, one match per backslash of the value.
+_ENV_ESC = re.compile(r"\\(.)", re.DOTALL)
+_ENV_SEP = re.compile(r"\\(?:[_tnvfr]|(\\))")
 
 
 def _env_split(argv: list[str]) -> list[str] | None:
@@ -281,7 +316,7 @@ def _env_split_at(argv: list[str], j: int) -> list[str] | None:
         if a.startswith("--") and name and "split-string".startswith(name):
             after = j + 1 if eq else j + 2
             val = val if eq else (argv[j + 1] if j + 1 < len(argv) else "")
-        elif m := re.fullmatch(r"-[0iv]*S(.*)", a, re.DOTALL):
+        elif m := _ENV_S.fullmatch(a):
             after = j + 1 if m.group(1) else j + 2
             val = m.group(1) or (argv[j + 1] if j + 1 < len(argv) else "")
         else:
@@ -290,11 +325,11 @@ def _env_split_at(argv: list[str], j: int) -> list[str] | None:
             continue
         # env's own escapes: \_ \t \n are separators (or spaces), \c ends the
         # string; the rest as shlex reads them.
-        for esc in re.finditer(r"\\(.)", val, re.DOTALL):
+        for esc in _ENV_ESC.finditer(val):
             if esc.group(1) == "c":
                 val = val[:esc.start()]
                 break
-        val = re.sub(r"\\(?:[_tnvfr]|(\\))", lambda e: e.group(0) if e.group(1) else " ", val)
+        val = _ENV_SEP.sub(lambda e: e.group(0) if e.group(1) else " ", val)
         try:
             words = shlex.split(val)
         except ValueError:
@@ -313,10 +348,13 @@ def _rest(args: list[str], depth: int) -> str | None:
 # ponytail: cmd ^ escapes and PowerShell syntax inside -Command (& {...}, iex,
 # cmdlets) are not parsed; only commands they name as plain words are checked.
 # Upgrade: strip ^ for cmd and guard cmdlets / the PowerShell tool.
+_CMD_RUN = compile_linear(r"/{1,2}[ckr]", re.IGNORECASE)
+
+
 def _cmd(args: list[str], depth: int) -> str | None:
     """cmd /c, //c (Git Bash), /k, /r, also glued: /c"..."."""
     for i, a in enumerate(args):
-        if m := re.match(r"/{1,2}[ckr]", a, re.IGNORECASE):
+        if m := _CMD_RUN.match(a):
             glued = a[m.end():]
             return _rest(([glued] if glued else []) + args[i + 1:], depth)
     return None
@@ -348,7 +386,7 @@ def _turns_guard_off(argv: list[str]) -> bool:
     npx and xargs."""
     def name(word: str) -> str:
         word = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        return re.split(r"[@=<>\[]", word.removesuffix(".exe"), maxsplit=1)[0]
+        return _AW_NAME_END.split(word.removesuffix(".exe"), maxsplit=1)[0]
 
     args = argv[1:]
     if name(argv[0]) not in _AW_NAMES:
@@ -399,6 +437,10 @@ def _assign_end(argv: list[str], i: int) -> int | None:
     return None
 
 
+_FD_VAR = compile_linear(r"\{\w+\}")  # {fd}<<< X
+_EXEC_OPTS = compile_linear(r"-[acl]+|--")
+
+
 def _only_redirs(argv: list[str]) -> bool:
     """argv (after _strip_prefixes) is only redirections: `2 > x`, `< y`, `{fd}<<< z`."""
     i, n = 0, len(argv)
@@ -406,7 +448,7 @@ def _only_redirs(argv: list[str]) -> bool:
         if _REDIR.fullmatch(argv[i]):
             i += 2
         elif i + 1 < n and _REDIR.fullmatch(argv[i + 1]) and (
-                argv[i].isdigit() or re.fullmatch(r"\{\w+\}", argv[i])):
+                argv[i].isdigit() or _FD_VAR.fullmatch(argv[i])):
             i += 3
         else:
             return False
@@ -425,18 +467,21 @@ def _bare_exec(argv: list[str]) -> bool:
             i += 1
         elif not seen and word == "exec":
             seen, i = True, i + 1
-            while i < n and re.fullmatch(r"-[acl]+|--", argv[i]):
+            while i < n and _EXEC_OPTS.fullmatch(argv[i]):
                 i += 2 if "a" in argv[i] else 1
                 if argv[i - 1] == "--":
                     break
         elif _REDIR.fullmatch(word):
             i += 2
         elif i + 1 < n and _REDIR.fullmatch(argv[i + 1]) and (
-                word.isdigit() or re.fullmatch(r"\{\w+\}", word)):
+                word.isdigit() or _FD_VAR.fullmatch(word)):
             i += 3  # 0<<< X, {fd}<<< X
         else:
             return False
     return seen
+
+
+_ASSIGN_ANY = compile_linear(r"[A-Za-z_]\w*=.*", re.DOTALL)
 
 
 def _strip_prefixes(argv: list[str], develop: bool | None = None) -> list[str]:
@@ -454,7 +499,7 @@ def _strip_prefixes(argv: list[str], develop: bool | None = None) -> list[str]:
             j = i + (1 if _REDIR.fullmatch(word) else 2)
             redirs += argv[i:j + 1]
             i = j + 1
-        elif develop and re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.DOTALL):
+        elif develop and _ASSIGN_ANY.fullmatch(word):
             i += 1
         elif not develop and (j := _assign_end(argv, i)) is not None:  # x=1, a[1]=x, a[$i #x]=x
             i = j
@@ -491,13 +536,16 @@ def _flags(args: list[str]) -> tuple[set[str], list[str]]:
     return flags, operands
 
 
+_SLASHES = re.compile("/+")  # Plain `re` (GUARD_EXEMPT): a class run, one match per run
+
+
 def _target(op: str) -> str | None:
     """"root", "home" (home or above it) or "cwd" (. .. * and up) for an rm operand."""
     if not op:
         return None
     home = _HOME_RE.match(op)
     path = "/H" + op[home.end():] if home else op
-    path = posixpath.normpath(re.sub("/+", "/", path))
+    path = posixpath.normpath(_SLASHES.sub("/", path))
     while path.endswith("/*") or path.endswith("/.*"):
         path = path.rsplit("/", 1)[0] or "/"
     if home:
@@ -514,26 +562,35 @@ def _runs_stdin(prog: str, args: list[str]) -> bool:
     return _is_shell(prog) or (prog in ("source", ".") and bool(args) and args[0] in _STDIN)
 
 
+# A shell option word holding a letter: -i, -xi, -ic. Develop's `-[a-zA-Z]*i[a-zA-Z]*`
+# with the letter left out of the first run, so a word cannot backtrack
+# quadratically (2 s on a 20K word); same matches.
+_OPT_I = compile_linear(r"-[a-hj-zA-Z]*i[a-zA-Z]*")
+_OPT_N = compile_linear(r"-[a-mo-zA-Z]*n[a-zA-Z]*")
+_OPT_S = compile_linear(r"-[a-rt-zA-Z]*s[a-zA-Z]*")
+_OPT_C = compile_linear(r"-[abd-z]*c[a-z]*")
+
+
 def _script_on_stdin(prog: str, args: list[str]) -> bool:
     """The shell reads its script from stdin: no -c and no script file (or -s, -).
     -n (syntax check only) counts only without -i: bash ignores -n when interactive."""
     if not _is_shell(prog):
         return True  # source /dev/stdin
-    interactive = any(re.fullmatch(r"-[a-zA-Z]*i[a-zA-Z]*", a) for a in args)
+    interactive = any(_OPT_I.fullmatch(a) for a in args)
     skip = False
     for a in args:
-        if re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) and not interactive:
+        if _OPT_N.fullmatch(a) and not interactive:
             return False  # -n: syntax check only
         if skip:
             skip = False
         elif a == "--":
             continue
-        elif re.fullmatch(r"-[a-z]*c[a-z]*", a) or a == "--command":
+        elif _OPT_C.fullmatch(a) or a == "--command":
             return False
         elif a in ("-o", "+o", "-O", "+O") or (
                 a.startswith("--") and "=" not in a and a[2:] not in _SHELL_LONG):
             skip = True  # --rcfile FILE, --init-file FILE, an unknown --opt VALUE
-        elif re.fullmatch(r"-[a-zA-Z]*s[a-zA-Z]*", a):
+        elif _OPT_S.fullmatch(a):
             return True
         elif not a.startswith(("-", "+")):
             return a in _STDIN
@@ -666,7 +723,7 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
                 if reason := _script(args[i + 1], depth):
                     return reason
                 continue
-            if re.fullmatch(r"-[a-z]*c[a-z]*", a) or a == "--command":
+            if _OPT_C.fullmatch(a) or a == "--command":
                 j = i + 1
                 while j < len(args) - 1 and args[j].startswith("-") and args[j] != "-":
                     j += 1  # bash -c -- 'cmd', bash -c -e 'cmd'
@@ -713,24 +770,32 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
                 return REASONS["secret"].format(label)
     if prog == "curl":
         for i, a in enumerate(args):
-            path = a.split("@", 1)[1] if re.match(r"(?:[^=@]*=)?@", a) else (
+            path = a.split("@", 1)[1] if _CURL_FILE.match(a) else (
                 args[i + 1] if a in ("-T", "--upload-file") and i + 1 < len(args) else "")
             if path and (label := secret_label(path.split(";", 1)[0])):
                 return REASONS["secret"].format(label)
     return None
 
 
+_CURL_FILE = compile_linear(r"(?:[^=@]*=)?@")  # curl -d @FILE, -F name=@FILE
+
+
 class _UnparsedError(Exception):
     """The scanner lost track of the command's quoting."""
 
 
+# Plain `re` (GUARD_EXEMPT), the scanner's tokenizers: one char class run each,
+# matched at every offset of a command (~10x slower one call at a time on RE2).
+# _ANSI and _BACKTICK: two alternatives that never start with the same char,
+# so no backtracking; matched once per $'...' or backtick.
 _CODE_RUN = re.compile(r"[^ \t\n\\'\"`$#()<>;&|]+")
 _DQ_RUN = re.compile(r'[^\\"$`]+')
 _BRACE_RUN = re.compile(r"[^\\'\"`${}]+")
 _ANSI = re.compile(r"(?:[^\\']|\\.)*'", re.DOTALL)  # the rest of a $'...' string
 _HEX = r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|"
 # Per mode: $'...' (\cX is a control char), a printf format (\c is literal)
-# and printf's %b (\0NNN octal too; \c ends all output).
+# and printf's %b (\0NNN octal too; \c ends all output). Plain `re`
+# (GUARD_EXEMPT): matches of at most 10 chars, one per escape of the text.
 _ESCAPE = {"ansi": re.compile(_HEX + r"([0-7]{1,3})|c(.)|(.))", re.DOTALL),
            "fmt": re.compile(_HEX + r"([0-7]{1,3})|()(.))", re.DOTALL),
            "b": re.compile(_HEX + r"(0[0-7]{0,3}|[0-7]{1,3})|(c)|(.))", re.DOTALL)}
@@ -770,9 +835,15 @@ def _ansi_c(body: str) -> str:
     """$'...' as the single-quoted word bash reads it: `$'r\x6d'` -> `'rm'`."""
     return "'" + _unescape(body).replace("'", "'\\''") + "'"
 _BACKTICK = re.compile(r"(?:[^\\`]|\\.)*`", re.DOTALL)
+# Inside backticks bash drops the backslash before \ ` $ (and " when quoted).
+# Plain `re` (GUARD_EXEMPT): 2-char matches.
+_BT_ESCAPED = re.compile(r"\\([\\`$])")
+_BT_ESCAPED_QUOTED = re.compile(r'\\([\\`$"])')
 _WORD_END = " \t\n;&|()<>"
 # An array element assignment `a[...]=` (`+=`): bash reads the subscript as one
-# word, so a `#` in it is not a comment. Bounded so a scan stays linear.
+# word, so a `#` in it is not a comment. Bounded so a scan stays linear. Plain
+# `re` (GUARD_EXEMPT), like _ASSIGN_WORD; also _SUB_RUN (a class run) and
+# _PAIR_CHARS (one char).
 _ASSIGN_SUB = re.compile(r"[A-Za-z_]\w*\[[^]\n;&|()'\"`$\\]{0,500}\]\+?=")
 # Any other `name[` at a command's start (bash reads it the same way): _Scan.subscript.
 _SUB_RUN = re.compile(r"[^\\'\"`$\[\]\n]+")
@@ -781,15 +852,19 @@ _PAIR_CHARS = re.compile(r"[\\'\"`$()]")
 _MAX_NEST = 50
 _ECHOES = {"echo", "printf"}
 # The script a shell runs is the output of curl/wget: sh -c "$(curl -fsSL URL)".
-_DOWNLOAD = re.compile(r"\s*(?:\$\(|`)\s*(?:\S*[/\\])?(?:curl|wget)(?:\.exe)?\s",
-                       re.IGNORECASE)
+_DOWNLOAD = compile_linear(r"\s*(?:\$\(|`)\s*(?:\S*[/\\])?(?:curl|wget)(?:\.exe)?\s",
+                           re.IGNORECASE)
+# Plain `re` (GUARD_EXEMPT): matched once per substitution, inside its own span
+# (pos, endpos); `\S*[/\\]` reads that span's first word once, back to its last slash.
 _DL_BODY = re.compile(r"\s*(?:\S*[/\\])?(?:curl|wget)(?:\.exe)?\s", re.IGNORECASE)
 # A decoder in a substitution's pipeline: its output is no more reviewed than a
 # download (`eval "$(echo ... | base64 -d)"`). rev and tr count only in pipes.
-_DECODER = re.compile(
-    r"(?:base(?:32|64|nc)|xxd|uudecode|openssl|g?unzip|gzip"
-    r"|zcat|bzip2|bunzip2|bzcat|xz|unxz|xzcat|lzma|unlzma|lzcat|zstd|unzstd|zstdcat)"
-    r"(?:\.exe)?(?=[\s|)`]|$)", re.IGNORECASE)
+_DECODER_NAMES = (r"(?:base(?:32|64|nc)|xxd|uudecode|openssl|g?unzip|gzip"
+                  r"|zcat|bzip2|bunzip2|bzcat|xz|unxz|xzcat|lzma|unlzma|lzcat|zstd|unzstd"
+                  r"|zstdcat)(?:\.exe)?")
+# Plain `re` (GUARD_EXEMPT): matches of at most 14 chars, every one of a
+# (possibly 1 MB) script is collected; one match object each on RE2 is ~10x slower.
+_DECODER = re.compile(_DECODER_NAMES + r"(?=[\s|)`]|$)", re.IGNORECASE)
 
 
 def _decode_stage(text: str) -> bool:
@@ -815,6 +890,9 @@ def _decode_stage(text: str) -> bool:
 # In the skeleton a substitution running curl/wget becomes this word, so
 # `eval $(curl ...)` and `bash <(curl ...)` still read as pipe to shell.
 _DL = "__agentwatch_download__"
+
+
+_PARENS = re.compile(r"[()\n]")  # Plain `re` (GUARD_EXEMPT): one char
 
 
 class _Scan:
@@ -854,7 +932,7 @@ class _Scan:
         ignored), or None."""
         if self._pairs is None:
             self._pairs, stack = {}, []
-            for m in re.finditer(r"[()\n]", self.s):
+            for m in _PARENS.finditer(self.s):
                 c = m.group()
                 if c == "(":
                     stack.append(m.start())
@@ -1213,9 +1291,8 @@ class _Scan:
         start = self.n
         self.emit(self.s[i:m.end()])
         if not self.level:
-            # Inside backticks bash drops the backslash before \ ` $ (and " when quoted).
-            escaped = r'\\([\\`$"])' if quoted else r"\\([\\`$])"
-            self.bodies.append(re.sub(escaped, r"\1", self.s[i + 1:m.end() - 1]))
+            escaped = _BT_ESCAPED_QUOTED if quoted else _BT_ESCAPED
+            self.bodies.append(escaped.sub(r"\1", self.s[i + 1:m.end() - 1]))
             self.spans.append((start, self.n, "_"))
         return m.end()
 
@@ -1313,19 +1390,22 @@ def _script(script: str, depth: int) -> str | None:
     return check_command(script, depth + 1)
 
 
+_ECHO_OPTS = compile_linear(r"-[neE]+")
+
+
 def _stdin_scripts(prog: str, argv: list[str]) -> list[str]:
     """What a command writes to a shell it is piped to, or a shell reads: here-strings,
     and the text echo/printf print."""
     out = [b for a, b in zip(argv, argv[1:]) if a == "<<<"]
     if prog in _ECHOES:
-        words = [a for a in argv[1:] if not re.fullmatch(r"-[neE]+", a)]
+        words = [a for a in argv[1:] if not _ECHO_OPTS.fullmatch(a)]
         out.append(" ".join(words).replace("\\n", "\n"))
         if prog == "echo":
             # `echo -e` (and zsh's and dash's echo by default) decodes escapes like
             # printf %b; only a last -E turns that off. Both texts are checked.
             mode = ""
             for a in argv[1:]:
-                if not re.fullmatch(r"-[neE]+", a):
+                if not _ECHO_OPTS.fullmatch(a):
                     break
                 mode = a.replace("n", "")[-1:] or mode
             if mode != "E":
@@ -1338,14 +1418,22 @@ def _stdin_scripts(prog: str, argv: list[str]) -> list[str]:
     return out
 
 
-_DIRECTIVE = re.compile(r"%(?:%|[-+ #0']*(\*|[0-9]*)(?:\.(\*|[0-9]*))?([a-zA-Z]))")
+# develop's `[-+ #0']*(\*|[0-9]*)` backtracked quadratically on a run of zeros
+# with no conversion after it (`%000...0!`: 11 s at 20K). Possessive here: when
+# the greedy split of the run fails, every other split fails at the same char,
+# so the matches and groups are the same. Plain `re` (GUARD_EXEMPT): linear
+# now, and every directive of a format is iterated (RE2: ~10x slower per match).
+_DIRECTIVE = re.compile(r"%(?:%|[-+ #0']*+(\*|[0-9]*+)(?:\.(\*|[0-9]*+))?([a-zA-Z]))")
 _PRINTF_MAX = 1_000_000
+
+
+_DIGITS = compile_linear(r"[0-9]+")
 
 
 def _count(text: str) -> int | None:
     """A printf precision as a number: ASCII digits only, at most 9 of them
     (`²`, `٣`, `-5`, a 5,000-digit number, `abc` -> None)."""
-    return int(text) if len(text) <= 9 and re.fullmatch(r"[0-9]+", text) else None
+    return int(text) if len(text) <= 9 and _DIGITS.fullmatch(text) else None
 
 
 def _printf(fmt: str, args: list[str]) -> str:

@@ -1,4 +1,4 @@
-"""Sprint 49: the scanner test files pass with RE2 unavailable (no `re2`
+"""Sprint 49: the scanner and command-guard test files pass with RE2 unavailable (no `re2`
 extra, or no wheel for the platform): every pattern on windowed `re`.
 
 Runs them in a subprocess with tests/no_re2_plugin.py. The linear-time
@@ -45,4 +45,29 @@ def test_scanner_tests_pass_without_re2():
     assert " passed" in out.stdout
     assert "no_re2_plugin: engine=re\n" in out.stdout  # RE2 really was off
     # The main process is untouched.
+    _regex._reset()
+
+
+# Wave B: the command guard and its callers (ledger, coach).
+GUARD_TESTS = [
+    "test_guard.py",
+    "test_guard_switch.py",
+    "test_guard_cli.py",
+    "test_regex_guard.py",
+    "test_ledger.py",
+]
+
+
+def test_guard_tests_pass_without_re2():
+    files = [str(TESTS / f) for f in GUARD_TESTS]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(TESTS), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no_re2_plugin", "-p", "no:cacheprovider",
+         *files],
+        capture_output=True, text=True, env=env, cwd=TESTS.parent, timeout=900,
+    )
+    assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
+    assert " passed" in out.stdout
+    assert "no_re2_plugin: engine=re\n" in out.stdout
     _regex._reset()

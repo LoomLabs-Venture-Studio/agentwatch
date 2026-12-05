@@ -12,6 +12,7 @@ import pkgutil
 import re
 
 import agentwatch.detectors.security as security_pkg
+from agentwatch._regex import LinearPattern
 from agentwatch.detectors.registry import create_registry
 
 
@@ -53,3 +54,91 @@ def test_scan_sees_the_modules():
     assert {"secret_scanner", "credentials", "privilege", "network", "injection",
             "supply_chain", "pii", "example_keys", "local_defaults",
             "security_patterns"} <= names
+
+
+# --- the command guard (Sprint 49 Wave B) ---------------------------------------
+
+# guard.py patterns kept on plain `re`, each linear there by its shape (every
+# one is timed on 1 MB of adversarial text in test_regex_timing.py). Every
+# other pattern in guard.py is a compile_linear one.
+_RUN = "one char class run (or one char): one pass, nothing to backtrack into"
+_HOT = "; matched at every offset of a command, where RE2 one call at a time is ~10x slower"
+_DET = ("no backtracking: each quantified piece is followed by a char it cannot match "
+        "(alternatives start with different chars)")
+GUARD_EXEMPT = {
+    "_CODE_RUN": _RUN + _HOT,
+    "_DQ_RUN": _RUN + _HOT,
+    "_BRACE_RUN": _RUN + _HOT,
+    "_SUB_RUN": _RUN + _HOT,
+    "_PAIR_CHARS": _RUN + "; searched once per comment",
+    "_PARENS": _RUN + "; one match object per paren of a command",
+    "_SHELL_WORD": _RUN + "; one match object per word of a command",
+    "_ASSIGN_WORD": _DET + _HOT,
+    "_SUB_OPEN": _DET + _HOT,
+    "_ASSIGN_SUB": _DET + " (the subscript bounded at 500)" + _HOT,
+    "_ANSI": _DET + "; matched once per $'...' at its offset",
+    "_BACKTICK": _DET + "; matched once per backtick at its offset",
+    "_DL_BODY": ("matched once per substitution inside its own (pos, endpos) span; "
+                 "`\\S*[/\\\\]` reads the span's first word once, back to its last slash"),
+    "_GROUP_REDIR": (_DET + "; reads whole commands of any length and its `[ \\t]*` match "
+                     "has no length limit, so a fallback window could cut it"),
+    "_SPLIT": ("tokens of 1-2 chars; splits the whole command before the first clock "
+               "tick, one match object per token on RE2"),
+    "_ENV_ESC": "2-char tokens, one match per backslash of an env -S value",
+    "_ENV_SEP": "2-char tokens, one match per escape of an env -S value",
+    "_BT_ESCAPED": "2-char tokens, one match per escape of a backtick body",
+    "_BT_ESCAPED_QUOTED": "2-char tokens, one match per escape of a backtick body",
+    "_ESCAPE": "matches of at most 10 chars, one per escape of a printf/$'...' text",
+    "_SLASHES": _RUN + "; one match per slash run of an rm operand (.sub)",
+    "_DECODER": ("matches of at most 14 chars (a name, `.exe`, a 1-char lookahead); every "
+                 "match of a script (up to 1 MB) is collected, ~10x slower one by one on RE2"),
+    "_DIRECTIVE": ("rewritten possessive (GUARD_REWRITTEN): every piece deterministic; every "
+                   "directive of a printf format is iterated, ~10x slower one by one on RE2"),
+    "_FORK_BOMB": ("backreference (RE2 cannot take it) and the windowed fallback could miss a "
+                   "bomb spread over long whitespace; linear on `re`: the lookbehind starts it "
+                   "only at a word's start, the word gives back one char at a time to a "
+                   "failing `\\s*\\(`, and each \\s* is followed by a fixed char"),
+}
+
+
+def _guard_raw_patterns():
+    from agentwatch import guard
+
+    out = {}
+    for name, value in vars(guard).items():
+        if isinstance(value, re.Pattern):
+            out[name] = value
+        elif isinstance(value, dict) and value and all(
+                isinstance(v, (re.Pattern, LinearPattern)) for v in value.values()):
+            if any(isinstance(v, re.Pattern) for v in value.values()):
+                out[name] = value
+    return out
+
+
+def test_guard_patterns_are_linear_or_exempt():
+    raw = _guard_raw_patterns()
+    assert set(raw) == set(GUARD_EXEMPT), set(raw) ^ set(GUARD_EXEMPT)
+
+
+def test_guard_has_no_inline_re_calls():
+    """No `re.search(...)` & co. inside a function: a pattern there would skip
+    both compile_linear and the GUARD_EXEMPT review. Module-level `re.compile`
+    only (each one listed in GUARD_EXEMPT)."""
+    import ast
+    from pathlib import Path
+
+    from agentwatch import guard
+
+    tree = ast.parse(Path(guard.__file__).read_text(encoding="utf-8"))
+    module_level = set()
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            module_level |= {id(n) for n in ast.walk(node)}
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "re" \
+                and n.func.attr not in ("escape",):
+            if n.func.attr != "compile" or id(n) not in module_level:
+                found.append((n.lineno, n.func.attr))
+    assert not found, found
