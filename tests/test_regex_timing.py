@@ -495,3 +495,23 @@ def test_guard_check_command_answers_in_time(mode, size, monkeypatch):
     finally:
         _regex._reset()
     assert not slow, slow
+
+
+def test_guard_raw_4mb():
+    """_GUARD_RAW stays on plain `re` (exact at any length): < 0.5 s per MB on
+    4 MB of its worst shapes."""
+    from agentwatch import guard
+
+    size = 4 * _MB
+    slow = []
+    for unit in ("guard ", "guard\t", "agentwatch/", "agentwatch/coach/", "a", " ", "g"):
+        text = (unit * (size // len(unit) + 1))[:size]
+        for _ in range(2):  # one retry
+            start = time.perf_counter()
+            guard._GUARD_RAW.search(text)
+            t = time.perf_counter() - start
+            if t <= 0.5 * size / _MB:
+                break
+        else:
+            slow.append((unit, round(t, 2)))
+    assert not slow, slow

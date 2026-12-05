@@ -317,7 +317,7 @@ def test_anchored_names_are_linear_patterns():
 
 def test_linear_patterns_match_develop(engine):
     pairs = _linear_pairs()
-    assert len(pairs) >= 25
+    assert len(pairs) >= 24  # 23 compile_linear + _DIRECTIVE (rewritten, plain re)
     bad = []
     for text in _texts():
         for name, old, new in pairs:
@@ -381,3 +381,70 @@ def test_long_commands_are_long():
     assert len(longs) >= 20
     assert all(len(c) > guard.MAX_PARSE for c in longs)
     assert sum(develop.check_command(c) is not None for c in longs) >= 8
+
+
+# --- windows: every searched compile_linear pattern is exact at any length -------
+
+def guard_calls() -> dict[str, set[str]]:
+    """name -> the methods guard.py calls on that module constant (`_X.search(`)."""
+    tree = ast.parse(Path(guard.__file__).read_text(encoding="utf-8"))
+    out: dict[str, set[str]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and isinstance(n.func.value, ast.Name):
+            out.setdefault(n.func.value.id, set()).add(n.func.attr)
+    return out
+
+
+def test_anchored_patterns_are_only_matched():
+    """ANCHORED patterns differ from `re` on fallback *search* spans for matches
+    over the window (QA, PR #276: _ASSIGN_ANY, _CURL_FILE, _DOWNLOAD); match and
+    fullmatch run `re` unwindowed. The guard only ever calls those two."""
+    calls = guard_calls()
+    for name in ANCHORED:
+        assert calls.get(name), name
+        assert calls[name] <= {"match", "fullmatch"}, (name, calls[name])
+
+
+def test_searched_linear_patterns_are_exact_at_any_length():
+    """A compile_linear pattern the guard searches (search, finditer, split, sub)
+    must be exact on the windowed fallback whatever the text length: every
+    match at most a few chars (far under its window bound), or split=True with
+    no alternative left windowed. A pattern with unbounded matches and no exact
+    split stays on plain `re` (GUARD_EXEMPT), like _GUARD_RAW."""
+    import re._parser as sre_parse
+
+    calls = guard_calls()
+    searched = []
+    for name, value in vars(guard).items():
+        if not isinstance(value, _regex.LinearPattern):
+            continue
+        used = calls.get(name, set())
+        assert used, name
+        if used <= {"match", "fullmatch"}:
+            continue
+        searched.append(name)
+        width = sre_parse.parse(value.pattern, value.flags).getwidth()[1]
+        alts = value.split_alts()
+        exact_split = bool(alts) and all(a.mode != "windowed" for a in alts)
+        assert width <= 64 <= value.bound or exact_split, (name, width, value.bound)
+    assert {"_FALLBACK", "_RELEVANT", "_NEW_SYNTAX", "_AW_RAW", "_AW_NAME_END"} <= set(searched)
+
+
+def _qa_guard_off(n: int = 1_100_000) -> str:
+    text = "x" * 786_000 + " guard" + " " * 262_700 + "off "
+    return text + "y" * (n - len(text))
+
+
+@pytest.mark.parametrize("text", [_qa_guard_off(), "agentwatch/" + "/" * 1_100_000 + "coach/guard",
+                                  "guard" + "\t" * 2_000_000 + "off"])
+def test_guard_raw_finds_long_matches(engine, text):
+    """QA, PR #276: windowed at 2^18, _GUARD_RAW missed a match over 262,144 chars
+    in a text over 1 MiB (no RE2): a guard-off bypass if _raw() ever saw one."""
+    old = re.compile(*frozen.GUARD_PATTERNS["_GUARD_RAW"])
+    want = old.search(text)
+    assert want is not None
+    got = guard._GUARD_RAW.search(text)
+    assert got is not None and got.span() == want.span()
+    assert guard._raw("agentwatch " + text) == guard.REASONS["guard_off"]
+    assert develop._raw("agentwatch " + text) == guard.REASONS["guard_off"]

@@ -97,11 +97,15 @@ import time
 
 from agentwatch._regex import compile_linear
 
-# compile_linear's `re` fallback window (no RE2): one window up to 1 MiB of
-# text, so the fallback is plain `re` on every text the guard reads (a command
-# over MAX_PARSE is cut into pieces first). Each pattern given this bound is
-# linear on `re` by its shape (tests/test_regex_timing.py times it on 1 MB);
-# the window only keeps its matches exact, at any length up to 1 MiB.
+# compile_linear's `re` fallback window bound (no RE2): texts up to 4 * _BOUND
+# (1 MiB) are one window, i.e. plain `re`; longer texts (a whole command before
+# _check_long cuts it, printf output a shell reads) are windowed. The window only
+# guarantees matches up to _BOUND chars long, so this bound is given only to
+# searched patterns whose matches are at most a few chars (13 at most): exact on
+# a text of any length. Each is linear on `re` by its shape and timed on 1 MB
+# (tests/test_regex_timing.py); test_regex_guard pins the width rule. A searched
+# pattern whose match has no length limit is split=True (_FALLBACK) or plain
+# `re` (_GUARD_RAW, _GROUP_REDIR).
 _BOUND = 1 << 18
 
 # Raw-string patterns for destructive commands. Shared with
@@ -201,8 +205,10 @@ _LAUNCHERS = compile_linear(r"python[\d.]*w?|py|uvx?|pipx|g?xargs|npx")
 _XARGS = {"xargs", "gxargs"}  # gxargs: GNU xargs as Homebrew installs it
 _AW_NAME_END = compile_linear(r"[@=<>\[]")  # where a package spec's name ends
 _AW_RAW = compile_linear(r"agent(?:watch|guard)", re.IGNORECASE, bound=_BOUND)
-_GUARD_RAW = compile_linear(r"\bguard\s+off\b|agentwatch[/\\]+coach[/\\]+guard\b",
-                            re.IGNORECASE, bound=_BOUND)
+# Plain `re` (GUARD_EXEMPT): its `\s+` / `[/\\]+` match has no length limit, so
+# a fallback window could cut it (a guard-off bypass without RE2); each run is
+# followed by a char it cannot match, so it is linear on `re`.
+_GUARD_RAW = re.compile(r"\bguard\s+off\b|agentwatch[/\\]+coach[/\\]+guard\b", re.IGNORECASE)
 # PowerShell options that take a value: matched as a prefix of the long name,
 # plus the aliases that are not prefixes.
 _PS_VALUE = ("windowstyle", "version", "workingdirectory", "outputformat", "inputformat",

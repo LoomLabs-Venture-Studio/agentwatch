@@ -89,6 +89,9 @@ GUARD_EXEMPT = {
     "_BT_ESCAPED": "2-char tokens, one match per escape of a backtick body",
     "_BT_ESCAPED_QUOTED": "2-char tokens, one match per escape of a backtick body",
     "_ESCAPE": "matches of at most 10 chars, one per escape of a printf/$'...' text",
+    "_GUARD_RAW": (_DET + "; searched on texts of any length (a 1 MB printf output at depth "
+                   "> 3) and its `\\s+` / `[/\\\\]+` match has no length limit, so a fallback "
+                   "window could cut it: a guard-off bypass without RE2 (QA, PR #276)"),
     "_SLASHES": _RUN + "; one match per slash run of an rm operand (.sub)",
     "_DECODER": ("matches of at most 14 chars (a name, `.exe`, a 1-char lookahead); every "
                  "match of a script (up to 1 MB) is collected, ~10x slower one by one on RE2"),
