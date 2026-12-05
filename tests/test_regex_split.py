@@ -274,7 +274,7 @@ def _scan(p, text: str) -> None:
 
 
 def test_fallback_1s_per_mb(fallback):
-    """CPU time, best of three near the budget (regex_sizes). Full-size leg:
+    """CPU time, best of three over the budget (regex_sizes). Full-size job:
     every crafted input at 1 MB; default: screened at 128K, the slowest
     timed at 1 MB."""
     cases = [(name, unit, lambda n, u=unit: (u * (n // len(u) + 1))[:n],
