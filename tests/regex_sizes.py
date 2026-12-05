@@ -15,7 +15,7 @@ Sizes (Sprint 49 Wave B, CI time):
 Timing: per-pattern probes measure CPU time of this thread
 (time.thread_time: neither other processes on a loaded runner nor other
 threads of the test process count), best of three runs when the first one
-is over half the budget.
+is over the budget.
 """
 
 from __future__ import annotations
@@ -39,10 +39,11 @@ def cpu(fn: Callable[[], object]) -> float:
 
 def best_cpu(fn: Callable[[], object], budget: float, runs: int = 3) -> float:
     """CPU time of fn(): one run, or the best of *runs* when the first is over
-    half of *budget* (a cold cache or a frequency dip only adds time)."""
+    *budget* (a cold cache or a frequency dip only adds time). Re-running a
+    run already within the budget could not change the verdict."""
     t = cpu(fn)
     for _ in range(runs - 1):
-        if t <= budget / 2:
+        if t <= budget:
             break
         t = min(t, cpu(fn))
     return t

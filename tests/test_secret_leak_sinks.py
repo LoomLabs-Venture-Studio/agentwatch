@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
+from regex_sizes import FULL
 
 from agentwatch.detectors.base import Warning
 from agentwatch.detectors.health.errors import (
@@ -204,7 +205,9 @@ def test_goal_alignment_synopsis_masks_commands(command):
 # Linear redaction takes ~4x as long on 4x the input; a quadratic pattern
 # ~16x. Asserting on that growth, not on absolute time against a baseline
 # measured earlier, stays meaningful on a loaded CI runner (#62).
-_SMALL_SIZE, _LARGE_SIZE = 100_000, 400_000
+# Full-size CI leg (tests/regex_sizes.py): 100K -> 400K; default 50K -> 200K
+# (quadratic still reads ~16x there; CPU time, best of 3).
+_SMALL_SIZE, _LARGE_SIZE = (100_000, 400_000) if FULL else (50_000, 200_000)
 _MAX_GROWTH = 8.0
 
 
