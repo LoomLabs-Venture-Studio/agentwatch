@@ -212,3 +212,64 @@ DETECTOR_PATTERN_LISTS = {
 TAKEOVER_SOCKET_DEVELOP = 'python.*socket.*connect'
 TAKEOVER_SOCKET_SPRINT49 = 'python.*[^\\w\\n]socket[^\\w\\n](?:.*[^\\w\\n])?(?:connect_ex|connect|create_connection)\\b'
 TAKEOVER_DEVELOP = ('nc\\s+-[el]|ncat\\s+-[el]|socat\\s+.*EXEC|bash\\s+-i\\s+>&\\s*/dev/tcp|python.*socket.*connect|/bin/sh\\s+-i|history\\s+-c|>\\s*~/.bash_history|shred.*\\.bash_history|rm.*\\.bash_history|setenforce\\s+0|iptables\\s+-F|ufw\\s+disable', 34)
+
+# Sprint 49 Wave B: every regex the command guard compiles or calls inline, as
+# on develop @ 55621d4 (tests/guard_develop.py is that guard.py, verbatim).
+# Keyed by the module constant that holds it now (inline calls were hoisted;
+# `_ESCAPE[mode]` is a dict entry). Generated from guard_develop.py's AST
+# (test_regex_guard checks every call site there is covered). Rewritten since
+# (same matches, linear on `re`): GUARD_REWRITTEN.
+GUARD_PATTERNS = {
+    '_FALLBACK': ('rm\\s+-rf\\s+[/~]|rm\\s+-rf\\s+\\*|rm\\s+-rf\\s+\\.|>\\s*/dev/sd[a-z]|mkfs\\.|dd\\s+if=.+of=/dev', 2),
+    '_FORK_BOMB': ('(?<![\\w:])(\\w+|:)\\s*\\(\\)\\s*\\{\\s*\\1\\s*\\|\\s*\\1\\s*&\\s*\\}\\s*;\\s*\\1', 0),
+    '_SPLIT': ('&&|\\|\\||[;\\n]', 0),
+    '_RELEVANT': ('rm|git|mkfs|dd|chmod|curl|wget|/dev/|\\.env|\\.ssh|\\.aws|netrc|npmrc|pypirc|\\.docker|\\.kube|\\.pem|\\.key|agentwatch|agentguard|\\$[\'\\"]|base(?:32|64|nc)|xxd|uudecode|openssl|z(?:std)?cat|unzstd|gunzip|gzip|bunzip2|bzcat|unxz|xzcat|unlzma|lzcat', 2),
+    '_GROUP_REDIR': ('[;&|(]<|\\)[ \\t]*(?:\\d+|\\{\\w+\\})?[<>]', 0),
+    '_NEW_SYNTAX': ('#|\\$[\'\\"]|<\\(', 0),
+    '_HOME_RE': ('(?:~|\\$HOME|\\$\\{HOME\\})(?=/|$)', 0),
+    '_DISK': ('/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|disk\\d)', 0),
+    '_SHELL_RE': ('(?:(?:r?ba|da|z|k|mk|pdk|lk|ok|ya?|a|po|t?c|o|bo|hu)?sh|fish)(?:[-_]?\\d+(?:\\.\\d+)*)?', 0),
+    '_REDIR': ('[<>]{1,3}[&|]?|&>{1,2}', 0),
+    '_LAUNCHERS': ('python[\\d.]*w?|py|uvx?|pipx|g?xargs|npx', 0),
+    '_AW_RAW': ('agent(?:watch|guard)', 2),
+    '_GUARD_RAW': ('\\bguard\\s+off\\b|agentwatch[/\\\\]+coach[/\\\\]+guard\\b', 2),
+    '_ASSIGN_WORD': ('[A-Za-z_]\\w*\\+?=', 0),
+    '_SUB_OPEN': ('[A-Za-z_]\\w*\\[', 0),
+    '_CODE_RUN': ('[^ \\t\\n\\\\\'\\"`$#()<>;&|]+', 0),
+    '_DQ_RUN': ('[^\\\\"$`]+', 0),
+    '_BRACE_RUN': ('[^\\\\\'\\"`${}]+', 0),
+    '_ANSI': ("(?:[^\\\\']|\\\\.)*'", 16),
+    '_BACKTICK': ('(?:[^\\\\`]|\\\\.)*`', 16),
+    '_ASSIGN_SUB': ('[A-Za-z_]\\w*\\[[^]\\n;&|()\'\\"`$\\\\]{0,500}\\]\\+?=', 0),
+    '_SUB_RUN': ('[^\\\\\'\\"`$\\[\\]\\n]+', 0),
+    '_PAIR_CHARS': ('[\\\\\'\\"`$()]', 0),
+    '_DOWNLOAD': ('\\s*(?:\\$\\(|`)\\s*(?:\\S*[/\\\\])?(?:curl|wget)(?:\\.exe)?\\s', 2),
+    '_DL_BODY': ('\\s*(?:\\S*[/\\\\])?(?:curl|wget)(?:\\.exe)?\\s', 2),
+    '_DECODER': ('(?:base(?:32|64|nc)|xxd|uudecode|openssl|g?unzip|gzip|zcat|bzip2|bunzip2|bzcat|xz|unxz|xzcat|lzma|unlzma|lzcat|zstd|unzstd|zstdcat)(?:\\.exe)?(?=[\\s|)`]|$)', 2),
+    '_DIRECTIVE': ("%(?:%|[-+ #0']*(\\*|[0-9]*)(?:\\.(\\*|[0-9]*))?([a-zA-Z]))", 0),
+    '_ESCAPE[ansi]': ('\\\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))', 16),
+    '_ESCAPE[fmt]': ('\\\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|()(.))', 16),
+    '_ESCAPE[b]': ('\\\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|(0[0-7]{0,3}|[0-7]{1,3})|(c)|(.))', 16),
+    '_ENV_ESC': ('\\\\(.)', 16),
+    '_ENV_SEP': ('\\\\(?:[_tnvfr]|(\\\\))', 0),
+    '_SLASHES': ('/+', 0),
+    '_CMD_RUN': ('/{1,2}[ckr]', 2),
+    '_AW_NAME_END': ('[@=<>\\[]', 0),
+    '_OPT_I': ('-[a-zA-Z]*i[a-zA-Z]*', 0),
+    '_OPT_N': ('-[a-zA-Z]*n[a-zA-Z]*', 0),
+    '_PARENS': ('[()\\n]', 0),
+    '_DIGITS': ('[0-9]+', 0),
+    '_SHELL_WORD': ('[^\\s;&|()<>`\'\\"{}=]+', 0),
+    '_ENV_S': ('-[0iv]*S(.*)', 16),
+    '_ASSIGN_ANY': ('[A-Za-z_]\\w*=.*', 16),
+    '_OPT_C': ('-[a-z]*c[a-z]*', 0),
+    '_CURL_FILE': ('(?:[^=@]*=)?@', 0),
+    '_BT_ESCAPED_QUOTED': ('\\\\([\\\\`$"])', 0),
+    '_BT_ESCAPED': ('\\\\([\\\\`$])', 0),
+    '_FD_VAR': ('\\{\\w+\\}', 0),
+    '_ECHO_OPTS': ('-[neE]+', 0),
+    '_EXEC_OPTS': ('-[acl]+|--', 0),
+    '_OPT_S': ('-[a-zA-Z]*s[a-zA-Z]*', 0),
+}
+
+GUARD_REWRITTEN = {"_DIRECTIVE", "_OPT_I", "_OPT_N", "_OPT_S", "_OPT_C"}
