@@ -360,10 +360,15 @@ def test_decisions_match_develop(engine, no_clock):
     assert len(commands) >= 3_000
     diffs, new_allows = [], []
     asked = 0
+    filler = "echo " + "x" * 3000 + "; "  # #278: past the head, the whole long piece asks
+    expected = {filler * 8 + "a" * 900 + " rm -rf ~ " + "b" * 3000: guard.REASONS["destructive"],
+                filler * 8 + "agentwatch " + "z" * 600 + " guard off " + "y" * 3000:
+                guard.REASONS["guard_off"]}
+    assert set(expected) <= set(commands)
     for cmd in commands:
         old, new = develop.check_command(cmd), guard.check_command(cmd)
         asked += old is not None
-        if old != new:
+        if old != new and not (old is None and new == expected.get(cmd)):
             diffs.append((cmd[:100], old, new))
             if old is not None and new is None:
                 new_allows.append(cmd[:100])
