@@ -273,3 +273,27 @@ GUARD_PATTERNS = {
 }
 
 GUARD_REWRITTEN = {"_DIRECTIVE", "_OPT_I", "_OPT_N", "_OPT_S", "_OPT_C"}
+
+# Sprint 49 Wave B2: every regex the ledger compiles or calls inline, as on
+# develop @ 55a1792 (tests/ledger_develop.py is that ledger.py, verbatim),
+# keyed by the constant that holds it now (inline calls hoisted; the two
+# `guard.` entries are guard.py's own constants, which ledger now calls: the
+# same pattern and flags (_CMD_RUN), or develop's rewritten without its
+# quadratic backtracking (_OPT_C, see GUARD_REWRITTEN)). `_home_re()` builds
+# its pattern from the home dir at run time: LEDGER_DYNAMIC.
+LEDGER_PATTERNS = {
+    '_URL': ('\\b[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\\s\'\\"<>`]+', 0),
+    '_WEBHOOK_HOST': ('hooks\\.slack\\.com', 2),
+    '_DISCORD_HOST': ('(?:(?:ptb|canary)\\.)?discord(?:app)?\\.com', 2),
+    '_DISCORD_PATH': ('/api/(?:v\\d+/)?webhooks', 2),
+    '_CMD_SWITCH': ('/[A-Za-z](?::\\S*)?', 0),
+    '_WIN_ABS': ('^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)', 0),
+    '_DRIVE': ('[A-Za-z]:\\\\', 0),
+    '_HOME_VAR': ('^(?:~|\\$HOME|\\$\\{HOME\\})(?=[/\\\\]|$)', 0),
+    'guard._OPT_C': ('-[a-z]*c[a-z]*', 0),
+    'guard._CMD_RUN': ('/{1,2}[ckr]', 2),
+    '_HOST_END': ('[/?#\\s]', 0),
+    '_DELETE_TOOL': ('delete|remove', 2),
+}
+LEDGER_REWRITTEN = {"guard._OPT_C"}
+LEDGER_DYNAMIC = {"_home_re"}

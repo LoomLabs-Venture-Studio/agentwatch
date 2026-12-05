@@ -145,3 +145,71 @@ def test_guard_has_no_inline_re_calls():
             if n.func.attr != "compile" or id(n) not in module_level:
                 found.append((n.lineno, n.func.attr))
     assert not found, found
+
+
+# --- the ledger (Sprint 49 Wave B2) ----------------------------------------------
+
+# ledger.py patterns kept on plain `re` (timed on 1 MB in test_regex_timing.py).
+LEDGER_EXEMPT = {
+    "_URL": ("each start reads at most 31 scheme chars before `://`, and the `[^...]+` run "
+             "ends the match (nothing after it to backtrack into); a URL has no length limit "
+             "and .sub reads whole commands, so a fallback window could cut a long signed URL "
+             "and leave its query in a row"),
+    "_home_re()": ("built from the home dir at run time: two escaped literals and a one-char "
+                   "lookahead, so each start compares at most the home's length; .sub replaces "
+                   "every home in a command, ~10x slower one match at a time on RE2"),
+}
+
+
+def _module_raw_patterns(mod) -> dict:
+    """Plain `re` patterns a module holds: module constants, class attributes,
+    and dicts / lists / tuples of them (one level of (kind, pattern) pairs)."""
+    out = {}
+
+    def visit(name, value, depth=0):
+        if isinstance(value, re.Pattern):
+            out[name] = value
+        elif depth < 2 and isinstance(value, (list, tuple)):
+            for i, v in enumerate(value):
+                visit(f"{name}[{i}]", v, depth + 1)
+        elif depth < 2 and isinstance(value, dict):
+            for k, v in value.items():
+                visit(f"{name}[{k}]", v, depth + 1)
+
+    for name, value in vars(mod).items():
+        visit(name, value)
+        if isinstance(value, type) and value.__module__ == mod.__name__:
+            for attr, v in vars(value).items():
+                visit(f"{name}.{attr}", v)
+    return out
+
+
+def _inline_re_calls(mod, exempt=()) -> list:
+    """`re.search(...)` & co. inside a function, and `re.compile` anywhere but
+    a module-level (or class-level) assignment: a pattern there would skip both
+    compile_linear and the exempt review. A `re.compile` inside a function
+    listed in *exempt* (as "name()") is allowed."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+    allowed = set()
+    for node in tree.body:
+        nodes = node.body if isinstance(node, ast.ClassDef) else [node]
+        for n in nodes:
+            if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                allowed |= {id(x) for x in ast.walk(n)}
+            if isinstance(n, ast.FunctionDef) and f"{n.name}()" in exempt:
+                allowed |= {id(x) for x in ast.walk(n)
+                            if isinstance(x, ast.Call) and getattr(x.func, "attr", "") == "compile"}
+    return [(n.lineno, n.func.attr) for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "re"
+            and n.func.attr != "escape" and (n.func.attr != "compile" or id(n) not in allowed)]
+
+
+def test_ledger_patterns_are_linear_or_exempt():
+    from agentwatch import ledger
+
+    assert set(_module_raw_patterns(ledger)) == {n for n in LEDGER_EXEMPT if "(" not in n}
+    assert not _inline_re_calls(ledger, LEDGER_EXEMPT)

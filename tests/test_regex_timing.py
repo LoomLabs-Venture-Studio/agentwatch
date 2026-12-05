@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import statistics
 import time
 
@@ -515,3 +516,109 @@ def test_guard_raw_4mb():
         else:
             slow.append((unit, round(t, 2)))
     assert not slow, slow
+
+
+# --- the ledger (Sprint 49 Wave B2) ----------------------------------------------
+# Every ledger pattern, compile_linear or plain `re` (LEDGER_EXEMPT), and the
+# home-dir pattern _home_re() builds, on 1 MB of adversarial text the way the
+# ledger calls it: < 0.5 s each, on RE2 and on the fallback.
+
+_LEDGER_MATCH = {"_WIN_ABS", "_HOME_VAR", "_DISCORD_PATH"}
+_LEDGER_FULLMATCH = {"_WEBHOOK_HOST", "_DISCORD_HOST", "_CMD_SWITCH"}
+_LEDGER_SEARCH = {"_DRIVE", "_DELETE_TOOL"}
+_LEDGER_SUB = {"_URL", "home"}  # .sub over a whole command
+_LEDGER_SHAPES = ["a.", "a-", "ab+", "a:/", "http://a", "http://a?", "/q:", "/", "C:", "C:\\",
+                  "~", "$HOME", "${HOME", "hooks.slack.", "discord", "/api/v1", "/home/u",
+                  "/home/uu", "c:\\users\\k", "İ", "\u212a"]
+
+
+def _ledger_patterns(home: str = "/home/u"):
+    from agentwatch import ledger
+
+    out = [(n, getattr(ledger, n)) for n in sorted(
+        _LEDGER_MATCH | _LEDGER_FULLMATCH | _LEDGER_SEARCH | {"_HOST_END", "_URL"})]
+    orig = ledger._home
+    ledger._home = lambda: home
+    try:
+        out.append(("home", ledger._home_re()))
+    finally:
+        ledger._home = orig
+    return out
+
+
+def _ledger_run(name, p, text: str) -> float:
+    from agentwatch import ledger
+
+    start = time.perf_counter()
+    if name in _LEDGER_MATCH:
+        p.match(text)
+    elif name in _LEDGER_FULLMATCH:
+        p.fullmatch(text)
+    elif name in _LEDGER_SEARCH:
+        p.search(text)
+    elif name in _LEDGER_SUB:
+        p.sub(ledger._scrub_url if name == "_URL" else "~", text)
+    else:
+        p.split(text, maxsplit=1)
+    return time.perf_counter() - start
+
+
+def _ledger_slow(size: int) -> list:
+    slow = []
+    for home in ("/home/u", "C:\\Users\\Kiss"):
+        for name, p in _ledger_patterns(home):
+            if name != "home" and home != "/home/u":
+                continue  # only the home pattern depends on the home
+            units = ["a", " ", "\\n", "éa "] + _LEDGER_SHAPES + [home, home + "x"]
+            for u in units + _literals(p.pattern, p.flags)[:2]:
+                text = (u * (size // len(u) + 1))[:size]
+                t = _ledger_run(name, p, text)
+                if t > _GUARD_BUDGET_S:
+                    t = _ledger_run(name, p, text)  # one retry
+                if t > _GUARD_BUDGET_S:
+                    slow.append((name, home, repr(u), round(t, 3)))
+    return slow
+
+
+def test_ledger_calls_are_classified():
+    from agentwatch import ledger
+
+    held = {n for n, v in vars(ledger).items()
+            if isinstance(v, (_regex.LinearPattern, re.Pattern))}
+    assert held == {n for n, _ in _ledger_patterns()} - {"home"}
+
+
+@pytest.mark.skipif(not _regex.re2_available(), reason="google-re2 not installed")
+def test_ledger_patterns_1mb_re2():
+    _regex._reset()
+    assert not _ledger_slow(_MB)
+
+
+def test_ledger_patterns_1mb_fallback(fallback):
+    assert not _ledger_slow(_MB)
+
+
+@pytest.mark.parametrize("mode", ["re2", "fallback"])
+def test_ledger_wrapped_shell_option_20k(mode, monkeypatch):
+    """A shell option word as long as the ledger parses (MAX_PARSE): develop's
+    inline `-[a-z]*c[a-z]*` took 2 s on it; guard's _OPT_C is linear. The
+    whole command_effects stays well inside the budget."""
+    from agentwatch import guard, ledger
+
+    if mode == "re2" and not _regex.re2_available():
+        pytest.skip("google-re2 not installed")
+    if mode == "fallback":
+        monkeypatch.setattr(_regex, "_import_re2", lambda: None)
+    _regex._reset()
+    try:
+        word = "-" + "c" * (guard.MAX_PARSE - 20) + "!"
+        for _ in range(2):  # one retry
+            start = time.perf_counter()
+            ledger._wrapped("bash", [word, "x"])
+            ledger.command_effects("bash " + word + " x")
+            t = time.perf_counter() - start
+            if t <= _GUARD_BUDGET_S:
+                break
+        assert t <= _GUARD_BUDGET_S, t
+    finally:
+        _regex._reset()
