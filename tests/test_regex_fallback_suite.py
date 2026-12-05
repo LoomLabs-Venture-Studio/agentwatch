@@ -71,3 +71,25 @@ def test_guard_tests_pass_without_re2():
     assert " passed" in out.stdout
     assert "no_re2_plugin: engine=re\n" in out.stdout
     _regex._reset()
+
+
+# Wave B3: config-scan, every scan also compared with develop's
+# (config_scan_diff_plugin). The 2 MB timing tests run in the main pass.
+CONFIG_SCAN_TESTS = ["test_config_scan.py", "test_config_drift.py", "test_config_scan_linear.py"]
+
+
+def test_config_scan_tests_pass_without_re2():
+    files = [str(TESTS / f) for f in CONFIG_SCAN_TESTS]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(TESTS), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no_re2_plugin", "-p",
+         "config_scan_diff_plugin", "-p", "no:cacheprovider",
+         "-k", "not bounded_time and not test_non_scripts_are_not_read", *files],
+        capture_output=True, text=True, env=env, cwd=TESTS.parent, timeout=600,
+    )
+    assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
+    assert " passed" in out.stdout
+    assert "no_re2_plugin: engine=re\n" in out.stdout
+    assert "config_scan_diff_plugin: compared=" in out.stdout
+    _regex._reset()

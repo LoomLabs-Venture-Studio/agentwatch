@@ -55,11 +55,12 @@ def held(name: str):
 
 # --- coverage --------------------------------------------------------------------
 
-def _call_sites(path: Path) -> tuple[set[tuple[str, int]], set[str]]:
-    """(pattern, flags) of every `re.<fn>(...)` call with a literal pattern in
-    *path*, and the names of the functions holding the others."""
+def _call_sites(path: Path, module=None) -> tuple[set[tuple[str, int]], set[str]]:
+    """(pattern, flags) of every `re.<fn>(...)` call in *path* whose pattern is
+    a literal or built from module-level names (*module*'s namespace), and the
+    names of the functions holding the others (built at run time)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    ns = {"re": re}
+    ns = {**(vars(module) if module is not None else {}), "re": re}
     found, dynamic = set(), set()
     funcs = {id(n): f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
              for n in ast.walk(f)}
@@ -85,7 +86,7 @@ def _call_sites(path: Path) -> tuple[set[tuple[str, int]], set[str]]:
 
 
 def test_frozen_covers_every_develop_call_site():
-    sites, dynamic = _call_sites(TESTS / "ledger_develop.py")
+    sites, dynamic = _call_sites(TESTS / "ledger_develop.py", develop)
     assert sites == set(frozen.LEDGER_PATTERNS.values())
     assert dynamic == frozen.LEDGER_DYNAMIC
 
@@ -111,7 +112,7 @@ def test_every_ledger_pattern_is_frozen():
 
 def test_no_inline_re_calls_in_ledger():
     src = Path(ledger.__file__).read_text(encoding="utf-8")
-    sites, dynamic = _call_sites(Path(ledger.__file__))
+    sites, dynamic = _call_sites(Path(ledger.__file__), ledger)
     assert dynamic == {"_home_re"}  # plain `re`, LEDGER_EXEMPT
     assert not re.search(r"\bre\.(?:search|match|fullmatch|split|sub|findall|finditer)\(", src)
 

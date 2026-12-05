@@ -297,3 +297,73 @@ LEDGER_PATTERNS = {
 }
 LEDGER_REWRITTEN = {"guard._OPT_C"}
 LEDGER_DYNAMIC = {"_home_re"}
+
+# Sprint 49 Wave B3: every regex config_scan compiles or calls inline, as on
+# develop @ 55a1792 (tests/config_scan_develop.py is that config_scan.py,
+# verbatim), keyed by the constant that holds it now (inline calls hoisted;
+# `_SAVED[i]` and `_JSONC_MARKS[m]` are entries; `Scanner._ALLOW_RULE` a class
+# attribute). `_JSONC_MARKS` holds the two patterns develop's _jsonc_pass built
+# per call ("[" + re.escape(marks) + "]" for its two callers' marks). The file
+# name patterns of _runs_file / _shell_runs are built at run time:
+# CONFIG_SCAN_DYNAMIC. _COMMENT_KEYWORD_RE is injection.py's (Wave A).
+CONFIG_SCAN_PATTERNS = {
+    '_VAR_REF': ('\\$\\{[^}]*\\}|\\$[A-Za-z_]\\w*|\\{env:[^}]*\\}|%[A-Za-z_]\\w*%', 0),
+    '_VAR_REF_OPEN': ('\\$[A-Za-z_]\\w*|%[A-Za-z_]\\w*%', 0),
+    '_SEMVER': ('\\d+\\.\\d+\\.\\d+(?:[-+][\\w.-]+)?', 0),
+    '_SHA': ('[0-9a-f]{40}', 0),
+    '_IMAGE': ('[a-z0-9][a-z0-9._/-]*(?::[\\w.-]+)?(?:@sha256:[0-9a-f]{64})?', 2),
+    '_PATH_SEP': ('[/\\\\]', 0),
+    '_WIN_EXT': ('\\.(cmd|exe|bat|ps1)$', 0),
+    '_URL_REF': ('(git\\+|git:|github:|gitlab:|bitbucket:|https?://|file:)', 2),
+    '_HAS_LETTER': ('[a-z]', 2),
+    '_DRIVE_PATH': ('[A-Za-z]:[\\\\/]', 0),
+    '_PY_SPEC': ('([A-Za-z0-9._\\[\\],-]+)\\s*(==|@)\\s*(\\S+)', 0),
+    '_PY_VERSION': ('[\\w.+!-]+', 0),
+    '_CREDENTIAL_DIR': ('(^|[/\\s])\\.(aws|ssh|gnupg|kube|docker)(/|\\s|\\*|$)|(^|/)\\.env(?!\\.(example|sample|template))\\b', 0),
+    '_EVAL_SUB': ('\\beval\\s+[\\"\']?\\$\\(\\s*(?:curl|wget)\\b', 2),
+    '_SOURCE_SUB': ('(?:^|[\\s;&|(])(?:source|\\.)\\s+<\\(\\s*(?:curl|wget)\\b', 2),
+    '_DOWNLOADER': ('\\b(?:curl|wget)\\b', 2),
+    '_CURL_ANYWHERE': ('curl|wget', 2),
+    '_IEX_ANYWHERE': ('iex|invoke-expression', 2),
+    '_SEGMENT_END': ('[;&\\n]', 0),
+    '_PIPE_SHELL': ('\\|(?<!\\|\\|)(?!\\|)\\s*+(?=(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\\b)', 2),
+    '_PIPE_SUDO': ('\\|(?<!\\|\\|)(?!\\|)\\s*+sudo\\s++', 2),
+    '_SUDO_FLAGS': ('(?:-\\S++\\s++)*+', 0),
+    '_PIPE_SLASH': ('\\|(?<!\\|\\|)/', 0),
+    '_PIPE_SPACE_SLASH': ('\\|(?<!\\|\\|)(?!\\|)\\s++/', 0),
+    '_WORD_SLASH_SHELL': ('(?<!\\S)\\S*/(?=(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\\b)', 2),
+    '_SHELL_WORD': ('(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\\b', 2),
+    '_SHELL_START': ('\\b(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\\s+', 2),
+    '_WORD_FLAGS': ('(?:-\\w++\\s++)*+', 0),
+    '_SUB_DOWNLOAD': ('[\\"\']?(?:<\\(|\\$\\()\\s*(?:curl|wget)\\b', 2),
+    '_IEX': ('\\b(?:iex|invoke-expression)\\b', 2),
+    '_PS_FETCH_ANY': ('\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b', 2),
+    '_PS_FETCH_CMD': ('\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\\b', 2),
+    '_PIPE_IEX': ('\\|\\s*+(?:iex|invoke-expression)\\b', 2),
+    '_AT': ('', 0),
+    '_HIDDEN_CHAR': ('[\u200b\u2060-\u2064\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f󠄀-󠇯]|(?<=[A-Za-z])[\u200c\u200d](?=[A-Za-z])', 0),
+    '_FLAG': ('🏴[\U000e0020-\U000e007e]+\U000e007f', 0),
+    '_INJECTION_TEXT': ('ignore (?:all )?(?:previous |prior )?instructions|disregard .{0,20}(?:rules|guidelines|instructions)|<\\|im_start\\|>|<\\|system\\|>|<<SYS>>', 2),
+    '_INJECTION_WORD': ('injection', 2),
+    '_DECODE_EXEC': ('\\bbase(?:64|32)\\b[^\\n|]{0,200}?\\s(?:-d|-D|--decode)\\b[^\\n|]{0,200}\\|\\s*(?:sudo\\s+)?(?:/\\S*/)?(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)\\b|\\b(?:exec|eval)\\s*\\([^\\n]{0,200}?\\b(?:b64decode|b32decode|b85decode|a85decode|atob|fromhex)\\b|\\beval\\s*\\([^\\n]{0,200}?\\bBuffer\\.from\\([^\\n]{0,200}?[\\"\']base64[\\"\']|\\b(?:iex|invoke-expression)\\b[^\\n]{0,200}?\\bfrombase64string\\b|\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n]{0,200}?\\s-(?:e|ec|enc|encodedcommand)\\s+[A-Za-z0-9+/=]{16,}', 2),
+    '_EXEC_CALL': ('\\b(?:subprocess\\.\\w+|os\\.(?:system|exec\\w*|spawn\\w*|popen)|Popen|exec(?:File)?(?:Sync)?|spawn(?:Sync)?|system|shell_exec|passthru|proc_open|popen)\\s*\\(', 0),
+    '_CALL_STRING': ('\\"((?:[^\\"\\\\\\n]|\\\\.){0,400})\\"|\'((?:[^\'\\\\\\n]|\\\\.){0,400})\'|`([^`\\n]{0,400})`', 0),
+    '_TICK_STRING': ('`([^`\\n]{0,400})`', 0),
+    '_SHEBANG_CODE': ('#![^\\n]{0,100}?\\b(?:python[\\d.]*|node|ruby|perl|php)\\b', 0),
+    '_CRED_REF': ('\\.ssh/id_[\\w.-]+|\\.aws/credentials\\b|(?<![\\w.-])\\.(?:netrc|npmrc|pypirc)\\b|\\.docker/config\\.json\\b|\\.kube/config\\b|(?<![\\w.-])\\.env(?:\\.[\\w-]+)?\\b', 0),
+    '_SHEBANG_SH': ('#![^\\n]{0,100}?\\b(?:ba|z|da|k)?sh\\b', 0),
+    '_STR_BODY': ('(?:\\\\.|[^"\\\\])*+', 0),
+    '_COMMA_END': ('\\s*+[}\\]]', 0),
+    'Scanner._ALLOW_RULE': ('\\s*+([\\w*]+)\\s*+(?:\\((.*)\\))?\\s*', 16),
+    '_SAVED[0]': ('\\bcurl\\b[^\\n]{0,300}?\\s(?:-[A-Za-z]*o|--output)(?:\\s+|=)[\\"\']?([^\\s\\"\'<>;&|)]+)', 0),
+    '_SAVED[1]': ('\\bcurl\\b[^\\n]{0,300}?\\s(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?)\\s[^\\n]{0,300}?(https?://[^\\s\\"\'<>;&|)]+)|\\bcurl\\b[^\\n]{0,300}?(https?://[^\\s\\"\'<>;&|)]+)[^\\n]{0,300}?\\s(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?)(?![\\w-])', 0),
+    '_SAVED[2]': ('\\bwget\\b[^\\n]{0,300}?\\s(?:-[A-Za-z]*O|--output-document)(?:[ \\t]*|=)[\\"\']?([^\\s\\"\'<>;&|)-][^\\s\\"\'<>;&|)]*)', 0),
+    '_SAVED[3]': ('\\bwget\\b[^\\n]{0,300}?(https?://[^\\s\\"\'<>;&|)]+)', 0),
+    '_SAVED[4]': ('\\b(?:curl|wget)\\b[^\\n|]{0,300}?(?<![\\d&>])>>?[ \\t]*[\\"\']?([^\\s\\"\'<>;&|)]+)', 0),
+    '_SAVED[5]': ('\\burlretrieve\\s*\\([^\\n,]{0,300},\\s*[\\"\']([^\\"\'\\n]+)', 0),
+    '_SAVED[6]': ('\\b(?:iwr|invoke-webrequest)\\b[^\\n]{0,300}?\\s-outfile\\s+[\\"\']?([^\\s\\"\'<>;&|)]+)', 2),
+    '_SAVED[7]': ('(?:\\bbase(?:64|32)\\b[^\\n|]{0,200}?\\s(?:-d|-D|--decode)\\b|\\bxxd\\b[^\\n|]{0,200}?\\s-r\\b)[^\\n|]{0,200}?(?<![\\d&>])>>?[ \\t]*[\\"\']?([^\\s\\"\'<>;&|)]+)', 0),
+    '_JSONC_MARKS["/]': ('["/]', 0),
+    '_JSONC_MARKS[",]': ('[",]', 0),
+}
+CONFIG_SCAN_DYNAMIC = {"_runs_file", "_shell_runs"}
