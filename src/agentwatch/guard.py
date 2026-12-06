@@ -73,7 +73,11 @@ against DESTRUCTIVE_PATTERNS. Commands over
 MAX_PARSE chars are split on `;`, `&&`, `||` and newlines first; each piece up
 to _SMALL chars that names a guarded program or path is checked as above,
 longer pieces get the raw patterns on their first _PIECE chars and, when nothing
-else asked, on the whole piece (#278).
+else asked, on the whole piece (#278). When nothing else asked, a long command
+with `\<newline>` continuations is also checked that way with every one removed
+(bash joins them before it splits; removing those bash keeps, in single quotes
+or a quoted heredoc, only asks more: the command as written was checked too,
+#285). A command over _COMMAND_MAX (2 MiB) asks unread (#284).
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -95,6 +99,7 @@ import posixpath
 import re
 import shlex
 import time
+from itertools import islice
 
 from agentwatch._regex import compile_linear
 
@@ -143,6 +148,16 @@ _WHOLE_MAX = 2 << 20
 # Plain `re` (GUARD_EXEMPT): tokens of 1-2 chars, split over the whole command
 # before the first _tick (one match object per token on RE2 is ~10x slower).
 _SPLIT = re.compile(r"&&|\|\||[;\n]")
+# #284: the longest command check_command reads; a longer one asks ("too_long")
+# before any pass over it. The passes over the whole command (_FORK_BOMB, _SPLIT,
+# _group_redir, _NEW_SYNTAX, the #285 joined copy) took at most 0.53 s together
+# on 2 MiB on the `re` fallback (dense `()\<newline>`; `;`, newlines, `) ` 0.22-
+# 0.41 s; 2026-12-06), the longest of them without a clock read 0.28 s (split of
+# 2 MiB of newlines). The clock is read between them, so on a 3x slower machine a
+# check at the cap ends by ~1 s + 0.85 s, clear of coach's 4 s watchdog (which
+# fails open); at 4 MiB that gap would be ~2 s. Not below _WHOLE_MAX (a piece is
+# never longer than its command).
+_COMMAND_MAX = _WHOLE_MAX
 # A piece without any of these cannot match a rule: skip its (~30 us) parse.
 _RELEVANT = compile_linear(r"rm|git|mkfs|dd|chmod|curl|wget|/dev/|\.env|\.ssh|\.aws|netrc"
                        r"|npmrc|pypirc|\.docker|\.kube|\.pem|\.key|agentwatch|agentguard"
@@ -157,6 +172,12 @@ _legacy = False  # the reading in progress (see check_command)
 _subscripts = False  # the third reading: `name[...]` read up to its `]`
 _split_ops = False  # the fourth reading: `)<<<` split, redirections after `)` (see check_command)
 _long: dict[str, None] = {}  # long pieces whose head passed (_check_long), set by check_command
+# Per outermost check_command (reset with _long): each long command's unique
+# pieces, None for a fork bomb (_long_pieces; the readings each re-ran the split),
+# and the long commands with a `\<newline>` whose joined copy _continued_pieces
+# checks after every reading allowed (#285), with their depth.
+_pieces: dict[str, list[str] | None] = {}
+_continued: dict[str, int] = {}
 # A redirection glued to an operator (`)<<<`, `;<`) or after a subshell's `)`
 # (`) 2>/dev/null`), also across `\<newline>` continuations (_group_redir): the
 # fourth reading runs only then. Linear: \s* then one char. Plain `re`
@@ -1587,8 +1608,10 @@ def _tick() -> None:
 def _group_redir(command: str) -> bool:
     """_GROUP_REDIR in *command*, also with `\\<newline>` continuations removed
     (`(echo X) \\<newline>2>/dev/null | bash`)."""
-    return _GROUP_REDIR.search(command) is not None or (
-        "\\\n" in command and _GROUP_REDIR.search(command.replace("\\\n", "")) is not None)
+    if _GROUP_REDIR.search(command) is not None:
+        return True
+    _tick()  # #284: each pass over a long command between clock reads
+    return "\\\n" in command and _GROUP_REDIR.search(command.replace("\\\n", "")) is not None
 
 
 def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | None:
@@ -1601,20 +1624,23 @@ def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | Non
     follows a `)` or is glued to an operator) the new one with `)<<<` split and
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
-    global _deadline, _long
+    global _deadline, _long, _pieces, _continued
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
-    _deadline, _long = time.monotonic() + _BUDGET_S, {}
+    if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
+        return REASONS["too_long"]
+    _deadline, _long, _pieces, _continued = time.monotonic() + _BUDGET_S, {}, {}, {}
     try:
         # #278: the whole of each long piece only after every reading allowed,
-        # so any reason develop gave is still the one given.
-        return _readings(command, depth, _sub) or _whole_pieces()
+        # so any reason develop gave is still the one given; #285: likewise the
+        # pieces of long commands with their `\<newline>` continuations joined.
+        return _readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
         return REASONS["unchecked"]
     finally:
-        _deadline, _long = None, {}
+        _deadline, _long, _pieces, _continued = None, {}, {}, {}
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:
@@ -1629,6 +1655,7 @@ def _readings(command: str, depth: int, _sub: bool) -> str | None:
             if reason := _check_command(command, depth, _sub):
                 return reason
             _split_ops = False
+        _tick()
         if _NEW_SYNTAX.search(command):
             _legacy = False
             if reason := _check_command(command, depth, _sub):
@@ -1643,11 +1670,11 @@ def _readings(command: str, depth: int, _sub: bool) -> str | None:
         _legacy, _subscripts, _split_ops = False, False, False
 
 
-def _whole_pieces() -> str | None:
+def _whole_pieces(start: int = 0) -> str | None:
     """The raw patterns on the whole of each long piece _check_long saw: its
     head check alone allowed `rm -rf<1M spaces>~` (#278). Linear: _FALLBACK is
     split, _GUARD_RAW plain `re` by its shape, _AW_RAW short matches."""
-    for piece in _long:
+    for piece in islice(_long, start, None):
         _tick()
         if len(piece) > _WHOLE_MAX:
             return REASONS["too_long"]
@@ -1660,10 +1687,10 @@ def _check_command(command: str, depth: int, _sub: bool) -> str | None:
     _tick()
     if depth > 3:
         return _raw(command)
+    if len(command) > MAX_PARSE:  # _check_long runs _FORK_BOMB first (_long_pieces)
+        return _check_long(command, depth)
     if _FORK_BOMB.search(command):
         return REASONS["fork_bomb"]
-    if len(command) > MAX_PARSE:
-        return _check_long(command, depth)
     try:
         scan = _Scan(command)
         text, bodies, heredocs = scan.result()
@@ -1697,23 +1724,86 @@ def _check_command(command: str, depth: int, _sub: bool) -> str | None:
         return _raw(skeleton)
 
 
+def _long_pieces(command: str) -> list[str] | None:
+    r"""A long command's unique pieces, in order, or None when it holds a fork
+    bomb. Once per outermost call: every reading used to redo these two passes
+    over the whole command, without reading the clock (#284). Same answers:
+    `\(\)` in _FORK_BOMB needs a literal `()`, and a piece repeated used to be
+    skipped once found safe."""
+    if command in _pieces:
+        return _pieces[command]
+    _tick()
+    pieces = None
+    if "()" not in command or not _FORK_BOMB.search(command):
+        _tick()
+        pieces = list(dict.fromkeys(_SPLIT.split(command)))
+    _pieces[command] = pieces
+    return pieces
+
+
+def _head(piece: str) -> str | None:
+    """The raw patterns on the first _PIECE chars of a piece over _SMALL."""
+    head = piece.strip()[:_PIECE]
+    if _AW_RAW.search(head) and _GUARD_RAW.search(head):
+        return REASONS["guard_off"]
+    return REASONS["destructive"] if _FALLBACK.search(head) else None
+
+
 def _check_long(command: str, depth: int) -> str | None:
-    seen: set[str] = set()  # pieces already found safe
-    for piece in _SPLIT.split(command):
-        if piece in seen:
-            continue
+    pieces = _long_pieces(command)
+    if pieces is None:
+        return REASONS["fork_bomb"]
+    for piece in pieces:
         _tick()
         if len(piece) > _SMALL:
-            head = piece.strip()[:_PIECE]
-            if _AW_RAW.search(head) and _GUARD_RAW.search(head):
-                return REASONS["guard_off"]
-            if _FALLBACK.search(head):
-                return REASONS["destructive"]
+            if reason := _head(piece):
+                return reason
             _long[piece] = None  # the whole piece: _whole_pieces, after every reading
         elif _RELEVANT.search(piece) and (reason := check_command(piece, depth)):
             return reason
-        seen.add(piece)
+    if "\\\n" in command:
+        _continued.setdefault(command, depth)  # joined: _continued_pieces, after every reading
     return None
+
+
+def _continued_pieces() -> str | None:
+    r"""#285: bash joins `\<newline>` continuations before it splits a command,
+    so `rm -r\<newline>f ~` split on the newline hid `rm -rf ~`. Each long
+    command with one is also checked with every `\<newline>` removed: its new
+    pieces as check_command checks a command (every reading; over _SMALL chars
+    the head and the whole piece), its fork bomb. Bash keeps some of them (in
+    single quotes, a quoted heredoc, `$'...'`, after `\\`, in a comment), but
+    the command as written was checked already: removing them all only asks
+    more, with no quote tracking. Runs after every other check allowed, so any
+    reason develop gave is still the one given. Linear: one replace, one split.
+    A check here can add long commands or pieces (xargs input): they are checked
+    too."""
+    start, items, i = len(_long), list(_continued.items()), 0
+    while i < len(items):
+        command, depth = items[i]
+        i += 1
+        _tick()
+        joined = command.replace("\\\n", "")
+        if "()" in joined and _FORK_BOMB.search(joined):
+            return REASONS["fork_bomb"]
+        _tick()
+        known = set(_long_pieces(command) or ())
+        for piece in dict.fromkeys(_SPLIT.split(joined)):
+            if piece in known:
+                continue
+            _tick()
+            if len(piece) > _SMALL:
+                if reason := _head(piece):
+                    return reason
+                if len(piece) > _WHOLE_MAX:
+                    return REASONS["too_long"]
+                if reason := _raw(piece):
+                    return reason
+            elif _RELEVANT.search(piece) and (reason := _readings(piece, depth, False)):
+                return reason
+        if len(_continued) > len(items):
+            items = list(_continued.items())
+    return _whole_pieces(start)
 
 
 def check(tool_name: str, tool_input: object) -> str | None:

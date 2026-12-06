@@ -143,7 +143,9 @@ def test_long_commands_stay_in_budget(engine, size, monkeypatch):
         # Up to 1 MB: well inside the 1 s budget. 4 MB: develop alone is near
         # it (the whole-command passes before the first piece), hence the margin.
         assert best < (1.0 if size <= MB else guard._BUDGET_S + 1.0), (name, best)
-        if cut or any(len(p) > guard._WHOLE_MAX for p in guard._SPLIT.split(cmd)):
+        # #284: a command over _COMMAND_MAX asks unread (4 MB here).
+        if cut or len(cmd) > guard._COMMAND_MAX or any(
+                len(p) > guard._WHOLE_MAX for p in guard._SPLIT.split(cmd)):
             assert answer == TOO_LONG, (name, answer)  # a cut scan asks, never allows
         elif name == "late hit":
             assert answer == DESTRUCTIVE, name

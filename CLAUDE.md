@@ -369,6 +369,9 @@ src/agentwatch/
                        string/echo|sh scripts); the old full-text view is
                        still checked, so it only asks more (#222). Shared
                        1 s budget -> ask (the hook's watchdog fails open);
+                       a command over 2 MiB asks unread (_COMMAND_MAX,
+                       #284); a long one with `\<newline>` is also checked
+                       with all of them removed (#285);
                        any non-shlex parse error -> ask (`unchecked`, #225);
                        an unclear `#` (open (( / extglob across lines)
                        -> ask; any shell name (bash5, ksh93, ...) (#228);
