@@ -1239,8 +1239,10 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   skips asyncio/watchfiles/psutil/sqlite3/textual, ~154 ms; tests/
   test_hook_imports.py). Ledger + config_scan (#279). #278 (#283): long
   pieces of commands over MAX_PARSE get the raw patterns on the whole
-  piece; a piece over 2 MiB asks. Open: #284, #285, #286 (guard long
-  commands), #287. CI (#282): 3 jobs, see Build Commands.
+  piece; a piece over 2 MiB asks. #285/#284 (#289): continuations joined
+  for long commands; a command over 2 MiB asks unread. Open: #286 (long
+  pieces only get raw patterns; board chose a full check near risky
+  words), #290, #287. CI (#282): 3 jobs, see Build Commands.
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
