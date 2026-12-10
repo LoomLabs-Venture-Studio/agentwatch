@@ -162,6 +162,13 @@ QA_SHAPES = {
     '<<$"EOF"': 'cat <<$"EOF"\nbody\nEOF\n{}',
     "<<E$(x)F": "cat <<E$(x)F\nbody\nE$(x)F\n{}",
     "unclosed heredoc": "cat <<EOF\nbody\n{}",
+    # QA round 2: a shift's number alone on a line inside a quoted string
+    "(( << )), number line in quotes": "(( 1 << 2 ))\necho 'a\n2\nb'; {}",
+    "(( << )), number line in dq": '(( 1 << 2 ))\necho "a\n2\nb"; {}',
+    "(( << )), payload as fake body": "(( 1 << 2 ))\n{}\n2\n",
+    "for (( << )), number line": "for (( i=0; i < 1<<1; i++ )); do :; done\necho 'a\n1\nb'; {}",
+    "$[ << ], number line": "echo $[ 1 << 2 ]\necho 'a\n2\nb'; {}",
+    "$( (( << )) ), number line": "x=$( (( 1 << 2 )); echo y )\necho 'a\n2\nb'; {}",
 }
 
 
@@ -189,6 +196,62 @@ def test_qa_heredoc_body_scripts_ask(engine, no_clock, script, reason):
     assert guard.check_command(script) is not None
     assert develop.check_command(P + script) is None
     assert guard.check_command(P + script) == reason
+
+
+def _nested_heredocs(depth: int, total: int, line: int = 100) -> str:
+    """QA round 2: `bash <<'Dk'` nested *depth* deep, short body lines each
+    holding a quoted `;`, then the issue's payload."""
+    unit = "'" + "x" * line + ";'\n"
+    head = "".join(f"bash <<'D{k}'\n" for k in range(depth))
+    tail = "".join(f"D{k}\n" for k in reversed(range(depth)))
+    return P + head + unit * (total // len(unit)) + tail + "bash -c 'cd /tmp; rm -fr ~'\n"
+
+
+@pytest.mark.parametrize("depth", [2, 24, 49])
+def test_nested_heredocs_in_time(engine, depth):
+    """Each body is read once at its own level (55882e2 re-read the inner
+    regions at every level, 2.6-4.1 s with no clock read): answers within
+    the budget, an ask (rm_home or too_long), never None."""
+    cmd = _nested_heredocs(depth, (1 << 20) if FULL else (1 << 18))
+    t = best_cpu(lambda: guard.check_command(cmd), guard._BUDGET_S + 0.5)
+    assert t < guard._BUDGET_S + 0.5, t
+    assert guard.check_command(cmd) in (R["rm_home"], TOO_LONG)
+
+
+def test_clock_read_in_nested_heredocs(monkeypatch):
+    """The split of 49 nested heredocs: no stretch without a clock read over
+    0.5 s (QA found 2.5 s, ending at pieces()' first tick)."""
+    gaps, last = [], [0.0]
+    real = guard._tick
+
+    def tick():
+        now = time.thread_time()
+        gaps.append(now - last[0])
+        last[0] = now
+        real()
+
+    monkeypatch.setattr(guard, "_tick", tick)
+    for text in (_nested_heredocs(49, guard._COMMAND_MAX if FULL else 1 << 19),
+                 "cat <<-E\n" + "\t\t'a;b'\n" * ((guard._COMMAND_MAX if FULL else 1 << 19) // 8)
+                 + "E\n"):
+        gaps.clear()
+        last[0] = time.thread_time()
+        _split(text)
+        assert max(gaps + [time.thread_time() - last[0]]) < 0.5
+
+
+def test_dash_heredoc_of_quoted_lines_in_time(engine):
+    """QA round 2: one `cat <<-E` of `\\t\\t'a;b'` lines at 2 MiB took up to 1.5 s."""
+    n = guard._COMMAND_MAX if FULL else 1 << 19
+    cmd = P + "cat <<-E\n" + "\t\t'a;b'\n" * ((n - len(P) - 20) // 8) + "E\n"
+    t = best_cpu(lambda: guard.check_command(cmd), guard._BUDGET_S + 0.1)
+    assert t < guard._BUDGET_S + 0.1, t
+
+
+def test_hook_answers_nested_heredocs_in_time(tmp_path):
+    """The real hook on 49 nested heredocs (~2 MB): an ask, far from coach's
+    4 s watchdog (which fails open)."""
+    _hook_asks(tmp_path, _nested_heredocs(49, 2_000_000), (R["rm_home"], TOO_LONG))
 
 
 def _continued_comment(n: int) -> str:
@@ -268,6 +331,8 @@ SPLITS = [
     ("cat <<E\n$(a; b)\nE", ["$(a; b)"]),
     ("cat <<'E'\n$(a; b)\nE", ["$(a; b)"]),  # `bash <<'E'` would run it
     ("cat <<E\nx\n", ["cat <<E\nx\n"]),  # never closed: the rest is one piece
+    ("a; ((1<<2))\nb 'c'", [" ((1<<2))\nb 'c'"]),  # a shift: the rest is one piece
+    ("a; cat <<2\nx\n2\nb", [" cat <<2\nx\n2\nb"]),  # a number as delimiter: likewise
     ("a; b; c", []),
     ("'a' 'b'; c", []),
 ]
@@ -490,10 +555,7 @@ def test_clock_read_during_the_split(monkeypatch):
         assert max(gaps + [time.thread_time() - last[0]]) < 0.5, name
 
 
-def test_hook_asks_on_the_issue_padded_to_1mb(tmp_path):
-    """The real hook on the issue's command padded to ~1 MB: ask, rm_home."""
-    cmd = "; ".join(["echo 'a;b' " + "x" * 3000] * 330) + "; bash -c 'cd /tmp; rm -fr ~'"
-    assert len(cmd) > 900_000
+def _hook_asks(tmp_path, cmd: str, reasons) -> None:
     payload = json.dumps({"session_id": "sess-1", "transcript_path": "/nonexistent.jsonl",
                           "hook_event_name": "PreToolUse", "tool_name": "Bash",
                           "tool_input": {"command": cmd}, "tool_use_id": "t1"})
@@ -513,5 +575,12 @@ def test_hook_asks_on_the_issue_padded_to_1mb(tmp_path):
     assert proc.returncode == 0
     spec = json.loads(proc.stdout)["hookSpecificOutput"]
     assert spec["permissionDecision"] == "ask"
-    assert spec["permissionDecisionReason"] == R["rm_home"]
-    assert took < 2.0, took
+    assert spec["permissionDecisionReason"] in reasons
+    assert took < 2.5, took  # budget 1 s + interpreter start; the watchdog is 4 s
+
+
+def test_hook_asks_on_the_issue_padded_to_1mb(tmp_path):
+    """The real hook on the issue's command padded to ~1 MB: ask, rm_home."""
+    cmd = "; ".join(["echo 'a;b' " + "x" * 3000] * 330) + "; bash -c 'cd /tmp; rm -fr ~'"
+    assert len(cmd) > 900_000
+    _hook_asks(tmp_path, cmd, (R["rm_home"],))

@@ -380,9 +380,11 @@ src/agentwatch/
                        out of clock -> too_long (#286, _Windows); last, a
                        quote-aware split (_QuotedSplit: quotes, $( ),
                        backticks, ${ }, escapes, comments, heredoc bodies,
-                       each top-level body also read as a script; an
-                       unclosed quote or a heredoc never closed (arithmetic
-                       `<<`) -> rest is one piece; also of #285's
+                       each top-level body also read as a script, once
+                       per level; an unclosed quote, a heredoc never
+                       closed or a `<<` that may be a shift ((( / $[ on
+                       its line, numeric delimiter) -> rest is one piece;
+                       also of #285's
                        joined copy) adds the pieces the old split cut
                        inside quotes: every reading (<= 2,000 chars) or
                        windows, never the raw patterns (#295: `bash -c

@@ -2170,29 +2170,39 @@ class _QuotedSplit:
     One pass over the command with _Scan's rules (comments at a word start,
     `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
     `$"..."`, `$(...)` with nested parens and heredocs, `<<` inside `$((` a
-    shift, heredoc bodies skipped; a top-level body is then read on its own as
-    code and, unquoted, for substitutions; a top-level heredoc never closed is
-    an unclosed region), without building any text: it
-    records the outermost regions that hold a separator (adjacent ones merged
-    when no separator lies between them). Each region becomes one piece, from
-    the separator before it to the one after it; every other piece is one of
-    the old split's. A region never closed runs to the end: the rest is one
-    piece. Not read like bash: `case` patterns' `)` inside `$(...)` (closes the
+    shift, heredoc bodies skipped), without building any text: it records the
+    outermost regions that hold a separator (adjacent ones merged when no
+    separator lies between them). Each region becomes one piece, from the
+    separator before it to the one after it; every other piece is one of the
+    old split's. A region never closed runs to the end: the rest is one piece.
+    So does a top-level heredoc never closed, or a `<<` that may be a shift
+    (`((`, `for ((` or `$[` before it on its line, or a number as delimiter).
+    Each top-level heredoc body is then read as code by a scanner of its own,
+    bounded by the body (a quote it never closes ends there), and an unquoted
+    one with `$(` or a backtick also as double-quoted text; their regions go to
+    the same list (`root`), each body read once at its own level.
+
+    Not read like bash: `case` patterns' `)` inside `$(...)` (closes the
     substitution early), and `#` inside `((`/extglob groups (a comment).
 
     Linear: plain runs are skipped with _BRACE_RUN / _DQ_RUN, a quoted region
     with one find, `#`, `<<`, parens and newlines are found with str.find from
     the current offset (each kept until passed, so each char is searched once
     per kind), backslash runs a chunk at a time (_escapes), chains of
-    `\<newline>` by doubling slices (_units), heredoc bodies one find per line
-    (and one more pass each, two when unquoted, bounded to the body).
-    The clock is read every 256 steps."""
+    `\<newline>` by doubling slices (_units), a heredoc's end by str.find of its
+    delimiter (one step per line holding it; nested bodies are found again by
+    each enclosing level, at C speed, at most _MAX_NEST levels). The clock is
+    read every 256 steps."""
 
-    def __init__(self, text: str) -> None:
-        self.s, self.n = text, len(text)
-        self.regions: list[list[int]] = []
+    def __init__(self, text: str, end: int | None = None,
+                 root: _QuotedSplit | None = None) -> None:
+        self.s, self.n = text, len(text) if end is None else end
+        self.root = root or self
+        self.regions: list[list[int]] = []  # the root's, merged as they come in order
+        self.unsorted = False  # a region came in before the last one (a body's second pass)
         self.steps = self.nest = 0
         self.next: dict[str, tuple[int, int]] = {}  # key -> (searched from, found at)
+        self.last: dict[str, tuple[int, int]] = {}  # key -> (searched up to, found at)
 
     def pieces(self) -> list[str]:
         """The pieces holding a region, in order."""
@@ -2201,8 +2211,21 @@ class _QuotedSplit:
         except _OpenError:
             pass  # _code recorded the region that did not close, up to the end
         s, out, lo, regions = self.s, [], 0, self.regions
+        if self.unsorted:
+            regions.sort()
+            merged: list[list[int]] = []
+            for k, (a, b) in enumerate(regions):
+                if not k & 255:
+                    _tick()
+                if merged and (a <= merged[-1][1]
+                               or _SPLIT.search(s, merged[-1][1], a) is None):
+                    merged[-1][1] = max(merged[-1][1], b)
+                else:
+                    merged.append([a, b])
+            regions = merged
         for k, (a, b) in enumerate(regions):
-            _tick()
+            if not k & 255:
+                _tick()
             start = lo
             for sep in (";", "\n", "&&", "||"):
                 if (p := s.rfind(sep, lo, a)) >= 0:
@@ -2225,10 +2248,11 @@ class _QuotedSplit:
         return _escapes(self.s, i) if self.s.startswith("\\", i + 1) else i + 2
 
     def _run(self, i: int, c: str) -> int:
-        """The length of the run of *c* starting at text[i], 4,096 chars a step."""
-        s, run = self.s, 0
+        """The length of the run of *c* starting at text[i] (up to the end),
+        4,096 chars a step."""
+        s, n, run = self.s, self.n, 0
         while True:
-            chunk = s[i + run:i + run + 4096]
+            chunk = s[i + run:min(n, i + run + 4096)]
             t = len(chunk) - len(chunk.lstrip(c))
             run += t
             if t < len(chunk) or not chunk:
@@ -2241,22 +2265,28 @@ class _QuotedSplit:
             raise _OpenError
 
     def _add(self, a: int, b: int) -> None:
-        """An outermost region text[a:b]: kept when it holds a separator."""
-        s, regions = self.s, self.regions
+        """An outermost region text[a:b]: kept (in the root's list) when it
+        holds a separator."""
+        root = self.root
+        s, regions = root.s, root.regions
         if _SPLIT.search(s, a, b) is None:
             return
-        if regions and (a <= regions[-1][1] or _SPLIT.search(s, regions[-1][1], a) is None):
+        if not regions:
+            regions.append([a, b])
+        elif a < regions[-1][0]:
+            regions.append([a, b])
+            root.unsorted = True
+        elif a <= regions[-1][1] or _SPLIT.search(s, regions[-1][1], a) is None:
             regions[-1][1] = max(regions[-1][1], b)  # overlapping, or no separator between
         else:
             regions.append([a, b])
 
     def _find(self, key: str, i: int) -> int:
-        """The next *key* at or after i (len(text) if none), kept until passed.
-        Searched again only from a lower i (a heredoc body read after its
-        end was found)."""
+        """The next *key* at or after i (the end if none), kept until passed.
+        Searched again only from a lower i."""
         start, p = self.next.get(key, (0, -1))
         if p < i or i < start:
-            p = self.s.find(key, i)
+            p = self.s.find(key, i, self.n)
             p = self.n if p < 0 else p
             self.next[key] = (i, p)
         return p
@@ -2284,14 +2314,14 @@ class _QuotedSplit:
     def _units(self, j: int, ahead: bool = False) -> int:
         """How many `\\<newline>` end at text[j] (*ahead*: start there),
         counted by doubling slices (C-speed compares, no Python step per unit)."""
-        s, unit, count, size = self.s, "\\\n", 0, 1
+        s, n, unit, count, size = self.s, self.n, "\\\n", 0, 1
         while size:
             self._step()
             if ahead:
                 a, b = j + 2 * count, j + 2 * (count + size)
             else:
                 a, b = j - 2 * (count + size), j - 2 * count
-            if a >= 0 and s[a:b] == unit * size:
+            if a >= 0 and b <= n and s[a:b] == unit * size:
                 count += size
                 size *= 2
             else:
@@ -2299,8 +2329,8 @@ class _QuotedSplit:
         return count
 
     def _code(self, i: int, top: bool) -> int:
-        """Shell code from i: the whole command (top: records regions), or a
-        `$(` body up to its `)` (returns the index after it)."""
+        """Shell code from i: the whole command or a heredoc body (top: records
+        regions), or a `$(` body up to its `)` (returns the index after it)."""
         s, n = self.s, self.n
         # heredocs: (delimiter, <<-, quoted, where the `<<` is)
         pending: list[tuple[str, bool, bool, int]] = []
@@ -2332,7 +2362,7 @@ class _QuotedSplit:
                     i += run
                 elif c == "#":
                     if not arith and self._comment(i):
-                        p = s.find("\n", i)
+                        p = s.find("\n", i, n)
                         i = n if p < 0 else p
                     else:
                         i += 1
@@ -2345,7 +2375,7 @@ class _QuotedSplit:
                     if top and s[i - 1] in ";&|":  # `\;` (not `\<newline>`: _continued_pieces)
                         self._add(i - 2, i)
                 elif c == "'":
-                    q = s.find("'", i + 1)
+                    q = s.find("'", i + 1, n)
                     if q < 0:
                         raise _OpenError
                     i = q + 1
@@ -2418,7 +2448,7 @@ class _QuotedSplit:
         if nxt == "{":
             return self._brace(i + 2, quoted)
         if nxt == "'" and not quoted:  # $'...'
-            if not (m := _ANSI.match(s, i + 2)):
+            if not (m := _ANSI.match(s, i + 2, self.n)):
                 raise _OpenError
             return m.end()
         if nxt == '"' and not quoted:  # $"..."
@@ -2426,7 +2456,7 @@ class _QuotedSplit:
         return i + 1
 
     def _backtick(self, i: int) -> int:
-        if not (m := _BACKTICK.match(self.s, i + 1)):
+        if not (m := _BACKTICK.match(self.s, i + 1, self.n)):
             raise _OpenError
         return m.end()
 
@@ -2436,14 +2466,14 @@ class _QuotedSplit:
         s, n, depth = self.s, self.n, 0
         while i < n:
             self._step()
-            if m := _BRACE_RUN.match(s, i):
+            if m := _BRACE_RUN.match(s, i, n):
                 i = m.end()
                 continue
             c = s[i]
             if c == "\\":
                 i = self._escape(i)
             elif c == "'" and not quoted:
-                q = s.find("'", i + 1)
+                q = s.find("'", i + 1, n)
                 if q < 0:
                     raise _OpenError
                 i = q + 1
@@ -2468,9 +2498,27 @@ class _QuotedSplit:
                 i += 1
         raise _OpenError
 
+    def _shift(self, i: int, delim: str) -> bool:
+        """#295 QA: the `<<` at i may be a shift, not a heredoc: `((` (also
+        `for ((`), `$[` or `[[` earlier on its line, or a number as delimiter."""
+        line = self._last("\n", i) + 1
+        return delim.isdigit() or any(self._last(k, i) >= line for k in ("((", "$[", "[["))
+
+    def _last(self, key: str, i: int) -> int:
+        """The last *key* before i (-1 if none): each call searches only from
+        the previous one's i (calls come in order)."""
+        upto, p = self.last.get(key, (0, -1))
+        if i < upto:
+            upto, p = 0, -1
+        q = self.s.rfind(key, max(0, upto - len(key) + 1), i)
+        p = max(p, q)
+        self.last[key] = (i, p)
+        return p
+
     def _heredoc_op(self, i: int, pending: list[tuple[str, bool, bool, int]]) -> int:
         """`<<WORD` / `<<-WORD` (as _Scan.heredoc_op): its body starts after
-        the next newline."""
+        the next newline. One that may be a shift (_shift) is an unclosed
+        region: the rest is one piece."""
         s, n = self.s, self.n
         j = i + 2
         strip = s.startswith("-", j)
@@ -2481,7 +2529,7 @@ class _QuotedSplit:
         delim, quoted = [], False
         while j < n and s[j] not in _WORD_END:
             self._step()
-            if m := _CODE_RUN.match(s, j):
+            if m := _CODE_RUN.match(s, j, n):
                 delim.append(m.group())
                 j = m.end()
                 continue
@@ -2495,7 +2543,7 @@ class _QuotedSplit:
                 j = end
                 continue
             if c in "'\"":
-                close = s.find(c, j + 1)
+                close = s.find(c, j + 1, n)
                 if close < 0:
                     raise _OpenError
                 delim.append(s[j + 1:close])
@@ -2507,64 +2555,88 @@ class _QuotedSplit:
                 delim.append(c)
                 j += 1
         if delim:
-            pending.append(("".join(delim), strip, quoted, i))
+            word = "".join(delim)
+            if self._shift(i, word):
+                raise _OpenError
+            pending.append((word, strip, quoted, i))
         return j
+
+    def _body_end(self, i: int, delim: str, strip: bool, top: bool) -> tuple[int, int] | None:
+        """(where the body starting at i stops, after its delimiter line), or
+        None when it never closes. Lines are found by str.find of the
+        delimiter: one step per line holding it."""
+        s, n, size, pos = self.s, self.n, len(delim), i
+        while pos < n:
+            self._step()
+            q = s.find(delim, pos, n)
+            if q < 0:
+                return None
+            ls = q
+            if strip:
+                while ls > pos and s[ls - 1] == "\t":  # each tab run walked once
+                    ls -= 1
+            if ls == i or s[ls - 1] == "\n":
+                after = q + size
+                if after >= n or s[after] == "\n":
+                    return ls, min(n, after + 1)
+                if not top:  # `EOF)` closes a body inside $(...)
+                    k = after
+                    while k < n and s[k] in " \t":
+                        self._step()
+                        k += 1
+                    if k < n and s[k] == ")":
+                        return ls, after
+            nl = s.find("\n", q, n)  # the next line
+            if nl < 0:
+                return None
+            pos = nl + 1
+        return None
 
     def _bodies(self, i: int, pending: list[tuple[str, bool, bool, int]], top: bool) -> int:
         """Skip the pending heredoc bodies starting at i (as _Scan.heredoc_bodies;
-        a body inside `$(` may end at `DELIM)`). A top-level body is read again
-        on its own as code (`bash <<'EOF'` runs it) and, when unquoted, as
-        double-quoted text, for its regions (_body_regions). A top-level heredoc
-        never closed (also an arithmetic `<<` read as one) is an unclosed
-        region: the rest is one piece."""
-        s, n = self.s, self.n
+        a body inside `$(` may end at `DELIM)`). A top-level body is read on
+        its own (_body_regions). A top-level heredoc never closed (also an
+        arithmetic `<<` read as one) is an unclosed region: the rest is one
+        piece."""
+        n = self.n
         for delim, strip, quoted, op in pending:
-            start, stop = i, n
-            while i < n:
-                self._step()
-                nl = s.find("\n", i)
-                line_end = n if nl < 0 else nl
-                line = s[i:line_end]
-                bare = line.lstrip("\t") if strip else line
-                if bare == delim:
-                    stop, i = i, (n if nl < 0 else nl + 1)
-                    break
-                if not top and bare.startswith(delim) and \
-                        bare[len(delim):].lstrip(" \t").startswith(")"):  # EOF)
-                    stop, i = i, i + len(line) - len(bare) + len(delim)
-                    break
-                i = line_end + 1
-            else:
+            end = self._body_end(i, delim, strip, top)
+            if end is None:
                 if top:
                     self._add(op, n)
                     raise _OpenError
-            i = min(i, n)
+                stop, nxt = n, n
+            else:
+                stop, nxt = end
             if top:
-                self._body_regions(start, stop, quoted)
+                self._body_regions(i, stop, quoted)
+            i = nxt
         pending.clear()
         return i
 
     def _body_regions(self, start: int, stop: int, quoted: bool) -> None:
-        """#295 QA: the regions of the heredoc body text[start:stop], read by
-        scanners of its own (bounded by the body, so a quote it never closes
-        ends there): as code, and when unquoted as double-quoted text. Only
-        adds pieces (each holds a separator inside a quoted region)."""
-        if self.nest >= _MAX_NEST:  # heredocs nested in bodies: one pass per level
+        """#295 QA: the regions of the heredoc body text[start:stop] (`bash
+        <<'EOF'` runs it), read as code by a scanner bounded by the body (a
+        quote it never closes ends there) and, when unquoted with `$(` or a
+        backtick, as double-quoted text. Its regions go to the root's list;
+        its own heredoc bodies are read at their level, once."""
+        if self.nest >= _MAX_NEST:  # heredocs nested in bodies
             raise _OpenError
-        body, found = self.s[start:stop], []
-        for as_code in (True, False) if not quoted else (True,):
-            inner = _QuotedSplit(body)
-            inner.nest = self.nest + 1
+        s = self.s
+        passes = [True]
+        if not quoted and (s.find("$(", start, stop) >= 0 or s.find("`", start, stop) >= 0):
+            passes.append(False)
+        for as_code in passes:
+            inner = _QuotedSplit(s, stop, self.root)
+            inner.nest, inner.steps = self.nest + 1, self.steps
             try:
                 if as_code:
-                    inner._code(0, top=True)
+                    inner._code(start, top=True)
                 else:
-                    inner._dq(0, len(body), record=True)
+                    inner._dq(start, stop, record=True)
             except _OpenError:
                 pass
-            found += inner.regions
-        for a, b in sorted(found):
-            self._add(start + a, start + b)
+            self.steps = inner.steps
 
 
 def check(tool_name: str, tool_input: object) -> str | None:

@@ -141,10 +141,12 @@ numbers refer to the GitHub repository.
   `git push -f`, `git reset --hard`, `cat .env`, `cat ~/.ssh/id_rsa`, `curl x | sh`,
   `chmod -R 777 /`) was allowed. Each long command is now also split where bash splits
   it (quotes, `$(...)`, backticks, `${...}`, `$'...'`, escapes, comments and heredoc
-  bodies read, and each top-level heredoc body read again as a script; an unclosed quote
-  or a heredoc never closed (also an arithmetic `<<` such as `((n=1<<2))`) makes the
-  rest one piece; `\<newline>` via the #285 joined copy), and each piece the old split had cut gets the full check (over 2,000
-  chars: #286's windows; not the raw patterns, which would match across a quoted `;`).
+  bodies read, and each top-level heredoc body read once more as a script; an unclosed
+  quote, a heredoc never closed, or a `<<` that may be a shift (`((`, `for ((` or `$[`
+  earlier on its line, or a number as delimiter) makes the rest one piece; `\<newline>`
+  via the #285 joined copy), and each piece the old split had cut gets the full check
+  (over 2,000 chars: #286's windows; not the raw patterns, which would match across a
+  quoted `;`).
   Runs last: only adds asks, and commands up to 20,000 chars are answered as before. A
   long JSON or prose body with `;` inside quotes is now one long piece, so it reaches
   #286's budget cliff ("too long to check") sooner: double-quoted JSON (`\"` escapes)
