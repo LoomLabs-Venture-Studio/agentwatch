@@ -337,6 +337,17 @@ def test_scrub_urls_glued_schemes_lose_their_query():
         assert ledger.scrub_urls(text) == develop.scrub_urls(text) == shown
 
 
+def test_scrub_urls_letterless_run_does_not_hide_a_glued_url():
+    # QA on #292: a letterless run before `://` must not swallow the real URL
+    # glued after it (develop scrubbed these; the first #280 draft did not).
+    for text in ["echo 1://https://hooks.slack.com/services/T000/B000/XXXX",
+                 "curl 0://x?u=https://h?tok=SECRET",
+                 "-://https://h?q=SECRET", "+.-://https://h?q=SECRET"]:
+        out = ledger.scrub_urls(text)
+        assert out == develop.scrub_urls(text)
+        assert "SECRET" not in out and "XXXX" not in out
+
+
 def _action(**kw) -> Action:
     base = {"timestamp": datetime(2026, 1, 1), "tool_name": "Bash",
             "tool_type": ToolType.BASH, "success": True}
