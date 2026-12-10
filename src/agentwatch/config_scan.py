@@ -607,9 +607,15 @@ _MAX_DOWNLOADS = 20
 _RUN_AFTER = 20_000  # chars after a download searched for its run
 # Script checks: regexes run on windows of at most _WINDOW chars (a line, or
 # overlapping slices of a longer one), within _SCRIPT_BUDGET_S CPU per file.
+# The whole file's checks share it (#281): the trigger scan, the windows and
+# the download runs stop at _SCRIPT_BUDGET_S - _GUARD_RESERVE_S, and guard's
+# shell check gets what is left (at least the reserve).
 _WINDOW = 2_000
 _OVERLAP = 400
 _SCRIPT_BUDGET_S = 1.0
+_GUARD_RESERVE_S = 0.25
+_clock = time.process_time  # script checks' CPU clock (patched in tests)
+_TIME_LIMIT = "script checks stopped (time limit)"
 _SCRIPT_WHAT = {"remote_script": "downloads and runs a script",
                 "encoded_exec": "decodes and runs hidden code",
                 "download_exec": "downloads a file and runs it",
@@ -785,11 +791,13 @@ class Scanner:
             return f"line {_line_of(text, pos)}" if loc == "(file)" else loc
 
         # Flags blanked to spaces of the same length: positions (lines) hold.
-        hidden = list(_HIDDEN_CHAR.finditer(_FLAG.sub(lambda m: " " * len(m.group()), text)))
-        if hidden:
-            first = hidden[0]
+        # Counted, not listed: a file of only U+200B is 2M match objects (#281).
+        blanked = _FLAG.sub(lambda m: " " * len(m.group()), text)
+        first = _HIDDEN_CHAR.search(blanked)
+        if first:
+            count = 1 + sum(1 for _ in _HIDDEN_CHAR.finditer(blanked, first.end()))
             self.add("high", "hidden_text", agent, path, at(first.start()),
-                     f"{len(hidden)} invisible character(s), first U+{ord(first.group()):04X} "
+                     f"{count} invisible character(s), first U+{ord(first.group()):04X} "
                      f"at {at(first.start())}")
         pos = 0
         while (start := text.find("<!--", pos)) >= 0:
@@ -1226,18 +1234,24 @@ class Scanner:
         regexes only (no shell parsing of our own). One finding per kind."""
         from agentwatch import guard
 
-        found: dict[str, tuple[int, str]] = {}  # kind -> (pos, label)
+        # kind -> (pos, label); pos None: guard's whole-text check, line unknown.
+        found: dict[str, tuple[int | None, str]] = {}
         saved: list[tuple[str, int, int, str]] = []  # (kind, start, end, file)
-        deadline = time.process_time() + _SCRIPT_BUDGET_S
+        # One budget for the whole file (#281); guard keeps a reserve after it.
+        end_all = _clock() + _SCRIPT_BUDGET_S
+        deadline = end_all - _GUARD_RESERVE_S
+        cut = False  # some of the text was not checked (time limit)
         suffix = path.suffix.lower()
         creds = suffix not in _DATA_EXT and not path.name.lower().endswith("ignore")
+        lines = _trigger_lines(text, deadline)
+        if lines is None:
+            cut, lines = True, []
         # _DECODE_EXEC and _SAVED look up to 300 chars past every trigger word
         # (0.5 s on a 20 KB line of "base64 -d "): the patterns run on line
         # windows of at most _WINDOW chars; comment lines are skipped.
-        for pos, chunk in _trigger_windows(text, _COMMENTS.get(suffix, ("#",))):
-            if time.process_time() > deadline:
-                self.report.skipped.append({"file": show(path),
-                                            "reason": "script checks stopped (time limit)"})
+        for pos, chunk in _trigger_windows(text, _COMMENTS.get(suffix, ("#",)), lines):
+            if _clock() > deadline:
+                cut = True
                 break
             for kind, rx in (("remote_script", _PIPE_TO_SHELL), ("encoded_exec", _DECODE_EXEC)):
                 if kind not in found and (m := rx.search(chunk)):
@@ -1254,26 +1268,42 @@ class Scanner:
         style = _run_style(suffix, text)
         for kind, start, end, name in saved[:_MAX_DOWNLOADS]:
             base = _PATH_SEP.split(name.rstrip("/\\").split("?")[0])[-1]
-            if (kind in found or base in ("", ".", "..", "-") or name.startswith("/dev/")
-                    or time.process_time() > deadline):
+            if kind in found or base in ("", ".", "..", "-") or name.startswith("/dev/"):
                 continue
+            if _clock() > deadline:
+                cut = True
+                break
             # The run must follow within _RUN_AFTER chars of the save.
             if _runs_file(style, text, end, end + _RUN_AFTER, base):
                 found[kind] = (start, "")
         if suffix in _SHELL_EXT or _SHEBANG_SH.match(text):
-            reason = guard.check_command(text)
+            # The rest of the file's budget, at least the reserve; guard's
+            # clock is wall time, so this CPU remainder is an upper bound.
+            reason = guard.check_command(text, budget_s=max(0.0, end_all - _clock()))
             if reason == guard.REASONS["pipe_shell"]:
-                found.setdefault("remote_script", (0, ""))
+                found.setdefault("remote_script", (None, ""))
             elif reason and reason.startswith(guard.REASONS["secret"].split("(")[0]):
                 found.setdefault("credential_read",
-                                 (0, reason.split("(", 1)[-1].split(")", 1)[0]))
+                                 (None, reason.split("(", 1)[-1].split(")", 1)[0]))
+            elif reason == guard.REASONS["too_long"]:
+                cut = True
+        if cut:
+            self.report.skipped.append({"file": show(path), "reason": _TIME_LIMIT})
         for kind, (pos, label) in found.items():
-            start = text.rfind("\n", 0, pos) + 1
-            end = text.find("\n", pos)
-            evidence = one_line(text[start: end if end >= 0 else len(text)], 100)
             what = _SCRIPT_WHAT[kind] + (f" ({label})" if label else "")
+            if pos is None and cut:
+                # Found by guard's whole-text check after the line checks
+                # stopped: which line is not known (#281), so none is quoted.
+                where, evidence = "(file)", "line not located (script checks stopped at the " \
+                                            "time limit)"
+            else:
+                pos = pos or 0  # guard on a fully checked file: line 1, as before
+                start = text.rfind("\n", 0, pos) + 1
+                end = text.find("\n", pos)
+                evidence = one_line(text[start: end if end >= 0 else len(text)], 100)
+                where = f"line {_line_of(text, pos)}"
             self.add("medium" if kind == "credential_read" else "high", kind, "claude-code",
-                     path, f"line {_line_of(text, pos)}", f"Skill script {what}: {evidence}",
+                     path, where, f"Skill script {what}: {evidence}",
                      _SKILL_SCRIPT_WHY if kind == "remote_script" else None)
 
     # -- entry --------------------------------------------------------------
@@ -1548,16 +1578,26 @@ _TRIGGER_WORDS = ("curl", "wget", "iwr", "irm", "invoke-", "iex", "downloadstrin
                   ".docker/", ".kube/")
 
 
-def _trigger_lines(text: str) -> list[tuple[int, int]]:
+_CLOCK_EVERY = 1024  # trigger finds between reads of the clock
+
+
+def _trigger_lines(text: str, deadline: float | None = None) -> list[tuple[int, int]] | None:
     """Sorted (start, end) of each line of *text* holding a trigger word,
-    case-insensitively. str.find per word; each line is found once per word."""
+    case-insensitively. str.find per word; each line is found once per word.
+    None once _clock() passes *deadline* (read every _CLOCK_EVERY finds)."""
     low = text.lower()
     if len(low) != len(text):  # lowercasing moved offsets (rare Unicode)
         low = "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
     lines: set[tuple[int, int]] = set()
+    finds = 0
     for word in _TRIGGER_WORDS:
+        if deadline is not None and _clock() > deadline:
+            return None
         i = low.find(word)
         while i >= 0:
+            finds += 1
+            if deadline is not None and finds % _CLOCK_EVERY == 0 and _clock() > deadline:
+                return None
             start = low.rfind("\n", 0, i) + 1
             nl = low.find("\n", i)
             end = len(low) if nl < 0 else nl
@@ -1566,10 +1606,12 @@ def _trigger_lines(text: str) -> list[tuple[int, int]]:
     return sorted(lines)
 
 
-def _trigger_windows(text: str, comments: tuple[str, ...]):
+def _trigger_windows(text: str, comments: tuple[str, ...],
+                     lines: list[tuple[int, int]] | None = None):
     """_windows of each line of *text* that holds a trigger word (offsets
-    into *text*): every script pattern needs one."""
-    for start, end in _trigger_lines(text):
+    into *text*; *lines*: _trigger_lines(text) already found): every script
+    pattern needs one."""
+    for start, end in _trigger_lines(text) if lines is None else lines:
         for pos, chunk in _windows(text[start:end], comments):
             yield start + pos, chunk
 

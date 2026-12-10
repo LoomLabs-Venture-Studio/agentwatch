@@ -1614,9 +1614,11 @@ def _group_redir(command: str) -> bool:
     return "\\\n" in command and _GROUP_REDIR.search(command.replace("\\\n", "")) is not None
 
 
-def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | None:
+def check_command(command: str, depth: int = 0, _sub: bool = False,
+                  budget_s: float | None = None) -> str | None:
     """The ask reason for a Bash command, or None. *_sub*: a substitution's body.
-    Past _BUDGET_S the answer is "too_long" (ask), never None.
+    Past _BUDGET_S (or *budget_s*, when given: config_scan's per-file budget,
+    #281) the answer is "too_long" (ask), never None.
 
     Up to four readings share the clock: the #222 one (comments as before,
     `$'...'` and `$"..."` left as they are), the new one, (when the command has
@@ -1629,7 +1631,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False) -> str | Non
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
         return REASONS["too_long"]
-    _deadline, _long, _pieces, _continued = time.monotonic() + _BUDGET_S, {}, {}, {}
+    budget = _BUDGET_S if budget_s is None else budget_s
+    _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
