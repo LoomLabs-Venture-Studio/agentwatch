@@ -101,7 +101,7 @@ Windows Terminal or the terminal in VS Code, or run AgentWatch with
 The health score runs from 0 to 100: 80 and up is productive, 60 to 79
 struggling, 40 to 59 spinning, and below 40 stuck. For security,
 `agentwatch security-scan` gives a verdict: secure (100), at risk (50 to 99) or
-compromised (below 50).
+compromised (below 50). Only a high or critical finding can mean compromised.
 [What it checks](what-it-checks.md) explains each warning and how the scores are
 worked out.
 

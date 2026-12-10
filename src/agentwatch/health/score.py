@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from agentwatch.detectors.base import Category, Severity
 from agentwatch.themes import (
+    SECURITY_AT_RISK_FLOOR,
     get_status_emojis,
     get_status_labels,
     get_theme,
@@ -542,9 +543,72 @@ def calculate_team_health(
     )
 
 
+# Signals of the destructive/access-class security detectors (board, Sprint
+# 50). Keyed on Warning.signal, the only detector identity a Warning carries,
+# so detectors that emit their own signal names are listed by those names.
+# Alone, these findings can make a session at risk, never compromised. Any
+# signal NOT listed here (including a future one) is compromise class.
+SECURITY_RISK_ONLY_SIGNALS: frozenset[str] = frozenset({
+    "privilege_escalation",  # privilege_escalation
+    "dangerous_command",  # dangerous_command
+    "mass_delete",  # mass_file_operation
+    "mass_overwrite",  # mass_file_operation
+    "sensitive_directory",  # sensitive_directory
+    "credential_access",  # credential_access
+    "suspicious_host",  # network_anomaly
+    "suspicious_port",  # network_anomaly
+    "data_upload",  # network_anomaly
+    "undeclared_egress",  # undeclared_egress
+    "skill_network",  # skill_network
+    "new_skill",  # new_skill
+    "skill_chain",  # skill_chain
+    "skill_install",  # skill_install
+})
+
+_SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
+
+
+def is_risk_only(warning: "Warning") -> bool:
+    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, or an exfil_pattern
+    the detector lowered as a plain docs lookup (details.lowered ==
+    "docs_lookup", network.py). An unlowered exfil_pattern stays compromise
+    class."""
+    if warning.signal in SECURITY_RISK_ONLY_SIGNALS:
+        return True
+    return (
+        warning.signal == "exfil_pattern"
+        and warning.details.get("lowered") == "docs_lookup"
+    )
+
+
+def is_compromise_escalated(warnings: list["Warning"]) -> bool:
+    """True when a compromise-class security finding (not is_risk_only) is
+    MEDIUM or above: only then can the security score reach compromised."""
+    return any(
+        w.is_security
+        and not is_risk_only(w)
+        and _SEVERITY_RANK[w.severity] >= _SEVERITY_RANK[Severity.MEDIUM]
+        for w in warnings
+    )
+
+
 def calculate_security_score(warnings: list["Warning"]) -> int:
     """
     Calculate a security-specific score.
+
+    Findings are risk class (destructive/access signals in
+    ``SECURITY_RISK_ONLY_SIGNALS``) or compromise class (every other signal,
+    including unknown ones). A session is escalated when it has a
+    compromise-class finding at MEDIUM or above.
+
+    Escalated: any CRITICAL finding scores 0. Otherwise each finding deducts
+    its ``Severity.score_impact`` from 100; without a HIGH finding the score
+    is floored at ``SECURITY_AT_RISK_FLOOR``.
+
+    Not escalated: the same deduction, always floored at
+    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings (even CRITICAL) and low
+    compromise-class findings alone can make a session at risk, never
+    compromised. Finding severities themselves are never changed.
 
     Returns:
         Score from 0-100 (100 = secure, 0 = compromised)
@@ -554,14 +618,17 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     if not security_warnings:
         return 100
 
-    # Security is more strict - critical = immediate 0
-    for w in security_warnings:
-        if w.severity == Severity.CRITICAL:
-            return 0
-
-    # Otherwise deduct based on severity
     score = 100
     for w in security_warnings:
         score -= w.severity.score_impact
 
+    if not is_compromise_escalated(security_warnings):
+        return max(SECURITY_AT_RISK_FLOOR, score)
+
+    # Security is more strict - critical = immediate 0
+    if any(w.severity == Severity.CRITICAL for w in security_warnings):
+        return 0
+
+    if not any(w.severity == Severity.HIGH for w in security_warnings):
+        return max(SECURITY_AT_RISK_FLOOR, score)
     return max(0, score)

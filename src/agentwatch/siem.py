@@ -113,8 +113,9 @@ class SiemLogger:
         self._logger.addHandler(handler)
         self._handler = handler
 
-    def log_warning(self, warning: "Warning") -> None:
-        """Append one JSON line for *warning*."""
+    def log_warning(self, warning: "Warning", suppressed: dict[str, str] | None = None) -> None:
+        """Append one JSON line for *warning*. *suppressed* ({source, reason})
+        marks a finding an ignore.toml entry suppressed; it is still exported."""
         payload: dict[str, Any] = {
             "event_type": "agentwatch.warning",
             "category": warning.category.value,
@@ -131,6 +132,8 @@ class SiemLogger:
             payload["tokens"] = warning.tokens
         if warning.cost_usd is not None:
             payload["cost_usd"] = round(warning.cost_usd, 4)
+        if suppressed is not None:
+            payload["suppressed"] = suppressed
         # warning.severity drives the "severity" field via the rename_fields
         # mapping above (levelname -> severity), set from the log level.
         self._logger.log(_SEVERITY_TO_LOG_LEVEL[warning.severity], warning.message, extra=payload)
@@ -141,6 +144,7 @@ class SiemLogger:
         score: float,
         warning_count: int,
         security_stats: dict[str, int] | None = None,
+        security_status: str | None = None,
     ) -> None:
         """Append one summary line for a completed `check`/`security-scan` run.
 
@@ -163,6 +167,8 @@ class SiemLogger:
         }
         if security_stats is not None:
             extra["security_stats"] = security_stats
+        if security_status is not None:  # the verdict tier, after any suppression floor
+            extra["security_status"] = security_status
 
         self._logger.info(
             f"{report_type} report: score={score} warnings={warning_count}",

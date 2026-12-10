@@ -65,7 +65,9 @@ want a "fitness tracker + security guard" for those agents.
 ```
 src/agentwatch/
   cli.py              Click command group: check, watch, watch-all, ps
-                       (POSTURE column: posture.py),
+                       (POSTURE column: posture.py; BRANCH and CTX:
+                       session_info.py; no CPU/STATUS columns, to fit
+                       100 cols; CPU still `cpu_percent` in --json),
                        detect, net, list-detectors, security-scan, config-scan, themes, stats,
                        visual,
                        audit, scrub, report, tools, ledger, subagents, history sync|prune|path, notify on|off|status
@@ -82,7 +84,13 @@ src/agentwatch/
                        (output without `--pii` unchanged)
                        `check --security` exits with the worse of the health
                        and security codes (`_security_exit_code`; security-scan
-                       thresholds: 100 -> 0, 50-99 -> 1, under 50 -> 2);
+                       thresholds: 100 -> 0, 50-99 -> 1, under 50 -> 2;
+                       calculate_security_score floors the score at
+                       themes.SECURITY_AT_RISK_FLOOR unless a HIGH or
+                       CRITICAL finding exists, so low/medium alone -> 1);
+                       exit 3 (EXIT_NO_DATA) = no log / no actions to scan
+                       (check, security-scan, audit, tools, ledger;
+                       subagents: no log only; #242)
                        its text report's headline is the security verdict
                        (`Security:`), the health status below (`Health:`)
                        `stats --session ID|prefix` searches every config
@@ -203,6 +211,21 @@ src/agentwatch/
                        attributable(): process-kind adapters only, minus
                        Codex app-server threads, `kilo serve`/`opencode
                        serve` and Aider (synthetic timestamps)
+  session_info.py      Context fill + git branch per session (ps, ps
+                       --json / /api/ps `context` {used_tokens, window,
+                       percent} | null and `branch` | null, visual chip,
+                       watch-all). context_usage(stats): last_context_tokens
+                       / known_context_window (models.context_tokens, the
+                       buffer's own formula); unknown window -> None.
+                       log_context(): <= 1 MB tail, only lines that can
+                       carry usage, parsed by ClaudeCodeParser (claude-code,
+                       claude-desktop) or CodexParser; other agents None.
+                       branch_of(): Claude Code's latest gitBranch (64 KB
+                       tail; "HEAD" ignored), else git_branch(cwd): first
+                       .git within 32 dirs up (dir, or `gitdir:` file),
+                       HEAD ref -> name, sha -> "(detached abc1234)";
+                       never runs git; one_line(100). Both cached per
+                       (log, size, mtime_ns) under a lock
   posture.py           Sandbox/permission posture (Sprint 48), stdlib +
                        psutil: posture(AgentProcess) -> Posture(approvals
                        skipped|auto|on|unknown (auto = a classifier or
@@ -346,10 +369,37 @@ src/agentwatch/
                        string/echo|sh scripts); the old full-text view is
                        still checked, so it only asks more (#222). Shared
                        1 s budget -> ask (the hook's watchdog fails open);
+                       a command over 2 MiB asks unread (_COMMAND_MAX,
+                       #284); a long one with `\<newline>` is also checked
+                       with all of them removed (#285); then (outer command
+                       over MAX_PARSE only) each long piece gets the full
+                       check on windows: blank runs collapsed, 1,000 chars
+                       each side of each _RELEVANT token, cut at word/quote
+                       boundaries after the running command's first words;
+                       a window asks only if its check asks; uncuttable or
+                       out of clock -> too_long (#286, _Windows); last, a
+                       quote-aware split (_QuotedSplit: quotes, $( ),
+                       backticks, ${ }, escapes, comments, heredoc bodies,
+                       each top-level body also read as a script, once
+                       per level; an unclosed quote, a heredoc never
+                       closed or a `<<` that may be a shift ((( / $[ / [[
+                       on its line, numeric delimiter) -> rest is one
+                       piece; (( )) and $[ ] read as arithmetic across
+                       lines (a lone `)` closing `((`'s inner paren, or
+                       unopened in $[ ] -> unsure -> rest one piece);
+                       also of #285's
+                       joined copy) adds the pieces the old split cut
+                       inside quotes: every reading (<= 2,000 chars) or
+                       windows, never the raw patterns (#295: `bash -c
+                       'cd /tmp; rm -fr ~'` after a long prefix);
                        any non-shlex parse error -> ask (`unchecked`, #225);
                        an unclear `#` (open (( / extglob across lines)
                        -> ask; any shell name (bash5, ksh93, ...) (#228);
-                       regexes must stay linear (watchdog)
+                       regexes must stay linear (watchdog): since #276
+                       via _regex.compile_linear or plain `re` listed in
+                       GUARD_EXEMPT with a reason + timing test; a searched
+                       pattern with unbounded matches is split or plain `re`
+                       (never windowed)
                        `agentwatch guard off` writes {"on": false} to
                        user_state_dir()/guard (coach.GUARD); only that
                        exact value turns it off (`on` deletes the file)
@@ -437,6 +487,19 @@ src/agentwatch/
                        [~$x]" alert per turn end (same message_id = same),
                        baselined like findings, not rate-limited; headless
                        DONE line
+  _regex.py            compile_linear(pattern, flags, split=False) (Sprint 49
+                       Wave A, #274): every security pattern on untrusted
+                       text goes through it (test_regex_no_raw_patterns).
+                       RE2 (optional extra `agentwatch-monitor[re2]`,
+                       google-re2) when the pattern translates exactly;
+                       else `re` on overlapping windows; split=True runs
+                       each top-level alternative alone (leftmost wins,
+                       ties to the earlier one; linear finditer). Patterns
+                       frozen in tests/regex_frozen.py; equivalence,
+                       timing (1 MB adversarial) and fallback tests
+  agent_names.py       DISPLAY_NAMES / display_name (stdlib only; re-exported
+                       by agentwatch.agents): alerts.who() runs in the hook,
+                       and importing agentwatch.agents loads every adapter
   _entry.py            Console-script entry: `hook` and `statusline` go
                        straight to coach.py / statusline.py without
                        importing cli.py, the rest to cli.main. The package
@@ -544,6 +607,26 @@ src/agentwatch/
                        the meta's toolUseId, else the session; cached),
                        labels the row by agentType, never net-samples it
                        and keeps it out of the by-pid parent map
+  suppress.py          Suppression file (Sprint 50 Wave 3, #272) for
+                       `check --security` / `security-scan` (+ agentguard)
+                       only; `--no-suppress` turns it off. TOML
+                       `[[suppress]]`: `id` (finding_id = sha256 of the
+                       dedup key + stable detail fields, [:12]) or `signal`
+                       (user file only, risk-class only); reason required,
+                       expires <= 366 days. Files: user $XDG_CONFIG_HOME|
+                       %APPDATA%/agentwatch/ignore.toml, project
+                       <session cwd>/.agentwatch/ignore.toml; a file the
+                       session touched (exact normalised marker) is ignored.
+                       Suppressed findings stay in --json and SIEM. Floor:
+                       a suppressed compromise-class finding -> at most
+                       "at risk" (exit 1); a risk-class id clears only after
+                       a per-signal rescan (fresh action copies, that
+                       signal's fields neutralised, table of detector
+                       limits in suppress.py) finds nothing else of that
+                       signal; else floors. Caps: 16 rescans per signal, 64
+                       per scan. Any error -> every finding counts.
+                       `list-detectors` shows all detectors by default
+                       (`--health-only` = old view)
   config_scan.py       `agentwatch config-scan [--json] [--path DIR]` (also
                        `agentguard config-scan`): offline, read-only audit
                        of agent configs. Claude Code settings(.local).json
@@ -776,7 +859,12 @@ src/agentwatch/
                        goal-alignment wiring as app.py, applied per-agent;
                        `alerter` (alerts.py) fed from both scoring paths.
                        `watch-all --headless` runs it on Textual's headless
-                       driver (no screen I/O; SIGINT exits cleanly)
+                       driver (no screen I/O; SIGINT exits cleanly).
+                       CTX = session_info.context_usage(buffer.stats)
+                       (warn >= 80, bad >= 95); `git:<branch>` in the
+                       Selected title, branches (session_info.branch_of)
+                       read in _scan_processes on the discovery thread
+                       (every 5 s; none in --all-logs mode)
     live_integrations.py  Shared live-TUI SIEM export + Tier-2 LLM triage
                        wiring for app.py/multi_app.py's 1s refresh loop:
                        `warning_dedup_key()` (content-based identity so a
@@ -825,7 +913,9 @@ src/agentwatch/
 ```bash
 pip install -e ".[dev]"        # install package + pytest/ruff dev deps (SIEM tests skip)
 pip install -e ".[dev,siem,llm]"  # everything CI installs; runs every test, none skipped for SIEM
-python -m pytest tests/ -v     # run tests
+python -m pytest tests/ -v     # run tests (reduced sizes by default)
+AGENTWATCH_FULL_SIZE=1 python -m pytest tests/test_regex_timing.py tests/test_regex_split.py \
+  tests/test_secret_leak_sinks.py tests/test_regex_equivalence.py   # full-size regex checks (CI `full-size` job)
 ruff check .                   # lint
 agentwatch check                # manual smoke test (health scan of a running agent)
 agentwatch watch --security     # manual smoke test (live TUI)
@@ -1150,6 +1240,47 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
 
 - `AGENTWATCH_WEBHOOK` (read only, Sprint 35 Feature 4): default for
   `watch`/`watch-all --webhook URL`. A secret; never printed.
+- `AGENTWATCH_FULL_SIZE` (tests only, #282, board approved 2026-12-05):
+  `1` makes tests/regex_sizes.py run the full-size regex timing and
+  equivalence corpora; CI sets it in the `full-size` job, `0` elsewhere.
+  Never read by the package.
 - `AGENTWATCH_LOOP_BREAKER` (read only, Feature 7, board approved): `off`
   (case-insensitive) turns off the coach hook's PreToolUse loop breaker.
   Default on.
+- **Sprint 49 Wave A linear regex** (#274, merged fc08888, 2026-12-04).
+  Security scanners use `_regex.compile_linear`; findings identical to
+  the frozen `re` patterns. Without RE2 the fallback stays < 1 s/MB on
+  crafted input except `key_value_secret` (~2.6 s/MB with or without RE2,
+  pre-existing, timing-tested); without RE2 a single match longer than
+  the window (e.g. a 70 KB JWT, 20 KB email) is missed. The socket
+  pattern no longer flags `python socketconnect` or a comment
+  "opens socket and connects". CI takes ~18 min (timing/fuzz tests).
+  Guard migrated (#276); hook lazy imports (#275: the PostToolUse hook
+  skips asyncio/watchfiles/psutil/sqlite3/textual, ~154 ms; tests/
+  test_hook_imports.py). Ledger + config_scan (#279). #278 (#283): long
+  pieces of commands over MAX_PARSE get the raw patterns on the whole
+  piece; a piece over 2 MiB asks. #285/#284 (#289): continuations joined
+  for long commands; a command over 2 MiB asks unread. #286: long pieces
+  get the full check on windows around risky words (token-dense benign
+  pieces over ~0.3-1 MB, RE2 up to 2 MB, ask too_long: 1 s budget). #295:
+  quote-aware split of long commands, its joined pieces checked last (a
+  JSON/prose body with `;` inside quotes is now one long piece: too_long
+  from ~0.2-0.8 MB). Open: #290, #287. CI (#282): 3 jobs, see Build Commands.
+- **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
+  Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
+  lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at
+  risk"; "compromised" needs a compromise-class finding at medium or above.
+  `exfil_pattern` drops to medium (`details.lowered = "docs_lookup"`) only
+  for <= 2 plain WebFetch/WebSearch lookups with no network-client token,
+  `/dev/tcp`, `mcp__` tool or credential access anywhere in the session
+  (#265). Ordinary-work benchmark (`tests/test_security_benchmark.py`, 36
+  sessions): 2/36 compromised (05a/05b, `sleep 1; curl localhost` beacon),
+  the board's 1.0 target; the worst-finding critical-rate gate stays xfail.
+  Firm rule: severity is never lowered by parsing shell; only exact-string
+  lowerings, detection set unchanged, regexes linear. Open, pre-existing:
+  #268 (Windows backslash paths missed by credential detectors), #269 (one
+  finding per signal per session hides later commands), #270
+  (`ActionBuffer.add` superlinear regex on a huge path; fixed in Sprint 49
+  Wave A), #271
+  (Claude Code actions carry no port/skill, so suspicious_port/skill_*
+  only fire on Moltbot).

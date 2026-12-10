@@ -35,6 +35,7 @@ import socket
 import stat
 import time
 import tomllib
+from bisect import bisect_left
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePath
@@ -42,6 +43,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agentwatch import claude_config
+from agentwatch._regex import compile_linear
 from agentwatch.detectors.security.injection import (
     _COMMENT_KEYWORD_RE,
     PromptInjectionDetector,
@@ -120,9 +122,27 @@ def show(path: PurePath | str) -> str:
 # Value checks
 # ---------------------------------------------------------------------------
 
+# Sprint 49: every regex here reads config values, markdown or skill scripts.
+# Each is a compile_linear pattern, or plain `re` listed in CONFIG_SCAN_EXEMPT
+# (tests/test_regex_no_raw_patterns.py) with the reason it is linear there:
+# mostly patterns whose matches have no length limit (a fallback window could
+# cut one), and patterns called once per window, segment, line or match, where
+# one RE2 call at a time is several times slower than `re` (the script checks
+# also have a CPU budget, which a slower check reaches sooner).
+#
 # ${VAR}, ${VAR:-x}, $VAR, ${env:VAR}, {env:VAR}, ${input:id}, %VAR%: resolved
 # at launch, not a hard-coded value.
 _VAR_REF = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_]\w*|\{env:[^}]*\}|%[A-Za-z_]\w*%")
+# After the last "}" only the unbraced forms can match (#247).
+_VAR_REF_OPEN = re.compile(r"\$[A-Za-z_]\w*|%[A-Za-z_]\w*%")
+
+
+def _strip_var_refs(value: str) -> str:
+    """_VAR_REF.sub("", value) in linear time. With no "}" after it, the
+    regex rescans to the end from every "${" and "{env:" (quadratic); no
+    match crosses the last "}", so the text after it gets the unbraced forms."""
+    cut = value.rfind("}") + 1
+    return _VAR_REF.sub("", value[:cut]) + _VAR_REF_OPEN.sub("", value[cut:])
 
 
 def _secret(key: str, value: str) -> tuple[str, str] | None:
@@ -131,7 +151,7 @@ def _secret(key: str, value: str) -> tuple[str, str] | None:
     Judged as ``key=value`` so a key name (API_KEY, Authorization) lets the
     assignment patterns fire; placeholders are skipped by the scanner itself.
     """
-    value = _VAR_REF.sub("", value).strip()
+    value = _strip_var_refs(value).strip()
     if not value:
         return None
     text = f"{key}={value}" if key else value
@@ -151,14 +171,21 @@ _DOCKER_VALUE_FLAGS = {"-e", "--env", "-v", "--volume", "-p", "--publish", "--na
                        "--network", "-w", "--workdir", "--entrypoint", "-u", "--user",
                        "--env-file", "--mount", "--platform", "-l", "--label", "-h",
                        "--hostname", "--add-host", "--pull", "-m", "--memory", "--cpus"}
-_SEMVER = re.compile(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?")
-_SHA = re.compile(r"[0-9a-f]{40}")
-_IMAGE = re.compile(r"[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?", re.I)
+_SEMVER = compile_linear(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?")
+_SHA = compile_linear(r"[0-9a-f]{40}")
+_IMAGE = compile_linear(r"[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?", re.I)
+_PATH_SEP = re.compile(r"[/\\]")
+_WIN_EXT = compile_linear(r"\.(cmd|exe|bat|ps1)$")
+_URL_REF = compile_linear(r"(git\+|git:|github:|gitlab:|bitbucket:|https?://|file:)", re.I)
+_HAS_LETTER = compile_linear(r"[a-z]", re.I)
+_DRIVE_PATH = compile_linear(r"[A-Za-z]:[\\/]")
+_PY_SPEC = compile_linear(r"([A-Za-z0-9._\[\],-]+)\s*(==|@)\s*(\S+)")
+_PY_VERSION = compile_linear(r"[\w.+!-]+")
 
 
 def _base(cmd: str) -> str:
-    name = re.split(r"[/\\]", cmd)[-1].lower()
-    return re.sub(r"\.(cmd|exe|bat|ps1)$", "", name)
+    name = _PATH_SEP.split(cmd)[-1].lower()
+    return _WIN_EXT.sub("", name)
 
 
 def _unwrap_cmd(argv: list[str]) -> list[str]:
@@ -221,7 +248,7 @@ def _package(args: list[str], value_flags: set[str], from_flags: set[str]) -> st
 
 
 def _is_url_ref(spec: str) -> bool:
-    return bool(re.match(r"(git\+|git:|github:|gitlab:|bitbucket:|https?://|file:)", spec, re.I))
+    return bool(_URL_REF.match(spec))
 
 
 def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
@@ -232,7 +259,7 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
     eco, args = r
     if eco == "docker":
         img = _package(args, _DOCKER_VALUE_FLAGS, set())
-        if not img or not _IMAGE.fullmatch(img) or not re.search(r"[a-z]", img, re.I):
+        if not img or not _IMAGE.fullmatch(img) or not _HAS_LETTER.search(img):
             return None
         if "@sha256:" in img:
             return None
@@ -244,7 +271,7 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
         spec = _package(args, _NPM_VALUE_FLAGS, {"-p", "--package"})
     else:
         spec = _package(args, _PY_VALUE_FLAGS, {"--from", "--spec"})
-    if not spec or spec.startswith((".", "/", "~", "\\")) or re.match(r"[A-Za-z]:[\\/]", spec):
+    if not spec or spec.startswith((".", "/", "~", "\\")) or _DRIVE_PATH.match(spec):
         return None  # a local path
     if spec.startswith("file:"):
         return None
@@ -258,21 +285,22 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
         if at and _SEMVER.fullmatch(ver):
             return None
         return "medium", spec, f"version '{ver}' is not exact" if at else "has no exact version"
-    m = re.fullmatch(r"([A-Za-z0-9._\[\],-]+)\s*(==|@)\s*(\S+)", spec)
-    if m and re.fullmatch(r"[\w.+!-]+", m.group(3)) and m.group(3) != "latest":
+    m = _PY_SPEC.fullmatch(spec)
+    if m and _PY_VERSION.fullmatch(m.group(3)) and m.group(3) != "latest":
         return None
     return "medium", spec, "has no exact version"
 
 
 # Credential dirs/files in a permission rule's path (beyond is_sensitive_path).
-_CREDENTIAL_DIR = re.compile(
+_CREDENTIAL_DIR = compile_linear(
     r"(^|[/\s])\.(aws|ssh|gnupg|kube|docker)(/|\s|\*|$)|(^|/)\.env(?!\.(example|sample|template))\b"
 )
 
 
 def _plain_http(url: str) -> str | None:
     """Host of a plain-http URL to a non-loopback host, else None."""
-    if not url.lower().startswith("http://") or _VAR_REF.search(url.split("/")[2]):
+    if (not url.lower().startswith("http://")
+            or _strip_var_refs(part := url.split("/")[2]) != part):  # a var ref
         return None
     try:
         host = urlsplit(url).hostname or ""
@@ -297,20 +325,139 @@ def _is_loopback(host: str) -> bool:
 
 
 _SHELLS = r"(?:(?:ba|z|da|k|fi)?sh|python3?|perl|ruby|node)"
-_PIPE_TO_SHELL = re.compile(
-    # curl ... | [tee f |] sh  (a single "|", not "||")
-    r"\b(?:curl|wget)\b[^;&\n]*?(?<!\|)\|(?!\|)\s*(?:sudo\s+(?:-\S+\s+)*)?(?:/\S*/)?"
-    + _SHELLS + r"\b"
-    # bash <(curl ...), bash -c "$(curl ...)", python3 -c "$(curl ...)"
-    r"|\b" + _SHELLS + r"\s+(?:-\w+\s+)*[\"']?(?:<\(|\$\()\s*(?:curl|wget)\b"
-    # eval "$(curl ...)", source <(curl ...), . <(curl ...)
-    r"|\beval\s+[\"']?\$\(\s*(?:curl|wget)\b"
-    r"|(?:^|[\s;&|(])(?:source|\.)\s+<\(\s*(?:curl|wget)\b"
-    r"|\b(?:iex|invoke-expression)\b.*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod"
-    r"|downloadstring)\b"
-    r"|\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:iex|invoke-expression)\b",
-    re.I,
-)
+# Download-and-run forms (the first five need curl or wget):
+# 1. curl ... | [tee f |] [sudo [-flags]] [/path/]sh  (a single "|", not "||";
+#    no ; & or newline between curl and that "|")
+# 2. bash [-flags] <(curl ...), bash -c "$(curl ...)", python3 -c "$(curl ...)"
+# 3. eval "$(curl ...)"
+# 4. source <(curl ...), . <(curl ...)
+# 5. iex ... iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring (one line)
+# 6. iwr|irm|invoke-webrequest|invoke-restmethod ... | iex (the "|" on that line)
+# One regex for all six rescans the rest of the line from every curl, iex or
+# shell word: minutes on a 100 KB value (#247). _PipeToShell finds each form's
+# first start in one left-to-right pass with the same matches.
+_EVAL_SUB = re.compile(r"\beval\s+[\"']?\$\(\s*(?:curl|wget)\b", re.I)  # 3
+_SOURCE_SUB = re.compile(r"(?:^|[\s;&|(])(?:source|\.)\s+<\(\s*(?:curl|wget)\b", re.I)  # 4
+_DOWNLOADER = re.compile(r"\b(?:curl|wget)\b", re.I)
+_CURL_ANYWHERE = re.compile("curl|wget", re.I)
+_IEX_ANYWHERE = re.compile("iex|invoke-expression", re.I)
+_SEGMENT_END = re.compile(r"[;&\n]")
+# Form 1's "|" (not "||"), its spaces, then a shell; or sudo and its flags;
+# or a path whose word has a "/" before a shell after it.
+_PIPE = r"\|(?<!\|\|)(?!\|)"  # a literal first: found by a fast scan
+_PIPE_SHELL = re.compile(_PIPE + r"\s*+(?=" + _SHELLS + r"\b)", re.I)
+_PIPE_SUDO = re.compile(_PIPE + r"\s*+sudo\s++", re.I)
+_SUDO_FLAGS = re.compile(r"(?:-\S++\s++)*+")
+_PIPE_SLASH = re.compile(r"\|(?<!\|\|)/")  # inside a word
+_PIPE_SPACE_SLASH = re.compile(_PIPE + r"\s++/")  # "/" starts a word
+_WORD_SLASH_SHELL = re.compile(r"(?<!\S)\S*/(?=" + _SHELLS + r"\b)", re.I)  # to the last
+_SHELL_WORD = re.compile(_SHELLS + r"\b", re.I)
+_SHELL_START = re.compile(r"\b" + _SHELLS + r"\s+", re.I)
+_WORD_FLAGS = re.compile(r"(?:-\w++\s++)*+")
+_SUB_DOWNLOAD = re.compile(r"[\"']?(?:<\(|\$\()\s*(?:curl|wget)\b", re.I)
+_IEX = re.compile(r"\b(?:iex|invoke-expression)\b", re.I)
+_PS_FETCH = r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod"
+_PS_FETCH_ANY = re.compile(_PS_FETCH + r"|downloadstring)\b", re.I)
+_PS_FETCH_CMD = re.compile(_PS_FETCH + r")\b", re.I)
+_PIPE_IEX = re.compile(r"\|\s*+(?:iex|invoke-expression)\b", re.I)
+_AT = re.compile("")
+
+
+class _PipeToShell:
+    """Download-and-run in a command: ``search(text)`` returns a match whose
+    start() is where the first form above starts (empty, so end() == start()),
+    else None. Linear time; the old single regex is kept in
+    tests/test_config_scan_linear.py, which checks both agree."""
+
+    def search(self, text: str) -> re.Match[str] | None:
+        # Cheap tests first: each form needs these characters.
+        starts: list[int | None] = []
+        pipe = "|" in text
+        if _CURL_ANYWHERE.search(text):
+            if pipe:
+                starts.append(self._pipe(text))
+            if "<(" in text or "$(" in text:
+                starts.append(self._shell_sub(text))
+                starts += [m.start() for m in (_EVAL_SUB.search(text),
+                                               _SOURCE_SUB.search(text)) if m]
+        if _IEX_ANYWHERE.search(text):
+            starts.append(self._then_on_line(text, _IEX, _PS_FETCH_ANY))
+            if pipe:
+                starts.append(self._then_on_line(text, _PS_FETCH_CMD, _PIPE_IEX))
+        starts = [s for s in starts if s is not None]
+        return _AT.match(text, min(starts)) if starts else None
+
+    @staticmethod
+    def _pipe(text: str) -> int | None:
+        """Form 1. Only the first curl of a ;&\\n segment can match: a later
+        one sees a subset of its pipes."""
+        good: list[int] | None = None
+        pos = 0
+        while w := _DOWNLOADER.search(text, pos):
+            if good is None:
+                good = _PipeToShell._good_pipes(text)
+            i = bisect_left(good, w.end())
+            if i == len(good):
+                return None
+            sep = _SEGMENT_END.search(text, w.end())
+            if sep is None or good[i] < sep.start():
+                return w.start()
+            pos = sep.start() + 1
+        return None
+
+    @staticmethod
+    def _good_pipes(text: str) -> list[int]:
+        """Sorted positions of each "|" that form 1's shell follows."""
+        # A word with a "/" before a shell: its start -> the last such "/".
+        # A path at p runs a shell if a later "/" in its word does: p < last.
+        last = ({m.start(): m.end() - 1 for m in _WORD_SLASH_SHELL.finditer(text)}
+                if "/" in text else {})
+        good = [m.start() for m in _PIPE_SHELL.finditer(text)]
+        for start, end in last.items():
+            good += [m.start() for m in _PIPE_SLASH.finditer(text, start, end)]
+        good += [m.start() for m in _PIPE_SPACE_SLASH.finditer(text)
+                 if m.end() - 1 < last.get(m.end() - 1, -1)]
+        flags_end, ok = -1, False
+        for m in _PIPE_SUDO.finditer(text):
+            # A sudo inside the last flag run ("-x|sudo -y") ends where it does.
+            if m.end() > flags_end:
+                flags_end = _SUDO_FLAGS.match(text, m.end()).end()  # a word start
+                ok = bool(_SHELL_WORD.match(text, flags_end)
+                          or (text.startswith("/", flags_end)
+                              and flags_end < last.get(flags_end, -1)))
+            if ok:
+                good.append(m.start())
+        return sorted(good)
+
+    @staticmethod
+    def _shell_sub(text: str) -> int | None:
+        """Form 2. A shell word inside an earlier one's flags ("-bash ")
+        ends at the same place, so it is skipped."""
+        pos = 0
+        while m := _SHELL_START.search(text, pos):
+            e = _WORD_FLAGS.match(text, m.end()).end()
+            if _SUB_DOWNLOAD.match(text, e):
+                return m.start()
+            pos = max(e, m.start() + 1)
+        return None
+
+    @staticmethod
+    def _then_on_line(text: str, first: re.Pattern[str], then: re.Pattern[str]) -> int | None:
+        """Forms 5 and 6: the start of the first *first* match with a *then*
+        match after it on its line (*then* may run on past the line). Lines
+        before the next *then* match are skipped: none can hold one."""
+        pos = 0
+        while m := first.search(text, pos):
+            t = then.search(text, m.end())
+            if t is None:
+                return None
+            if text.find("\n", m.end(), t.start()) < 0:
+                return m.start()
+            pos = text.rfind("\n", 0, t.start()) + 1
+        return None
+
+
+_PIPE_TO_SHELL = _PipeToShell()
 
 # Invisible or text-reordering chars: zero-width space and word joiners, bidi
 # embeddings/overrides/isolates (Trojan Source) and Unicode tag chars (ASCII
@@ -327,11 +474,12 @@ _FLAG = re.compile("\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f")
 # A small, high-confidence subset of the injection phrases: the full shared
 # INJECTION_PATTERNS ("you are now", "act as a", "system:") match ordinary
 # skill and agent prompts.
-_INJECTION_TEXT = re.compile(
+_INJECTION_TEXT = compile_linear(
     "|".join(PromptInjectionDetector.HIGH_CONFIDENCE_PATTERNS[:2]
              + [r"<\|im_start\|>", r"<\|system\|>", r"<<SYS>>"]),
     re.I,
 )
+_INJECTION_WORD = compile_linear(r"injection", re.I)
 
 
 _QUOTES = set("\"'`\u201c\u2018")
@@ -418,11 +566,12 @@ _RUN_AS_CODE = (r"\b(?:exec\s*\(\s*open|execfile|runpy\.run_path)\s*\(\s*[\"']"
                 r"[^\"'\n]{0,200}?(?<![\w.-])")
 _CALL_STRING = re.compile(r"\"((?:[^\"\\\n]|\\.){0,400})\"|'((?:[^'\\\n]|\\.){0,400})'"
                           r"|`([^`\n]{0,400})`")
+_TICK_STRING = re.compile(r"`([^`\n]{0,400})`")  # rb, pl, php: a backtick command
 _INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "node",
                  "ruby", "perl", "pwsh", "powershell", "cmd"}
 _INLINE_FLAGS = {"-c", "/c", "/k", "-command"}  # their value is a command string
 _CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php"}
-_SHEBANG_CODE = re.compile(r"#![^\n]{0,100}?\b(?:python[\d.]*|node|ruby|perl|php)\b")
+_SHEBANG_CODE = compile_linear(r"#![^\n]{0,100}?\b(?:python[\d.]*|node|ruby|perl|php)\b")
 # Files the script checks read: by extension, else a `#!` first line, else
 # (no extension) an exec bit.
 _SCRIPT_EXT = {".sh", ".bash", ".zsh", ".fish", ".ksh", ".ps1", ".psm1", ".bat", ".cmd",
@@ -453,14 +602,20 @@ _CRED_REF = re.compile(
 _DATA_EXT = {".json", ".yaml", ".yml", ".toml", ".txt", ".csv", ".lock", ".ini", ".cfg",
              ".rst", ".html", ".xml", ".svg"}
 _SHELL_EXT = {".sh", ".bash", ".zsh", ".ksh"}
-_SHEBANG_SH = re.compile(r"#![^\n]{0,100}?\b(?:ba|z|da|k)?sh\b")
+_SHEBANG_SH = compile_linear(r"#![^\n]{0,100}?\b(?:ba|z|da|k)?sh\b")
 _MAX_DOWNLOADS = 20
 _RUN_AFTER = 20_000  # chars after a download searched for its run
 # Script checks: regexes run on windows of at most _WINDOW chars (a line, or
 # overlapping slices of a longer one), within _SCRIPT_BUDGET_S CPU per file.
+# The whole file's checks share it (#281): the trigger scan, the windows and
+# the download runs stop at _SCRIPT_BUDGET_S - _GUARD_RESERVE_S, and guard's
+# shell check gets what is left (at least the reserve).
 _WINDOW = 2_000
 _OVERLAP = 400
 _SCRIPT_BUDGET_S = 1.0
+_GUARD_RESERVE_S = 0.25
+_clock = time.process_time  # script checks' CPU clock (patched in tests)
+_TIME_LIMIT = "script checks stopped (time limit)"
 _SCRIPT_WHAT = {"remote_script": "downloads and runs a script",
                 "encoded_exec": "decodes and runs hidden code",
                 "download_exec": "downloads a file and runs it",
@@ -636,11 +791,13 @@ class Scanner:
             return f"line {_line_of(text, pos)}" if loc == "(file)" else loc
 
         # Flags blanked to spaces of the same length: positions (lines) hold.
-        hidden = list(_HIDDEN_CHAR.finditer(_FLAG.sub(lambda m: " " * len(m.group()), text)))
-        if hidden:
-            first = hidden[0]
+        # Counted, not listed: a file of only U+200B is 2M match objects (#281).
+        blanked = _FLAG.sub(lambda m: " " * len(m.group()), text)
+        first = _HIDDEN_CHAR.search(blanked)
+        if first:
+            count = 1 + sum(1 for _ in _HIDDEN_CHAR.finditer(blanked, first.end()))
             self.add("high", "hidden_text", agent, path, at(first.start()),
-                     f"{len(hidden)} invisible character(s), first U+{ord(first.group()):04X} "
+                     f"{count} invisible character(s), first U+{ord(first.group()):04X} "
                      f"at {at(first.start())}")
         pos = 0
         while (start := text.find("<!--", pos)) >= 0:
@@ -659,7 +816,7 @@ class Scanner:
             # A quoted phrase, or a file that names prompt injection, is most
             # likely a warning about it rather than an attack.
             quoted = text[:m.start()].rstrip()[-1:] in _QUOTES
-            mention = quoted or re.search(r"injection", text, re.I) is not None
+            mention = quoted or _INJECTION_WORD.search(text) is not None
             self.add("low" if mention else "medium", "injection_text", agent, path,
                      at(m.start()), f"Instruction-override phrase at {at(m.start())}"
                      + (" (quoted or in a file about prompt injection)" if mention else ""))
@@ -813,11 +970,15 @@ class Scanner:
             for k, v in env.items():
                 self._secret_value(str(k), v, agent, path, f"env.{k}", "Settings env")
 
+    # Tool(arg). Possessive spaces (#247): "a" + 100 KB of spaces + "x" took
+    # minutes, trying every split of the spaces between the two \s*.
+    _ALLOW_RULE = compile_linear(r"\s*+([\w*]+)\s*+(?:\((.*)\))?\s*", re.S)
+
     _BROAD_TOOLS = {"Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit",
                     "WebFetch"}
 
     def _allow_rule(self, rule: str, path: Path, loc: str) -> None:
-        m = re.fullmatch(r"\s*([\w*]+)\s*(?:\((.*)\))?\s*", rule, re.S)
+        m = self._ALLOW_RULE.fullmatch(rule)
         if not m:
             return
         tool, arg = m.group(1), m.group(2)
@@ -1073,17 +1234,24 @@ class Scanner:
         regexes only (no shell parsing of our own). One finding per kind."""
         from agentwatch import guard
 
-        found: dict[str, tuple[int, str]] = {}  # kind -> (pos, label)
+        # kind -> (pos, label); pos None: guard's whole-text check, line unknown.
+        found: dict[str, tuple[int | None, str]] = {}
         saved: list[tuple[str, int, int, str]] = []  # (kind, start, end, file)
-        deadline = time.process_time() + _SCRIPT_BUDGET_S
+        # One budget for the whole file (#281); guard keeps a reserve after it.
+        end_all = _clock() + _SCRIPT_BUDGET_S
+        deadline = end_all - _GUARD_RESERVE_S
+        cut = False  # some of the text was not checked (time limit)
         suffix = path.suffix.lower()
         creds = suffix not in _DATA_EXT and not path.name.lower().endswith("ignore")
-        # _PIPE_TO_SHELL backtracks badly on long lines: the patterns run on
-        # line windows of at most _WINDOW chars; comment lines are skipped.
-        for pos, chunk in _trigger_windows(text, _COMMENTS.get(suffix, ("#",))):
-            if time.process_time() > deadline:
-                self.report.skipped.append({"file": show(path),
-                                            "reason": "script checks stopped (time limit)"})
+        lines = _trigger_lines(text, deadline)
+        if lines is None:
+            cut, lines = True, []
+        # _DECODE_EXEC and _SAVED look up to 300 chars past every trigger word
+        # (0.5 s on a 20 KB line of "base64 -d "): the patterns run on line
+        # windows of at most _WINDOW chars; comment lines are skipped.
+        for pos, chunk in _trigger_windows(text, _COMMENTS.get(suffix, ("#",)), lines):
+            if _clock() > deadline:
+                cut = True
                 break
             for kind, rx in (("remote_script", _PIPE_TO_SHELL), ("encoded_exec", _DECODE_EXEC)):
                 if kind not in found and (m := rx.search(chunk)):
@@ -1099,27 +1267,43 @@ class Scanner:
                         break
         style = _run_style(suffix, text)
         for kind, start, end, name in saved[:_MAX_DOWNLOADS]:
-            base = re.split(r"[/\\]", name.rstrip("/\\").split("?")[0])[-1]
-            if (kind in found or base in ("", ".", "..", "-") or name.startswith("/dev/")
-                    or time.process_time() > deadline):
+            base = _PATH_SEP.split(name.rstrip("/\\").split("?")[0])[-1]
+            if kind in found or base in ("", ".", "..", "-") or name.startswith("/dev/"):
                 continue
+            if _clock() > deadline:
+                cut = True
+                break
             # The run must follow within _RUN_AFTER chars of the save.
             if _runs_file(style, text, end, end + _RUN_AFTER, base):
                 found[kind] = (start, "")
         if suffix in _SHELL_EXT or _SHEBANG_SH.match(text):
-            reason = guard.check_command(text)
+            # The rest of the file's budget, at least the reserve; guard's
+            # clock is wall time, so this CPU remainder is an upper bound.
+            reason = guard.check_command(text, budget_s=max(0.0, end_all - _clock()))
             if reason == guard.REASONS["pipe_shell"]:
-                found.setdefault("remote_script", (0, ""))
+                found.setdefault("remote_script", (None, ""))
             elif reason and reason.startswith(guard.REASONS["secret"].split("(")[0]):
                 found.setdefault("credential_read",
-                                 (0, reason.split("(", 1)[-1].split(")", 1)[0]))
+                                 (None, reason.split("(", 1)[-1].split(")", 1)[0]))
+            elif reason == guard.REASONS["too_long"]:
+                cut = True
+        if cut:
+            self.report.skipped.append({"file": show(path), "reason": _TIME_LIMIT})
         for kind, (pos, label) in found.items():
-            start = text.rfind("\n", 0, pos) + 1
-            end = text.find("\n", pos)
-            evidence = one_line(text[start: end if end >= 0 else len(text)], 100)
             what = _SCRIPT_WHAT[kind] + (f" ({label})" if label else "")
+            if pos is None and cut:
+                # Found by guard's whole-text check after the line checks
+                # stopped: which line is not known (#281), so none is quoted.
+                where, evidence = "(file)", "line not located (script checks stopped at the " \
+                                            "time limit)"
+            else:
+                pos = pos or 0  # guard on a fully checked file: line 1, as before
+                start = text.rfind("\n", 0, pos) + 1
+                end = text.find("\n", pos)
+                evidence = one_line(text[start: end if end >= 0 else len(text)], 100)
+                where = f"line {_line_of(text, pos)}"
             self.add("medium" if kind == "credential_read" else "high", kind, "claude-code",
-                     path, f"line {_line_of(text, pos)}", f"Skill script {what}: {evidence}",
+                     path, where, f"Skill script {what}: {evidence}",
                      _SKILL_SCRIPT_WHY if kind == "remote_script" else None)
 
     # -- entry --------------------------------------------------------------
@@ -1208,16 +1392,63 @@ class Scanner:
         return self.report
 
 
-_STR = r'("(?:\\.|[^"\\])*")'
-_JSONC_COMMENT = re.compile(_STR + r"|//[^\n]*|/\*[\s\S]*?\*/")
-_JSONC_COMMA = re.compile(_STR + r"|,(?=\s*[}\]])")
+_STR_BODY = re.compile(r'(?:\\.|[^"\\])*+')  # a string's text, up to its closing quote
+_COMMA_END = re.compile(r"\s*+[}\]]")
+_JSONC_MARKS = {marks: re.compile("[" + re.escape(marks) + "]") for marks in ('"/', '",')}
 
 
 def _strip_jsonc(text: str) -> str:
     """JSON with comments and trailing commas (VS Code's mcp.json) -> JSON."""
-    for rx in (_JSONC_COMMENT, _JSONC_COMMA):
-        text = rx.sub(lambda m: m.group(1) or "", text)
-    return text
+    return _jsonc_pass(_jsonc_pass(text, '"/'), '",')
+
+
+def _jsonc_pass(text: str, marks: str) -> str:
+    """One left-to-right pass over *text* keeping strings ("...", backslash
+    escapes, none before a newline): '"/' drops // and /* */ comments, '",'
+    drops a comma before } or ]. The same output as the regex subs it replaced
+    (kept in tests/test_config_scan_linear.py), in linear time: those rescanned
+    an unclosed string or comment to the end from every later quote or /*
+    (#247)."""
+    find = _JSONC_MARKS[marks].search
+    out: list[str] = []
+    keep = i = 0
+    unclosed = -1  # a quote before here opens a string that never closes
+    no_close = False  # no */ after a /* already seen
+    while m := find(text, i):
+        j = i = m.start()
+        c = text[j]
+        if c == '"':
+            # A quote inside an unclosed string's text is an escaped \", so
+            # the string from it reads the same text and does not close either.
+            if j >= unclosed:
+                end = _STR_BODY.match(text, j + 1).end()
+                if text[end:end + 1] == '"':
+                    i = end + 1
+                    continue
+                unclosed = end
+            i = j + 1
+            continue
+        if c == ",":
+            i = j + 1
+            if _COMMA_END.match(text, i):
+                out.append(text[keep:j])
+                keep = i
+            continue
+        if text.startswith("//", j):
+            end = text.find("\n", j)
+            end = len(text) if end < 0 else end
+        elif text.startswith("/*", j) and not no_close:
+            end = text.find("*/", j + 2) + 2
+            no_close = end < 2
+        else:
+            end = -1
+        if end < 2:
+            i = j + 1
+            continue
+        out.append(text[keep:j])
+        keep = i = end
+    out.append(text[keep:])
+    return "".join(out)
 
 
 @lru_cache(maxsize=64)
@@ -1267,11 +1498,11 @@ def _named(base: str) -> str:
 
 def _shell_runs(command: str, base: str) -> bool:
     """True when the shell command line *command* runs the file *base*."""
-    return re.search(_RUN_SHELL + _named(base), command, re.I | re.M) is not None
+    return re.compile(_RUN_SHELL + _named(base), re.I | re.M).search(command) is not None
 
 
 def _is_file(arg: str, base: str) -> bool:
-    return re.split(r"[/\\]", arg)[-1] == base
+    return _PATH_SEP.split(arg)[-1] == base
 
 
 def _call_runs(args: str, base: str) -> bool:
@@ -1288,7 +1519,7 @@ def _call_runs(args: str, base: str) -> bool:
     for flag, value in zip(strings, strings[1:], strict=False):
         if flag.lower() in _INLINE_FLAGS and _shell_runs(value, base):
             return True
-    program = re.split(r"[/\\]", strings[0])[-1].lower().removesuffix(".exe")
+    program = _PATH_SEP.split(strings[0])[-1].lower().removesuffix(".exe")
     if program in _INTERPRETERS:
         for arg in strings[1:]:
             if arg.startswith("-") or arg.lower() in _INLINE_FLAGS:
@@ -1310,7 +1541,7 @@ def _runs_file(style: str, text: str, pos: int, endpos: int, base: str) -> bool:
         if _call_runs(text[m.end(): min(nl if nl >= 0 else len(text), m.end() + 1000)], base):
             return True
     if style == "code-ticks":
-        for m in re.compile(r"`([^`\n]{0,400})`").finditer(text, pos, endpos):
+        for m in _TICK_STRING.finditer(text, pos, endpos):
             if _shell_runs(m.group(1), base):
                 return True
     return False
@@ -1347,16 +1578,26 @@ _TRIGGER_WORDS = ("curl", "wget", "iwr", "irm", "invoke-", "iex", "downloadstrin
                   ".docker/", ".kube/")
 
 
-def _trigger_lines(text: str) -> list[tuple[int, int]]:
+_CLOCK_EVERY = 1024  # trigger finds between reads of the clock
+
+
+def _trigger_lines(text: str, deadline: float | None = None) -> list[tuple[int, int]] | None:
     """Sorted (start, end) of each line of *text* holding a trigger word,
-    case-insensitively. str.find per word; each line is found once per word."""
+    case-insensitively. str.find per word; each line is found once per word.
+    None once _clock() passes *deadline* (read every _CLOCK_EVERY finds)."""
     low = text.lower()
     if len(low) != len(text):  # lowercasing moved offsets (rare Unicode)
         low = "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
     lines: set[tuple[int, int]] = set()
+    finds = 0
     for word in _TRIGGER_WORDS:
+        if deadline is not None and _clock() > deadline:
+            return None
         i = low.find(word)
         while i >= 0:
+            finds += 1
+            if deadline is not None and finds % _CLOCK_EVERY == 0 and _clock() > deadline:
+                return None
             start = low.rfind("\n", 0, i) + 1
             nl = low.find("\n", i)
             end = len(low) if nl < 0 else nl
@@ -1365,10 +1606,12 @@ def _trigger_lines(text: str) -> list[tuple[int, int]]:
     return sorted(lines)
 
 
-def _trigger_windows(text: str, comments: tuple[str, ...]):
+def _trigger_windows(text: str, comments: tuple[str, ...],
+                     lines: list[tuple[int, int]] | None = None):
     """_windows of each line of *text* that holds a trigger word (offsets
-    into *text*): every script pattern needs one."""
-    for start, end in _trigger_lines(text):
+    into *text*; *lines*: _trigger_lines(text) already found): every script
+    pattern needs one."""
+    for start, end in _trigger_lines(text) if lines is None else lines:
         for pos, chunk in _windows(text[start:end], comments):
             yield start + pos, chunk
 

@@ -43,7 +43,7 @@ type: fix | feat | refactor | test | docs | chore
 
 ## Current Sprint (CTO Updates This Section)
 
-> **Latest: Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
+> **Latest: Sprint 50, security false alarms (2026-11-25, top priority, before Sprint 49), then Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
 > Sprints below are kept in chronological order.
 
 ### Sprint: Sprint 0 — Repository Bootstrap & Baseline Health
@@ -5747,3 +5747,82 @@ Criteria
 
 **Next waves (planned):** research 5 (ledger), 4 (drift pinning), 2 (other agents' hooks, needs live hook checks per agent), then 9 (context % and branch in watch-all), 11 (scheduled digest).
 
+
+### Sprint 49 -- regex safety: linear-time scanning of untrusted text (planned 2026-11-20)
+
+Board (2026-11-20), after the Rust assessment: no Rust rewrite and no speed-only work ("whats the point of doing all of that for 100 ms"); do the regex work because it is a safety issue: "if its about safety then go ahead". Problem: patterns that can backtrack for seconds on one long line let a hostile log line, config value or command hang a scan or stall the guard (#247, #222, #228 and about 8 earlier fixes, each patched one at a time). Measured (Linux): 61 of 258 compiled patterns use lookaround/backrefs/possessive, which no linear engine supports, so they need rewrites either way; re2 was 7.4x faster on the 97 compatible scanner patterns. In flight at plan time: #247 (`_PIPE_TO_SHELL`, config_scan.py), #242 (exit 3), research 9 (context % and branch).
+
+Dependency (board-approved with the plan): `google-re2`, a core dependency with environment markers limited to platforms that have wheels (1.1.20251105: cp311-cp313 on Windows x86/x64/arm64, macOS 13+ x86_64/arm64, manylinux x86_64/aarch64). Elsewhere, and if the import fails, fall back to `re` on bounded input. Install must never need a C++ build.
+
+**Wave A: linear regex foundation + security scanners (`fix/regex-linear-scanners`)**
+- [x] Inventory (in the PR body): every compiled pattern that runs on untrusted text (log lines, tool input/output, commands, config values), its file, whether re2 can take it, and how long it takes on adversarial input with `re` today.
+- [x] One helper (`agentwatch/_regex.py` or similar): `compile_linear(pattern, flags)` returns a compiled object with the `re` API the callers use (`search`, `finditer`, `match`, `.start()`, `.group()`); re2 when available and the pattern is supported, otherwise `re` with an input bound per call (no silent truncation of findings: a scan cut by the bound is recorded or windowed with overlap, like the skill-script windows).
+- [x] Migrate the security scanners (secret_scanner, security_patterns, injection, privilege, network, supply_chain, credentials, pii) to it. Rewrite patterns that use lookaround/backrefs where possible; any left on `re` are listed with their bound and a timing test.
+- [x] Equivalence: a test that runs old `re` and new patterns over every existing fixture plus adversarial/fuzzed lines and asserts identical findings (same matches, same spans). Known re2 differences (Unicode `\b`/`\w`/`\s`) handled or proven not to matter.
+- [x] Timing tests: each migrated pattern on 1 MB of adversarial input < 0.1 s (generous CI bound).
+- [x] config_scan.py is #247's; guard.py is Wave B. Don't touch either.
+- [x] ruff + full pytest green on Linux; install check without re2 (fallback path) green; QA pass.
+- Shipped: #274 merged fc08888 (2026-12-04), 3 QA rounds (last PASS: 0 differences over 4,500 texts), CI green 3.11/3.12. Board changed the dependency (2026-12-03): google-re2 is an OPTIONAL extra (`agentwatch-monitor[re2]`), fallback fixed to <= 1 s/MB. Exceptions: `key_value_secret` ~2.6 s/MB with or without RE2 (pre-existing, timing-tested); `INJECTION_REGEX` 1.37 and `PRIVILEGE_COMMAND_REGEX` 1.26 s/MB over three scans (< 0.5 s per search); fallback misses single matches longer than the window (70 KB JWT, 20 KB email). Also fixed #270 and the `pytest -k reconnect` socket false alarm (`python socketconnect` and "# opens socket and connects" no longer flagged). CI now ~18 min: trim in Wave B.
+
+**Wave B: guard.py and the remaining command parsers (`fix/regex-linear-guard`)**
+- [x] B1 guard.py (30 patterns): every pattern via `compile_linear` (or listed as exempt with a reason: fixed-length/anchored tokenizers already linear). Guard decisions identical on the whole guard corpus (test_guard.py, test_guard_switch.py, test_guard_cli.py) plus a differential test old-vs-new over fuzzed/adversarial commands: no decision changes, above all no new allow. 1 s budget kept. Timing: 1 MB adversarial commands, each pattern < 0.5 s, check_command answers within budget (ask, never hang). Hook cost: PreToolUse import + first check not slower by more than 20 ms vs develop (measured, in PR body); guard stays stdlib-only when re2 is absent -- shipped #276 (55a1792, 2026-12-05): 23 patterns on compile_linear, 27 exempt on plain `re` (tokenizers/iterated patterns ~10x slower on RE2; _FORK_BOMB backreference; _GUARD_RAW and _GROUP_REDIR unbounded matches), each timed at 1-4 MB. Two develop patterns rewritten exactly (option tests 2 s, printf directive 11 s on 20K). QA: 0 decision/reason differences over ~104K commands x 3 engine setups; 1 MB commands < 0.3 s; hook +5-12 ms. QA latent finding (_GUARD_RAW windowed miss > 256K chars) fixed (94adf4a). Commands that develop timed out on now get the real answer (board ok).
+- [x] B2 ledger.py (9 patterns): same helper; ledger output identical on test_ledger.py fixtures -- shipped #279 (4b722f9, 2026-12-05): 9 on compile_linear, 2 exempt (_URL unbounded, _home_re .sub); inline `-[a-z]*c[a-z]*` (2 s on 20K) -> guard._OPT_C. QA: 0 diffs over ~103K comparisons x 3 engine modes
+- [x] B3 config_scan.py (51 patterns): same helper; findings identical on test_config_scan*.py; guard, ledger and config_scan added to test_regex_no_raw_patterns -- shipped #279: 15 on compile_linear, 42 + 2 runtime-built exempt (per-segment loops 1.5-4.8 s/MB on RE2, unbounded matches, script windows). QA: 0 diffs over ~8.3K full scans x 3 modes; byte-identical CLI output. Pre-existing, filed: #280 (ledger URL query not scrubbed when glued to _/digit), #281 (config-scan budget line numbers, hidden-char memory, ~1.25 s CPU per file)
+- [x] CI time back under ~10 min (fuzz/timing at full size once, smaller elsewhere) without dropping coverage -- #282 (28f722c, 2026-12-05): 3 jobs (3.11 + 3.12 every test at reduced size; `full-size` job on 3.12 runs the 4 full-size regex files serially), each 7-10 min (was 12-20); CPU best-of-3 timing; mutation checks fail as they should; `AGENTWATCH_FULL_SIZE` test-only env var (board delegated approval 2026-12-05). No xdist (measured: no help for the serial timing step)
+- [x] ruff + full pytest green on CI (3.11, 3.12), fallback (no re2) green; QA pass per task
+- [x] #278 (#283, 5906a54): long pieces of commands over MAX_PARSE get the raw patterns on the whole piece (after every reading allowed; reasons kept); a piece over 2 MiB asks too_long. QA: 0 ask->allow over ~900 commands x 2 engines; 165 new asks. Trade-offs accepted: `echo ... rm -rf ./build` past char 500 asks; benign single piece > 2 MiB asks
+- Filed from Wave B QA: #284 (whole-command passes before the first budget check, 16 MB near the 4 s fail-open watchdog), #285 (high: `\<newline>` splits a bomb in long commands), #286 (high: long pieces only get raw patterns, so `rm -fr ~`, `curl|sh`, `cat .env` pass), #287 (low: guard globals not thread-safe, visual only)
+
+**Sprint 49 complete (2026-12-05).**
+- [x] #285 + #284 (#289, 191073c, 2026-12-06): long commands with `\<newline>` are also checked with every continuation removed (after every other check allowed; reasons kept); a command over `_COMMAND_MAX` (2 MiB) asks too_long before any pass (64 MB hook: 0.3 s ask; develop failed open). QA: 0 ask->allow over ~3.4K cases x 2 engines; answers up to MAX_PARSE identical. Board (delegated): accepted the reason change above the cap (still asks, now too_long) and that on a 3x slower machine a cap-size check may take ~1.6 s (asks before the 4 s watchdog, never fails open)
+- Follow-up filed: #290 (continuation re-check slow on large benign heredocs: too_long at ~300 KB; flaky single-sample hook timing test)
+
+**Next (board decision 2026-12-06): #286, option A "full check near risky words".** For each long piece, cut a bounded window around each `_RELEVANT` token, extended to word/quote boundaries, and run the full check_command on it; no keyword-only asks; windows that cannot all be checked in budget -> too_long. Builds on `_head()` / `_long_pieces()` from #289. Then #290, #287 (low), #280/#281 (low).
+
+**Wave C: hook import cost (small)**
+- [x] `parser/__init__` really lazy, as CLAUDE.md claims (today the PostToolUse hook imports 258 modules: asyncio, watchfiles, psutil, sqlite3, aider/cursor parsers). Test: importing `agentwatch.coach` does not import watchfiles, psutil, sqlite3 or textual. -- shipped #275 (2f018a2, 2026-12-05): hook no longer loads asyncio/watchfiles/psutil/sqlite3/textual; PostToolUse 225 -> 154 ms, modules 267 -> 158 (QA). New agent_names.py. Follow-up: health/errors.py imports secret_scanner, which loads every security detector (~150 modules still).
+
+**Parked:** Rust (full or partial), orjson/msgspec, the benchmark suite, and other speed-only work. Revisit Rust only if Windows PreToolUse p50 > 150 ms or users report slow hooks.
+
+### Sprint 50 -- security false alarms (planned 2026-11-25, runs BEFORE Sprint 49)
+
+Board (2026-11-25): false alarms are the top priority. Product review (0.2.2 on 37 real Claude Code sessions): 16 exited critical and 6 warning; every critical sampled was a false alarm. Examples: privilege on `chmod 700 ~` and `cat > file`; C2 beacon on `git add -A` and `npm test | grep`; dangerous command on `echo >> notes`; secrets on AWS's documented example key and test-fixture keys. Board also decided: no command cuts ("an app for professionals"), no rename, nothing to `main`, 1.0 readiness review only when the board says so. Sprint 49 (regex re2 migration) touches the same scanner files, so it waits until Sprint 50 lands.
+
+Rules (from Sprints 43-44, see memory): the detection set stays identical to develop (never fewer matches); fixes only LOWER SEVERITY, and only when the whole command/segment fits a strict safe shape (allowlist, never a denylist of bad markers); every regex linear (1 MB adversarial < 0.5 s); adversarial QA on every narrowing.
+
+**Wave 1: measure (`chore/fp-measure`)**
+- [ ] `scripts/fp_corpus.py`: runs security mode over every local Claude Code session (config_dirs), prints per detector/signal counts by severity and the session exit distribution; `--examples` prints redacted one-line evidence locally. Nothing from real transcripts is committed.
+- [ ] Triage table in the PR body: each critical/high signal seen locally -> rule, count, TP/FP, proposed severity shape.
+- [ ] Synthetic benign corpus fixture (`tests/fixtures/security_benign.jsonl`) reproducing every FP class found, plus a test that records today's severities (baseline for Wave 2).
+
+**Wave 2: severity fixes (`fix/security-false-alarms`)**
+- [ ] Per FP class: lower severity under a strict safe shape; detection still fires (same finding, lower severity).
+- [ ] Known documentation example credentials (e.g. AWS `AKIAIOSFODNN7EXAMPLE`) and obvious placeholders -> low, not critical.
+- [ ] Benign corpus: no critical, no high. Existing malicious fixtures: severities unchanged or higher.
+- [ ] Gate test: benign corpus critical rate 0; local measurement target <= 2% sessions critical, <= 10% high (reported in PR, not CI).
+- [ ] Adversarial QA round (bypass attempts for each safe shape).
+
+**Wave 3: suppression (`feature/security-suppress`)**
+- [ ] A suppression file (project `.agentwatch/ignore` or similar, plus user-level) keyed by finding fingerprint/dedup key with a required reason; suppressed findings still listed as suppressed in --json, never silently dropped; `check --security`/`security-scan` exit codes ignore them.
+- [ ] `list-detectors` shows all detectors by default (review: 16 shown, 37 exist).
+
+**Sprint 50 update (2026-11-28).** Wave 1 merged (#255). Wave 2 (#256, allowlist "safe shapes") closed by the board after two adversarial QA rounds found 9 blocking bypasses; after the reverts it changed 1 of 154 local verdicts. Firm rule from now on: no severity-by-command-shape work (third failure after Sprints 43 and 44). Board decisions: Rust dropped (spike deleted), pure-Python scanner prefilter parked. Replacement plan, running in parallel:
+- [x] `fix/security-score-cap`: low/medium findings alone cap at "at risk" (exit 1); only high/critical can be "compromised" (exit 2)
+- [x] `fix/security-example-keys`: exact documented example keys and repeated-character dummies are low (salvaged from #256)
+- [x] `test/security-benign-benchmark`: 30+ synthetic ordinary-work sessions, CI gate critical <= 2% / high <= 10% (xfail until the cap and suppression land); this machine's history stays a stress test
+- [x] `fix/redact-thrash-evidence`: tool_thrash and stats display text redacted (secret leak found in the #255 audit)
+- [ ] Wave 3 suppression file (after the above)
+
+Results (2026-11-28): merged to develop: #259 score cap, #260 ordinary-work benchmark (36 synthetic sessions; develop at 33.3% critical, 5.6% high, critical gate xfail strict), #257 display redaction (+ follow-up #261 scanner gaps), #258 example/dummy keys (adversarial QA pass). Remaining benchmark criticals: rm -rf /tmp, sleep;curl localhost, chmod 755 scripts, local Postgres URL in compose. Open board question: destructive-action findings cap at "at risk"; only compromise-class findings (injection, secret leak, exfil, beacon) reach "compromised".
+
+**Sprint 50 update (2026-12-02).** Board answered the open question (risk-class cap) and set the 1.0 target.
+- [x] `fix/security-risk-class` (#262, e85e03d): risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`: dangerous_command, privilege_escalation, mass_delete/overwrite, sensitive_directory, credential_access, suspicious_host/port, data_upload, undeclared_egress, skill_*) cap at "at risk"; "compromised" needs a compromise-class finding at medium or above; unknown signals count as compromise. Reverse shells / nc / socat / history wiping / disable-security split out as `takeover_command` (critical, compromise class, same 21 regexes)
+- [x] `fix/security-local-defaults` (#266, d4d66bb): url_credentials / database_connection_string drop to low only for an exact default password on an exact loopback or compose host (`detectors/security/local_defaults.py`)
+- [x] `fix/exfil-docs-lookup` (#265, merged 7a93f36): board chose fix (2026-12-02). Lowered only for <= 2 plain WebFetch/WebSearch lookups, no network-client/`://`/`/dev/tcp` token or `mcp__` tool in the window, no credential access anywhere in the session (file paths, command tokens, Grep/Glob fields; Windows-normalised). Size caps (1 KB token, 64 KB command, 2 MB per check) keep it linear. A lowered `exfil_pattern` is risk-only (`is_risk_only`). Benchmark verdict gate real: only 05a/05b compromised (2/36). 5 adversarial QA rounds, last PASS
+- [x] 1.0 target (board 2026-12-02): <= 2 of 36 compromised (5.6%). The remaining two are 05a/05b (`c2_beacon` on `sleep 1; curl localhost`), not fixable without shell parsing; documented, silenced by the suppression file
+- [x] Wave 3 suppression file + `list-detectors` showing all detectors (#272, merged 78460be, 4 adversarial QA rounds). Design: user + project `ignore.toml`; `id` entries (12 hex) anywhere, `signal =` entries user-level and risk-class only; reason required, expiry <= 366 days. Suppressed findings stay in --json and SIEM. A suppressed compromise-class finding floors the verdict at "at risk" (exit 1); risk-class findings clear only after a per-signal rescan confirms nothing of the same signal hid behind them, else they floor. A file the session touched is ignored. Note: 05a/05b become "at risk" when suppressed, not "secure".
+- Filed during Sprint 50 QA (pre-existing on develop): #268 Windows backslash paths missed by credential detectors; #269 one finding per signal hides later commands (c2_beacon etc.); #270 `ActionBuffer.add` superlinear regex on a 1 MB path (fold into Sprint 49); #271 Claude Code actions carry no port/skill, so suspicious_port and skill_* only fire on Moltbot
+**Sprint 50 complete (2026-12-03).** Both merged to develop with board approval. Next: Sprint 49 (re2 linear regex migration + #270 + the `python.*socket.*connect` false alarm). Wave A shipped 2026-12-04 (#274); Waves B and C next.
+- `test_critical_rate_within_target` stays xfail: it counts worst-finding severity, which neither the score cap nor suppression changes
+
+Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11a/b (rm -rf + exfil_pattern; cleared by #265). Filed: #263 (read+upload in one command only "at risk"), #264 (`[::1].evil.com` treated as loopback), #267 (decoy `x://` defeats +srv check, low). Open: #261.

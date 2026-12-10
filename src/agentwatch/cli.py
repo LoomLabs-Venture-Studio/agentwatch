@@ -13,7 +13,7 @@ from pathlib import Path
 
 import click
 
-from agentwatch import __version__
+from agentwatch import __version__, session_info
 from agentwatch.detectors import create_registry
 from agentwatch.detectors.base import Warning, format_tokens, format_usd
 from agentwatch.detectors.base import waste_summary as _waste
@@ -40,6 +40,7 @@ from agentwatch.parser.logs import (
 )
 from agentwatch.siem import SiemExportError, SiemLogger
 from agentwatch.themes import (
+    SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
     get_theme,
@@ -64,8 +65,13 @@ def _export_siem_log(
     *,
     report_type: str,
     score: float,
+    hidden: dict | None = None,
+    security_status: str | None = None,
 ) -> None:
     """Append *warnings* + a run summary to *siem_log* as JSON-lines.
+
+    *hidden* ({id(warning): suppress.Entry}) marks suppressed findings: they
+    are exported with a `suppressed` field, never dropped.
 
     Exits the process with a clear error if the `siem` extra isn't
     installed, rather than silently skipping export the caller explicitly
@@ -81,9 +87,12 @@ def _export_siem_log(
     try:
         with SiemLogger(siem_log, session_id=session_id) as siem:
             for warning in warnings:
-                siem.log_warning(warning)
+                entry = (hidden or {}).get(id(warning))
+                siem.log_warning(warning, suppressed=None if entry is None else {
+                    "source": entry.source, "reason": _suppression_reason(entry)})
             siem.log_report_summary(
-                report_type, score, len(warnings), security_stats=security_stats
+                report_type, score, len(warnings), security_stats=security_stats,
+                security_status=security_status,
             )
     except SiemExportError as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -254,12 +263,31 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-def _security_exit_code(security_score: int) -> int:
-    """Exit code for a security score: 0 secure, 1 at risk, 2 compromised.
+# Exit code when there is nothing to scan: no log found, or a log with no
+# actions (#242). 1 and 2 stay the warning/critical results for CI gates.
+EXIT_NO_DATA = 3
+
+
+def _security_exit_code(security_score: int, floor: int = 0) -> int:
+    """Exit code for a security score: 0 secure, 1 at risk, 2 compromised;
+    never 0 while *floor* floored suppressed findings remain.
 
     Shared by `security-scan` and `check --security`.
     """
-    return SECURITY_TIER_EXIT_CODES[security_tier_from_score(security_score)]
+    return SECURITY_TIER_EXIT_CODES[_security_tier(security_score, floor)]
+
+
+def _security_tier(security_score: int, floor: int = 0) -> str:
+    """The verdict tier: the score's, floored at at risk while *floor*
+    suppressed findings still count toward the verdict (suppress.Outcome.floor:
+    compromise class, or an id that may name more than one finding). The
+    score is not changed."""
+    tier = security_tier_from_score(security_score)
+    return "at_risk" if floor and tier == "secure" else tier
+
+
+# One score per tier, to reuse the score-keyed label/colour helpers for a tier.
+_TIER_SCORE = {"secure": 100, "at_risk": SECURITY_AT_RISK_FLOOR, "compromised": 0}
 
 
 def _waste_line(waste: dict) -> str:
@@ -287,6 +315,8 @@ def print_health_report(
     efficiency=None,
     note: str | None = None,
     security_score: int | None = None,
+    show_ids: bool = False,
+    security_floor: int = 0,
 ) -> None:
     """Print a formatted health report to stdout.
 
@@ -314,11 +344,12 @@ def print_health_report(
     theme = get_theme()
     status_color = theme.color_for(report.status)
     if security_score is not None:
-        tier_status = security_status_from_score(security_score)
+        tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
+        tier_status = security_status_from_score(tier_score)
         click.echo(
             f"  Security:  {theme.emoji_for(tier_status)} "
             + click.style(
-                f"{security_label_from_score(security_score)} ({security_score}%)",
+                f"{security_label_from_score(tier_score)} ({security_score}%)",
                 fg=theme.color_for(tier_status),
                 bold=True,
             )
@@ -370,6 +401,7 @@ def print_health_report(
                 + click.style(f"[{w.signal}]", fg=severity_color[w.severity.value])
                 + f" {w.message}"
                 + (click.style(f"  {w.cost_label}", bold=True) if w.cost_label else "")
+                + _id_tag(w, show_ids)
             )
             # Show key details
             if w.details:
@@ -394,10 +426,21 @@ def print_health_report(
     click.echo()
 
 
-def print_security_alert(warnings) -> None:
-    """Print security alerts in a prominent format."""
+def _id_tag(w, show_ids: bool) -> str:
+    """'  (id 3fa2b1c4d5e6)' for a security finding, to copy into ignore.toml."""
+    if not show_ids or not w.is_security:
+        return ""
+    from agentwatch.suppress import finding_id
+
+    return click.style(f"  (id {finding_id(w)})", dim=True)
+
+
+def print_security_alert(warnings, show_ids: bool = False, include_lower: bool = False) -> None:
+    """Print security alerts in a prominent format. *show_ids* adds each
+    finding's suppression id; *include_lower* also lists medium/low ones."""
     critical = [w for w in warnings if w.severity.value == "critical"]
     high = [w for w in warnings if w.severity.value == "high"]
+    lower = [w for w in warnings if w.severity.value in ("medium", "low")]
     theme = get_theme()
 
     if critical:
@@ -412,7 +455,7 @@ def print_security_alert(warnings) -> None:
         )
         click.echo("=" * 50)
         for w in critical:
-            click.echo(f"  {w.emoji} [{w.signal}] {w.message}")
+            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
             if w.details:
                 for k, v in list(w.details.items())[:3]:
                     click.echo(f"      {k}: {v}")
@@ -427,7 +470,14 @@ def print_security_alert(warnings) -> None:
         )
         click.echo("-" * 50)
         for w in high:
-            click.echo(f"  {w.emoji} [{w.signal}] {w.message}")
+            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
+        click.echo()
+
+    if include_lower and lower:
+        click.echo(click.style("OTHER FINDINGS", bold=True))
+        click.echo("-" * 50)
+        for w in lower:
+            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
         click.echo()
 
 
@@ -469,6 +519,12 @@ def cli(theme: str):
     help="Output as JSON",
 )
 @click.option(
+    "--no-suppress",
+    is_flag=True,
+    help="Ignore the suppression files (user and project ignore.toml); "
+         "every security finding counts",
+)
+@click.option(
     "--siem-log",
     type=_OUT_FILE,
     default=None,
@@ -493,6 +549,7 @@ def check(
     analytics_log: Path | None,
     security: bool,
     json_output: bool,
+    no_suppress: bool,
     siem_log: Path | None,
     llm: bool,
     llm_model: str,
@@ -503,6 +560,9 @@ def check(
     Exit codes: 0 = healthy or degraded, 1 = warning, 2 = critical.
     With --security, the exit code is the worse of that and the security
     result: 1 = at risk (score 50-99), 2 = compromised (score below 50).
+    Security findings listed in an ignore.toml suppression file are shown
+    but not scored (--no-suppress counts them).
+    3 = no log found, or nothing in it to check.
     """
     # Find log file
     note = None
@@ -510,7 +570,7 @@ def check(
         log, note = _default_log()
         if log is None:
             click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run checks over the whole session
@@ -527,8 +587,17 @@ def check(
 
     if len(buffer) == 0:
         click.echo("No actions found in log file", err=True)
-        sys.exit(1)
+        sys.exit(EXIT_NO_DATA)
     ledger_summary = _ledger_summary(log, actions)  # informational: never scored
+
+    # Suppressed security findings stay in the output but are not scored.
+    all_warnings = warnings
+    supp = outcome = hidden = None
+    floor = 0
+    if security:
+        supp, outcome = _suppress_step(log, actions, warnings, no_suppress)
+        all_warnings, warnings = outcome.warnings, outcome.kept
+        hidden, floor = outcome.hidden, outcome.floor
 
     # Calculate scores (Tier-1 only -- LLM assessment below is advisory
     # enrichment applied to warning.details after scoring, never before)
@@ -544,12 +613,18 @@ def check(
 
     if siem_log is not None:
         _export_siem_log(
-            siem_log, warnings, buffer, report_type="health", score=report.overall_score
+            siem_log, all_warnings, buffer, report_type="health", score=report.overall_score,
+            hidden=hidden,
+            security_status=(_security_tier(calculate_security_score(warnings), floor)
+                             if security else None),
         )
 
     if json_output:
         output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment)
         output["ledger_summary"] = ledger_summary
+        if supp is not None:
+            output["warnings"] = _finding_dicts(all_warnings, hidden)
+            output["suppressions"] = _suppressions_json(supp, outcome)
         click.echo(json.dumps(output, indent=2))
     else:
         print_health_report(
@@ -559,11 +634,15 @@ def check(
             efficiency=efficiency,
             note=note,
             security_score=calculate_security_score(warnings) if security else None,
+            show_ids=security,
+            security_floor=floor,
         )
 
         # Extra security output
         if security and report.security_warnings:
-            print_security_alert(report.security_warnings)
+            print_security_alert(report.security_warnings, show_ids=True)
+        if supp is not None:
+            _print_suppressions(supp, outcome)
 
         if llm:
             _print_llm_assessments(warnings)
@@ -580,7 +659,7 @@ def check(
     if security:
         # The averaged health score can hide a CRITICAL finding, so the
         # security tier also decides the exit code (the worse one wins).
-        exit_code = max(exit_code, _security_exit_code(calculate_security_score(warnings)))
+        exit_code = max(exit_code, _security_exit_code(calculate_security_score(warnings), floor))
     sys.exit(exit_code)
 
 
@@ -602,6 +681,131 @@ def _ledger_summary(log: Path, actions: list) -> dict | None:
         return ledger.summary(ledger.build(actions, agent, project), project is not None)
     except Exception:
         return None
+
+
+def _suppress_step(log: Path, actions: list, warnings: list, no_suppress: bool):
+    """(Suppressions, suppress.Outcome) for one scan's security *warnings*.
+
+    The project file is the session's recorded cwd's, else the process cwd's.
+    Any failure here leaves every finding counting, with one warning: a crash
+    in suppression never hides a finding and never changes the exit code."""
+    from agentwatch import suppress
+
+    if no_suppress:
+        return suppress.Suppressions(enabled=False), suppress.unsuppressed(warnings)
+    try:
+        from agentwatch.ledger import session_cwd
+
+        try:
+            project = session_cwd(log, actions, _agent_name(log))
+        except Exception:
+            project = None
+        supp = suppress.load(project, actions,
+                             warn=lambda m: click.echo(f"agentwatch: {m}", err=True))
+
+        def rescan(acts: list) -> list:
+            return create_registry(mode="security").scan(acts, ActionBuffer())
+
+        return supp, suppress.resolve(supp, warnings, actions, rescan)
+    except Exception as e:
+        click.echo(f"agentwatch: suppression skipped ({type(e).__name__}); "
+                   "every finding counts", err=True)
+        return (suppress.Suppressions(enabled=False, error=type(e).__name__),
+                suppress.unsuppressed(warnings))
+
+
+def _suppression_reason(entry) -> str:
+    from agentwatch.detectors.security.secret_scanner import one_line
+
+    return one_line(entry.reason, 120)
+
+
+def _finding_dicts(warnings, hidden: dict) -> list[dict]:
+    """Every finding as JSON with its `id`; a suppressed one also carries
+    `suppressed` ({source, reason}) and is never dropped."""
+    from agentwatch.suppress import finding_id
+
+    out = []
+    for w in warnings:
+        d = w.to_dict()
+        d["id"] = finding_id(w)
+        entry = hidden.get(id(w))
+        if entry is not None:
+            d["suppressed"] = {"source": entry.source, "reason": _suppression_reason(entry)}
+        out.append(d)
+    return out
+
+
+def _suppressions_json(supp, outcome) -> dict:
+    hidden = outcome.hidden
+    by_source = {"user": 0, "project": 0}
+    for entry in hidden.values():
+        by_source[entry.source] += 1
+    floor = outcome.floor
+    return {
+        "enabled": supp.enabled,
+        "error": supp.error,
+        "suppressed": len(hidden),
+        **by_source,
+        "expired": [{**e.matcher, "source": e.source, "expires": e.expires.isoformat(),
+                     "reason": _suppression_reason(e)} for e in supp.expired],
+        "rejected": [{**e.matcher, "source": e.source, "reason": _suppression_reason(e),
+                      "why": e.why} for e in supp.rejected],
+        "ignored_files": [dict(f) for f in supp.ignored_files],
+        "floor": ({"status": "at_risk", "count": floor, "reasons": outcome.floor_reasons()}
+                  if floor else None),
+    }
+
+
+def _floor_line(outcome) -> str:
+    """`Floor: at risk (...)`: the compromise-class wording when that is the
+    only reason, else a breakdown of the reasons."""
+    from agentwatch.suppress import AMBIGUOUS_ID, COMPROMISE_CLASS, RESCAN_LIMIT
+
+    floor, reasons = outcome.floor, outcome.floor_reasons()
+    if reasons[COMPROMISE_CLASS] == floor and not reasons[AMBIGUOUS_ID] \
+            and not reasons[RESCAN_LIMIT]:
+        return f"  Floor: at risk ({floor} suppressed compromise-class finding(s))"
+    labels = ((COMPROMISE_CLASS, "compromise class"),
+              (AMBIGUOUS_ID, "id may cover other findings"),
+              (RESCAN_LIMIT, "rescan limit reached"))
+    why = ", ".join(f"{label}: {reasons[k]}" for k, label in labels if reasons[k])
+    return f"  Floor: at risk ({floor} suppressed finding(s) still count; {why})"
+
+
+def _print_suppressions(supp, outcome) -> None:
+    """The `Suppressed: N finding(s)` line with each finding's reason, plus
+    the floor, expired entries and ignored files. Nothing when none apply."""
+    from agentwatch.detectors.security.secret_scanner import one_line
+    from agentwatch.suppress import finding_id
+
+    warnings, hidden, floor = outcome.warnings, outcome.hidden, outcome.floor
+    theme = get_theme()
+    for f in supp.ignored_files:
+        click.echo(click.style(
+            f"  {f['source'].title()} suppression file ignored: {f['reason']}.",
+            fg=theme.color_1))
+    if hidden:
+        by = {"user": 0, "project": 0}
+        for entry in hidden.values():
+            by[entry.source] += 1
+        click.echo(f"  Suppressed: {len(hidden)} finding(s) "
+                   f"(user: {by['user']}, project: {by['project']})")
+        for w in warnings:
+            entry = hidden.get(id(w))
+            if entry is not None:
+                click.echo(click.style(
+                    f"     [{w.signal}] id {finding_id(w)} ({entry.source}): "
+                    f"{_suppression_reason(entry)}", dim=True))
+    if floor:
+        click.echo(click.style(_floor_line(outcome), fg=theme.color_1))
+    for e in supp.expired:
+        what = f"id {e.id}" if e.id else f"signal {one_line(e.signal, 64)}"
+        click.echo(click.style(
+            f"  Expired suppression ({e.source}, {what}, expired {e.expires.isoformat()}): "
+            "no longer applied", fg=theme.color_1))
+    if hidden or supp.expired or supp.ignored_files:
+        click.echo()
 
 
 def _print_blast_radius(summary: dict | None) -> None:
@@ -903,6 +1107,8 @@ def _ps_json(agents: list[AgentProcess]) -> list[dict]:
             "memory_mb": round(a.memory_mb, 1),
             "uptime": a.uptime,
             "posture": posture_of(a).to_dict(),
+            "context": session_info.context_of(a),
+            "branch": session_info.branch_of(a),
         }
         for a in agents
     ]
@@ -913,6 +1119,29 @@ def posture_of(agent: AgentProcess):
     from agentwatch.posture import posture
 
     return posture(agent)
+
+
+def _context_cell(agent: AgentProcess, width: int) -> str:
+    """CTX: the context window fill right-aligned in *width* ('-' unknown),
+    the theme's warn colour from 80%, its critical colour from 95%."""
+    ctx = session_info.context_of(agent)
+    pct = ctx["percent"] if ctx else None
+    text = session_info.context_text(ctx)
+    tone = session_info.context_tone(pct)
+    cell = f"{text:>{width}}"
+    if tone is None:
+        return cell
+    theme = get_theme()
+    return click.style(cell, fg=theme.color_3 if tone == "bad" else theme.color_1,
+                       bold=True if tone == "bad" else None)
+
+
+def _branch_cell(agent: AgentProcess, width: int) -> str:
+    """BRANCH: one safe line cut to *width* - 1 chars ('---' unknown)."""
+    branch = session_info.branch_of(agent) or "---"
+    if len(branch) > width - 1:
+        branch = branch[: width - 4] + "..."
+    return f"{branch:<{width}}"
 
 
 def _posture_cell(agent: AgentProcess) -> str:
@@ -1314,24 +1543,25 @@ def net(interval: float, once: bool, json_output: bool, pids: tuple[int, ...],
 def _print_agents_view(agents: list[AgentProcess]) -> None:
     """Print agents as a simple list (no sub-agents present)."""
     # Table header
+    # 100 columns with the longest posture label: no CPU (always 0.0% in a
+    # one-shot scan: psutil needs two samples; still `cpu_percent` in --json)
+    # and no STATUS (always "active").
     click.echo(
-        f"  {'PID':<12}{'TYPE':<16}{'PROJECT':<18}{'SESSION':<10}{'CPU':>6}{'MEM':>8}{'STATUS':>10}"
-        f"  POSTURE"
+        f"  {'PID':<11}{'TYPE':<15}{'PROJECT':<13}{'BRANCH':<13}{'SESSION':<9}"
+        f"{'MEM':>7}{'CTX':>5} POSTURE"
     )
 
     for a in agents:
         project = a.project_name or "---"
-        if len(project) > 16:
-            project = project[:13] + "..."
+        if len(project) > 12:
+            project = project[:9] + "..."
 
         session = a.session_id[:8] if a.session_id else "---"
-        cpu_str = f"{a.cpu_percent:.1f}%"
         mem_str = f"{a.memory_mb:.0f}MB"
-        status = click.style("active", fg="green")
 
         click.echo(
-            f"  {a.pid:<12}{a.agent_type:<16}{project:<18}{session:<10}"
-            f"{cpu_str:>6}{mem_str:>8}   {status}   {_posture_cell(a)}"
+            f"  {a.pid:<11}{a.agent_type:<15}{project:<13}{_branch_cell(a, 13)}{session:<9}"
+            f"{mem_str:>7}{_context_cell(a, 5)} {_posture_cell(a)}"
         )
 
     click.echo()
@@ -1352,8 +1582,8 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
 
         # Table header
         click.echo(
-            f"    {'PID':<12}{'TYPE':<16}{'PROJECT':<16}{'SESSION':<10}"
-            f"{'CPU':>6}{'MEM':>8}{'ROLE':>8}  POSTURE"
+            f"    {'PID':<11}{'TYPE':<15}{'PROJECT':<13}{'BRANCH':<13}{'SESSION':<9}"
+            f"{'MEM':>7}{'CTX':>5} {'ROLE':<5}POSTURE"
         )
 
         for a in team.members:
@@ -1365,19 +1595,22 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
                 role = click.style(f"L{a.depth}", fg="cyan")
 
             project = a.project_name or "---"
-            max_proj_len = max(14 - len(prefix), 6)
+            # The cell (tree prefix + project) stays <= 12 chars: a space
+            # before BRANCH at any depth; a deep prefix is cut from the left.
+            if len(prefix) > 6:
+                prefix = prefix[-6:]
+            max_proj_len = 12 - len(prefix)
             if len(project) > max_proj_len:
                 project = project[: max_proj_len - 3] + "..."
 
             session = a.session_id[:8] if a.session_id else "---"
-            cpu_str = f"{a.cpu_percent:.1f}%"
             mem_str = f"{a.memory_mb:.0f}MB"
             proj_col = f"{prefix}{project}"
 
             click.echo(
-                f"    {a.pid:<12}{a.agent_type:<16}{proj_col:<16}{session:<10}"
-                f"{cpu_str:>6}{mem_str:>8}   {role}{' ' * (7 - len(click.unstyle(role)))}"
-                f"{_posture_cell(a)}"
+                f"    {a.pid:<11}{a.agent_type:<15}{proj_col:<13}{_branch_cell(a, 13)}"
+                f"{session:<9}{mem_str:>7}{_context_cell(a, 5)} "
+                f"{role}{' ' * (5 - len(click.unstyle(role)))}{_posture_cell(a)}"
             )
 
         click.echo()
@@ -1531,11 +1764,16 @@ def watch_all(
 @click.option(
     "--security", "-s",
     is_flag=True,
-    help="Include security detectors",
+    help="Include security detectors (the default now; kept for old scripts)",
 )
-def list_detectors(security: bool):
-    """List all available detectors."""
-    mode = "all" if security else "health"
+@click.option(
+    "--health-only",
+    is_flag=True,
+    help="List only the health detectors",
+)
+def list_detectors(security: bool, health_only: bool):
+    """List all available detectors, health and security."""
+    mode = "health" if health_only else "all"
     registry = create_registry(mode=mode)
 
     click.echo()
@@ -1576,6 +1814,12 @@ def list_detectors(security: bool):
     help="Output as JSON",
 )
 @click.option(
+    "--no-suppress",
+    is_flag=True,
+    help="Ignore the suppression files (user and project ignore.toml); "
+         "every security finding counts",
+)
+@click.option(
     "--siem-log",
     type=_OUT_FILE,
     default=None,
@@ -1607,6 +1851,7 @@ def security_scan(
     log: Path | None,
     analytics_log: Path | None,
     json_output: bool,
+    no_suppress: bool,
     siem_log: Path | None,
     audit_log: Path | None,
     llm: bool,
@@ -1615,30 +1860,39 @@ def security_scan(
     """Run a security-focused scan on agent logs.
 
     Exit codes: 0 = secure (score 100), 1 = at risk (score 50-99),
-    2 = compromised (score below 50).
+    2 = compromised (score below 50), 3 = no log found, or nothing in it
+    to scan. Findings listed in an ignore.toml suppression file are shown
+    but not scored (--no-suppress counts them).
     """
     note = None
     if log is None:
         log, note = _default_log()
         if log is None:
             click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
     registry = create_registry(mode="security")
     buffer = ActionBuffer()
+    actions: list = []  # the same parse pass, kept for the suppression files
     try:
-        warnings = registry.scan(parse_file(log, analytics_log=analytics_log), buffer)
+        all_warnings = registry.scan(
+            _kept(parse_file(log, analytics_log=analytics_log), actions), buffer)
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
     if len(buffer) == 0:
         click.echo("No actions found in log file", err=True)
-        sys.exit(1)
+        sys.exit(EXIT_NO_DATA)
 
+    # Suppressed findings stay in the output but are not scored.
+    supp, outcome = _suppress_step(log, actions, all_warnings, no_suppress)
+    all_warnings, warnings = outcome.warnings, outcome.kept
+    hidden, floor = outcome.hidden, outcome.floor
     security_score = calculate_security_score(warnings)
+    tier = _security_tier(security_score, floor)
 
     if audit_log is not None:
         # Separate pass via check_with_audit() -- deliberately not reused
@@ -1654,12 +1908,14 @@ def security_scan(
             goal_alignment = _run_goal_alignment(analyzer, buffer)
 
     if siem_log is not None:
-        _export_siem_log(siem_log, warnings, buffer, report_type="security", score=security_score)
+        _export_siem_log(siem_log, all_warnings, buffer, report_type="security",
+                         score=security_score, hidden=hidden, security_status=tier)
 
     security_stats = _security_stats(buffer)
 
     if json_output:
-        output = _security_json(warnings, buffer, note, goal_alignment)
+        output = _security_json(all_warnings, buffer, note, goal_alignment,
+                                suppression=(supp, outcome))
         click.echo(json.dumps(output, indent=2))
     else:
         click.echo()
@@ -1678,10 +1934,10 @@ def security_scan(
         # Verdict text is security wording (SECURE / AT RISK / COMPROMISED);
         # emoji and colour still come from the theme's tier for that score.
         theme = get_theme()
-        tier_status = security_status_from_score(security_score)
+        tier_status = security_status_from_score(_TIER_SCORE[tier])
         emoji = theme.emoji_for(tier_status)
         color = theme.color_for(tier_status)
-        label = security_label_from_score(security_score)
+        label = security_label_from_score(_TIER_SCORE[tier])
         click.echo(
             click.style(f"  {emoji} {label} ({security_score}%)", fg=color, bold=True)
         )
@@ -1701,13 +1957,14 @@ def security_scan(
         click.echo()
 
         if warnings:
-            print_security_alert(warnings)
+            print_security_alert(warnings, show_ids=True, include_lower=True)
+        _print_suppressions(supp, outcome)
 
         if llm:
             _print_llm_assessments(warnings)
             _print_goal_alignment(goal_alignment)
 
-    sys.exit(_security_exit_code(security_score))
+    sys.exit(_security_exit_code(security_score, floor))
 
 
 def _security_stats(buffer: ActionBuffer) -> dict:
@@ -1723,19 +1980,32 @@ def _security_stats(buffer: ActionBuffer) -> dict:
     }
 
 
-def _security_json(warnings, buffer: ActionBuffer, note, goal_alignment=None) -> dict:
-    """`security-scan --json` payload (also served by `agentwatch visual`)."""
-    security_score = calculate_security_score(warnings)
-    return {
+def _security_json(warnings, buffer: ActionBuffer, note, goal_alignment=None,
+                   suppression=None) -> dict:
+    """`security-scan --json` payload (also served by `agentwatch visual`).
+
+    *suppression* = (Suppressions, suppress.Outcome): its findings (the scan's
+    plus any a rescan surfaced) are listed, suppressed ones marked, and only
+    the counted ones scored."""
+    hidden: dict = {}
+    floor = 0
+    if suppression:
+        outcome = suppression[1]
+        warnings, hidden, floor = outcome.warnings, outcome.hidden, outcome.floor
+    security_score = calculate_security_score([w for w in warnings if id(w) not in hidden])
+    out = {
         "security_score": security_score,
-        "status": security_tier_from_score(security_score),
-        "warnings": [w.to_dict() for w in warnings],
+        "status": _security_tier(security_score, floor),
+        "warnings": _finding_dicts(warnings, hidden),
         # All scanned, not the buffer size; usage records excluded (as history).
         "action_count": buffer.stats.activity_count,
         "security_stats": _security_stats(buffer),
         "goal_alignment": goal_alignment.to_dict() if goal_alignment else None,
         "session_fallback": note,
     }
+    if suppression:
+        out["suppressions"] = _suppressions_json(*suppression)
+    return out
 
 
 @cli.command()
@@ -2219,15 +2489,19 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
     )
     click.echo("  " + "\u2500" * 50)
 
+    from agentwatch.detectors.security.secret_scanner import redact_truncate
+
     for tc in calls:
-        cmd_display = tc.command if len(tc.command) <= 60 else tc.command[:57] + "..."
+        # Redact the whole text before cutting (a cut key would not match).
+        cmd = redact_truncate(tc.command, 61)
+        cmd_display = cmd if len(cmd) <= 60 else cmd[:57] + "..."
         click.echo(
             f"  $ {click.style(cmd_display, bold=True)}"
             f"   {_fmt_tokens(tc.total_tokens):>10} tok"
             f"   {_usd(tc.estimated_cost_usd)}"
         )
         if show_prompts and tc.user_prompt:
-            prompt = tc.user_prompt.strip().replace("\n", " ")
+            prompt = redact_truncate(tc.user_prompt.strip().replace("\n", " "), 81)
             if len(prompt) > 80:
                 prompt = prompt[:77] + "..."
             click.echo(
@@ -2305,7 +2579,8 @@ def audit(
 
     \b
     Exit codes: 0 = no high or critical findings, 1 = at least one high,
-    2 = at least one critical. Medium, low and --pii findings never fail.
+    2 = at least one critical, 3 = no session logs to scan. Medium, low
+    and --pii findings never fail.
     """
     from agentwatch.cc_stats import (
         cwd_to_project_dirs,
@@ -2332,7 +2607,7 @@ def audit(
                 "Run from a project directory or use --all for all projects.",
                 err=True,
             )
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
 
     all_findings, sessions_scanned, project_names = _audit_scan(dirs, session_id, pat)
 
@@ -2345,7 +2620,7 @@ def audit(
                 "Run from a project directory or use --all for all projects.",
                 err=True,
             )
-        sys.exit(1)
+        sys.exit(EXIT_NO_DATA)
 
     # Always run impact assessment
     assess_impact(all_findings)
@@ -2683,6 +2958,9 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
 
     Shows only tool names, file names and commands (one line, secrets
     redacted), never tool arguments, results or error text.
+
+    Exit codes: 0 = done, 1 = error (an unreadable or unrecognized log),
+    3 = no log found, or nothing in it to scan.
     """
     from agentwatch.report import write_csv
     from agentwatch.tools_view import build, render
@@ -2694,7 +2972,7 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
         log, note = _default_log()
         if log is None:
             click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
         click.echo(f"Using log: {log}", err=True)
         if note:
             click.echo(note, err=True)
@@ -2705,7 +2983,7 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
         sys.exit(1)
     if not actions:
         click.echo("No actions found in log file", err=True)
-        sys.exit(1)
+        sys.exit(EXIT_NO_DATA)
     data = build(actions, log.name, with_calls)
     if fmt == "json":
         click.echo(json.dumps(data, indent=2))
@@ -2746,6 +3024,9 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
     Remove-Item, or anything the command guard would ask about) and outside
     the project. Commands are one line with secrets redacted; tool results,
     file contents and error text are never shown. Nothing is stored.
+
+    Exit codes: 0 = done, 1 = error (an unreadable or unrecognized log),
+    3 = no log found, or nothing in it to scan.
     """
     import csv
 
@@ -2755,7 +3036,7 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
         log, note = _default_log()
         if log is None:
             click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
         click.echo(f"Using log: {log}", err=True)
         if note:
             click.echo(note, err=True)
@@ -2766,7 +3047,7 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
         sys.exit(1)
     if not actions:
         click.echo("No actions found in log file", err=True)
-        sys.exit(1)
+        sys.exit(EXIT_NO_DATA)
     agent = _agent_name(log)
     where = ledger_mod.session_cwd(log, actions, agent)
     source = "the log" if where else None
@@ -2801,6 +3082,9 @@ def subagents(log: Path | None, show_all: bool, active_only: bool, json_output: 
 
     Each subagent's log is scored like `check`. Newest first; HIGH and
     CRITICAL health warnings are listed under their subagent.
+
+    Exit codes: 0 = done (also when the session has no subagents),
+    3 = no log found.
     """
     from agentwatch.subagents import build, render, session_of
 
@@ -2808,7 +3092,7 @@ def subagents(log: Path | None, show_all: bool, active_only: bool, json_output: 
         log, note = _default_log()
         if log is None:
             click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(1)
+            sys.exit(EXIT_NO_DATA)
         if note:
             click.echo(note, err=True)
     data = build(session_of(log), show_all, active_only)

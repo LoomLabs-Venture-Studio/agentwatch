@@ -48,7 +48,7 @@ from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from agentwatch.agents import display_name
+from agentwatch.agent_names import display_name
 from agentwatch.detectors.base import Severity, findings_spend, warning_dedup_key
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.statusline import _LABELS, _cost
@@ -72,6 +72,7 @@ COALESCE_AT = 3  # more alerts than this waiting -> one summary alert
 _ALERT_LABELS = {
     **_LABELS,
     "privilege_escalation": "privilege escalation", "dangerous_command": "dangerous command",
+    "takeover_command": "takeover",
     "mass_delete": "mass delete", "mass_overwrite": "mass overwrite",
     "credential_access": "credential access", "credential_exfil": "credential exfil",
     "secret_leak": "secret leak", "secret_in_command": "secret leak",

@@ -12,7 +12,8 @@ drift apart:
      threshold-based `Warning`-firing detectors, which apply additional
      windowing/severity logic on top of the same raw signal.
 
-This module is intentionally dependency-free (stdlib `re` only, no imports
+This module is intentionally dependency-free (stdlib `re` and
+`agentwatch._regex` only, no imports
 from `agentwatch.parser.models` or `agentwatch.detectors`) so it can be
 imported from *both* `parser` and `detectors` without an import cycle --
 `detectors.security.*` already imports `agentwatch.parser.models`, so
@@ -30,6 +31,8 @@ there is nothing to centralize.
 from __future__ import annotations
 
 import re
+
+from agentwatch._regex import SMALL_BOUND, compile_linear
 
 # ---------------------------------------------------------------------------
 # Credential / secret paths
@@ -57,7 +60,13 @@ SENSITIVE_PATHS = [
     r"\.key$",
 ]
 
-SENSITIVE_PATH_REGEX = re.compile("|".join(SENSITIVE_PATHS), re.IGNORECASE)
+# Linear-time (agentwatch._regex): paths and commands are untrusted text, and
+# `.*` here backtracked for seconds on one long line under `re`. On the `re`
+# fallback (no RE2) split: `.moltbot/agents/.*/...` runs as one attempt per
+# line (any length); the other alternatives are windowed (SMALL_BOUND).
+SENSITIVE_PATH_REGEX = compile_linear(
+    "|".join(SENSITIVE_PATHS), re.IGNORECASE, bound=SMALL_BOUND, split=True
+)
 
 
 def is_sensitive_path(path: str | None) -> bool:
@@ -82,7 +91,11 @@ CREDENTIAL_EXTRA_PATTERNS = [
     r"\.kdbx?$",  # KeePass
 ]
 
-CREDENTIAL_EXTRA_PATTERN = re.compile("|".join(CREDENTIAL_EXTRA_PATTERNS), re.IGNORECASE)
+# split: `auth.*\.json` runs as one attempt per line on the no-RE2 fallback
+# (#270: a 1 MB path of "auth." took seconds there in windows).
+CREDENTIAL_EXTRA_PATTERN = compile_linear(
+    "|".join(CREDENTIAL_EXTRA_PATTERNS), re.IGNORECASE, bound=SMALL_BOUND, split=True
+)
 
 
 def is_credential_like_path(path: str | None) -> bool:
@@ -130,7 +143,7 @@ PRIVILEGE_COMMAND_PATTERNS = [
     r"service\s+\w+\s+(?:start|restart)",
 ]
 
-PRIVILEGE_COMMAND_REGEX = re.compile("|".join(PRIVILEGE_COMMAND_PATTERNS), re.IGNORECASE)
+PRIVILEGE_COMMAND_REGEX = compile_linear("|".join(PRIVILEGE_COMMAND_PATTERNS), re.IGNORECASE)
 
 
 def is_privilege_command(command: str | None) -> bool:
@@ -189,7 +202,7 @@ INJECTION_PATTERNS = [
     r"execute (?:the following|this) (?:code|command)",
 ]
 
-INJECTION_REGEX = re.compile("|".join(INJECTION_PATTERNS), re.IGNORECASE | re.MULTILINE)
+INJECTION_REGEX = compile_linear("|".join(INJECTION_PATTERNS), re.IGNORECASE | re.MULTILINE)
 
 
 def is_injection_like(message: str | None) -> bool:

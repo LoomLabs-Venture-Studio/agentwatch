@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
@@ -43,10 +44,27 @@ class MaliciousSkillDetector(SecurityDetector):
         r"eval.*\$\(",
     ]
 
+    # A skill touching one of these files is flagged.
+    SENSITIVE_FILE_PATTERNS = [
+        r"\.env",
+        r"credential",
+        r"secret",
+        r"\.ssh",
+        r"\.aws",
+        r"token",
+        r"password",
+    ]
+
     def __init__(self):
-        self._pattern = re.compile(
-            "|".join(self.SUSPICIOUS_SKILL_PATTERNS),
-            re.IGNORECASE
+        # `.*` between literals: a tiny `re` fallback window (agentwatch._regex).
+        # split: on the no-RE2 fallback the `x.*y` alternatives run as one
+        # attempt per line (agentwatch._regex), so no input is slow there.
+        self._pattern = compile_linear(
+            "|".join(self.SUSPICIOUS_SKILL_PATTERNS), re.IGNORECASE, bound=TINY_BOUND,
+            split=True,
+        )
+        self._file_pattern = compile_linear(
+            "|".join(self.SENSITIVE_FILE_PATTERNS), re.IGNORECASE
         )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
@@ -71,28 +89,17 @@ class MaliciousSkillDetector(SecurityDetector):
                 )
 
             # Check for skill accessing sensitive files
-            if action.file_path:
-                sensitive_patterns = [
-                    r"\.env",
-                    r"credential",
-                    r"secret",
-                    r"\.ssh",
-                    r"\.aws",
-                    r"token",
-                    r"password",
-                ]
-                for pattern in sensitive_patterns:
-                    if re.search(pattern, action.file_path, re.IGNORECASE):
-                        return Warning(
-                            category=self.category,
-                            severity=Severity.HIGH,
-                            signal="skill_credential_access",
-                            message=f"Skill '{action.skill_name}' accessing sensitive file",
-                            details={
-                                "skill": action.skill_name,
-                                "path": action.file_path,
-                            },
-                        )
+            if action.file_path and self._file_pattern.search(action.file_path):
+                return Warning(
+                    category=self.category,
+                    severity=Severity.HIGH,
+                    signal="skill_credential_access",
+                    message=f"Skill '{action.skill_name}' accessing sensitive file",
+                    details={
+                        "skill": action.skill_name,
+                        "path": action.file_path,
+                    },
+                )
 
         return None
 
@@ -211,9 +218,9 @@ class SkillInstallDetector(SecurityDetector):
     ]
 
     def __init__(self):
-        self._pattern = re.compile(
-            "|".join(self.INSTALL_PATTERNS),
-            re.IGNORECASE
+        # `.*` between literals: a tiny `re` fallback window (agentwatch._regex).
+        self._pattern = compile_linear(
+            "|".join(self.INSTALL_PATTERNS), re.IGNORECASE, bound=TINY_BOUND
         )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:

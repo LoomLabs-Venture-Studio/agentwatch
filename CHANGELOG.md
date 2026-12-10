@@ -13,6 +13,17 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
 
 ### Added
 
+- Context window fill and git branch per session (`session_info.py`). `ps` has CTX
+  (latest call's context / the model's window; theme warn from 80%, critical from 95%; `>100%`
+  when a call outgrew the window (`100+` in `watch-all`; `percent` stays clamped at 100); `-`
+  when the window is unknown or the agent has no per-session log) and BRANCH columns; to fit
+  100 columns it no longer shows STATUS (always `active`) or CPU (always `0.0%` in one scan;
+  still `cpu_percent` in `--json`). `ps --json` and `/api/ps` add `context` (`used_tokens`, `window`,
+  `percent`, or null) and `branch` (or null). `visual` cards show a context/branch chip;
+  `watch-all` colours CTX the same way and shows `git:<branch>` in the Selected title. Context
+  reads at most a 1 MB log tail (Claude Code, Claude Desktop, Codex), cached per log size and
+  mtime; the branch is Claude Code's recorded `gitBranch`, else `.git/HEAD` read directly from
+  the working directory up (worktrees, detached HEAD), never by running `git`.
 - Sandbox and permission posture for each running agent (`posture.py`): approvals
   (`skipped` / `auto` (a classifier reviews, shown as `auto-review`) / `on` / `unknown`) from the process's own flags (Claude Code
   `--dangerously-skip-permissions`, `--permission-mode bypassPermissions`, user settings
@@ -63,6 +74,14 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
 
 ### Changed
 
+- Exit code 3 when there is nothing to scan (#242): `check`, `security-scan`, `audit`,
+  `tools` and `ledger` (and the `agentguard` aliases) now exit 3 instead of 1 when no log
+  is found or the log has no actions (`audit`: no session logs); `subagents` exits 3 when
+  no log is found. Exit codes 0/1/2 keep their meanings. A non-empty file with no JSON
+  line in it (a text file, or every line garbage) is now an unsupported log format and
+  exits 1, not "No actions found"; empty and blank-only logs exit 3.
+  For CI users: scripts that test for exit 1 to mean a warning no longer see missing
+  logs as warnings; any-non-zero gates are unaffected.
 - `visual`: redesigned as a dark-first ops dashboard (design system from ui-ux-pro-max:
   data-dense dashboard, "dark tech" palette, system fonts, light theme kept). KPI tiles
   (agents, health, security, cost) on top, a responsive grid of agent cards, health and
@@ -80,6 +99,78 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
 
 ### Fixed
 
+- `ledger` now cuts the query and fragment of a URL whose scheme is glued to `_`, a digit or
+  a non-ASCII letter (`_https://h/x?sig=1`, `1https://…`) or is longer than 31 characters;
+  those rows kept the query (#280). Rows for other URLs are unchanged.
+- `config-scan` skill-script checks (#281): one 1 s CPU budget per file now covers the
+  trigger scan, the line checks and the shell check (which keeps 0.25 s of it), instead
+  of about 1.25 s; a finding from the shell check after the line checks stopped is
+  reported at `(file)` ("line not located") instead of line 1 with line 1 quoted; hidden
+  characters in markdown are counted without listing every match (a 2 MB file of U+200B
+  used about 314 MB). Findings on files checked in full are unchanged.
+- Security scanners no longer backtrack for seconds on one hostile line (Sprint 49,
+  Wave A). Their patterns (secret and PII scanners, injection, privilege, network,
+  supply-chain and credential detectors, `parser/security_patterns.py`) go through
+  `agentwatch/_regex.py`: RE2 when the new optional `re2` extra is installed
+  (`pipx install "agentwatch-monitor[re2]"`; wheels for CPython 3.11-3.14 on Windows,
+  macOS 13+ and Linux x86_64/aarch64), with Python's own matching rules kept (Unicode
+  classes, case folding, spans); otherwise, and for the few patterns RE2 cannot take,
+  Python's `re` in overlapping windows, so no input can stall a scan. Before, 100 KB of
+  crafted text took over 60 s in the dangerous-command detector, 35 s in the C2-beacon
+  detector and 3 s in the sensitive-path check. With RE2, findings are identical to
+  before (checked against the old patterns over every test fixture and a fuzzed
+  corpus). Without RE2 the `x.*y` and JWT-shaped alternatives (credential and
+  sensitive paths, dangerous and takeover commands, the C2 beacon, malicious skills,
+  DNS exfiltration, the JWT in secret output) run as one attempt per line or run of
+  key characters: exact at any length, and at most about 0.6 s per MB of crafted
+  input; the rest run in windows and are identical except for a match longer than the
+  window (64 chars for the other skill patterns, 256 for DNS, 512 for paths, 4,096 or
+  more for the rest, e.g. a JWT over ~70 KB). Sprint 50's patterns (takeover commands, example-key and local-default checks)
+  are covered too. `pip install "agentwatch-monitor[re2]"` is recommended.
+- Command guard (#286): in a Bash command over 20,000 chars, a piece over 2,000 chars
+  (between `;`, `&&`, `||` and newlines) only got the raw `rm -rf /|~` patterns, so
+  `V=<2,500 chars> rm -fr ~`, `rm -fr<1M spaces>~`, `rm -fr ~ <3,000 chars>` and the
+  same with `rm -r -f ~`, `rm -rf $HOME`, `git push -f`, `cat .env`, `curl x | sh` or
+  `chmod -R 777 /` were allowed. Each such piece now gets the full check on windows
+  around its risky words (rm, git, curl, .env, ...): runs of spaces and tabs collapsed,
+  1,000 chars kept on each side, cut at word and quote boundaries, after the first
+  words of the command running there (so `echo <long text> rm -fr ~` stays an echo).
+  A window asks only when its own check asks; a risky word alone never does. Only adds
+  asks; commands up to 20,000 chars are answered as before. Windows that cannot all be
+  checked within the guard's 1 s budget ask ("too long to check"): a benign single
+  line dense with such words asks from about 0.3 MB (prose) up to 0.5-1 MB (base64)
+  without the `re2` extra, 1-2 MB with it.
+- Command guard (#295): in a Bash command over 20,000 chars, the split on `;`, `&&`, `||`
+  and newlines ignored quotes, so `<long prefix>; bash -c 'cd /tmp; rm -fr ~'` (also with
+  `&&`, `||` or a newline inside `'...'` or `"..."`, `sh -c`, `eval`, and `rm -rf $HOME`,
+  `git push -f`, `git reset --hard`, `cat .env`, `cat ~/.ssh/id_rsa`, `curl x | sh`,
+  `chmod -R 777 /`) was allowed. Each long command is now also split where bash splits
+  it (quotes, `$(...)`, backticks, `${...}`, `$'...'`, escapes, comments and heredoc
+  bodies read, and each top-level heredoc body read once more as a script; an unclosed
+  quote, a heredoc never closed, or a `<<` that may be a shift (`((`, `$[` or `[[` earlier
+  on its line, or a number as delimiter) makes the rest one piece; `((...))` and `$[...]`
+  are read as arithmetic across lines (`<<` inside is a shift; a `)` that closes only
+  one paren of `((`, which bash may re-read as `( (`, or one that opens nothing in `$[`,
+  makes the rest one piece); `\<newline>`
+  via the #285 joined copy), and each piece the old split had cut gets the full check
+  (over 2,000 chars: #286's windows; not the raw patterns, which would match across a
+  quoted `;`).
+  Runs last: only adds asks, and commands up to 20,000 chars are answered as before. A
+  long JSON or prose body with `;` inside quotes is now one long piece, so it reaches
+  #286's budget cliff ("too long to check") sooner: double-quoted JSON (`\"` escapes)
+  from about 0.2-0.4 MB, single-quoted JSON 0.4-0.8 MB (develop: over 1.6 MB), prose
+  in `git commit -m "..."` about 0.4 MB (develop: 0.8 MB), a heredoc of prose with
+  quoted `;` about 0.2 MB (develop: 0.4 MB); lower ends without the
+  `re2` extra, measured on a loaded machine. Dense adversarial quoting near 1 MB
+  (`'a' ` x 250K, `";"`, `${a;}`, backticks) also asks "too long to check".
+- Recording an action with a 1 MB file path no longer hangs (#270): the sensitive-path
+  and credential-path checks in `ActionBuffer.add` took over 20 s on `"auth" * 250000`;
+  now about 0.03 s with RE2 and about 0.2 s without it.
+- Security: `takeover_command` no longer fires on `python -m pytest
+  tests/test_websocket.py -k reconnect`. The Python reverse-shell pattern now needs
+  `socket` and then `connect`, `connect_ex` or `create_connection` as whole words;
+  real reverse shells match as before, including `getattr(s, 'connect')`,
+  `c = s.connect` and `from socket import create_connection as cc`.
 - `watch`: `q` quits, as the footer says. `watch` opens on the session's detail
   view, where `q` went back to the dashboard. Esc and Backspace still go back;
   in `watch-all`'s detail view `q` still goes back to the table.
@@ -145,6 +236,13 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
   each file itself.
 - `ps --json`, `/api/ps` and `/api/agents` showed the user name as the project of an agent
   running in the home folder; it is now "~", the same rule as history.
+- `config-scan` could take minutes on one long config value (#247): the
+  download-and-run check on MCP commands and hooks (`iex ` repeated 5,000 times
+  took 4.7 s, 100 KB far longer), the `${VAR}` reference strip on secrets, the
+  permission allow-rule parser (`Bash` + 100 KB of spaces + `x`: 130 s) and
+  the JSONC comment strip for an unparseable JSON file (`"\` repeated: 246 s
+  on 100 KB). Each now runs in linear time, under 0.15 s on 100 KB, with the
+  same findings; tests check them against the old regexes.
 
 ## [0.2.2] - 2026-11-12 (not published; shipped in 0.2.3)
 

@@ -130,6 +130,12 @@ URL_SECRET = "Zq7Lm2Xc9Vb4Nk8Rt1Yw6Pd3"  # unknown to the secret scanner
     (f"psql postgres://admin:{URL_SECRET}@db.internal:5432/app", "psql postgres://db.internal:5432/app"),
     ("curl https://ex.com/a/b.json", "curl https://ex.com/a/b.json"),  # nothing to cut
     ("curl https://discord.com/channels/1/2", "curl https://discord.com/channels/1/2"),
+    # #280: a scheme glued to `_`, a digit or a non-ASCII letter, or over 31 chars
+    (f"curl _https://h/x?sig={URL_SECRET}", "curl _https://h/x?…"),
+    (f"curl 1https://h/x?sig={URL_SECRET}", "curl 1https://h/x?…"),
+    (f"curl éhttps://h/x?sig={URL_SECRET}", "curl éhttps://h/x?…"),
+    (f"curl {'a' * 35}://host/p?secret={URL_SECRET}", f"curl {'a' * 35}://host/p?…"),
+    (f"curl 1.https://bot:{URL_SECRET}@h/x", "curl 1.https://h/x"),
 ])
 def test_command_urls_lose_query_userinfo_and_webhook_paths(tmp_path, command, shown):
     log = _cc_log(tmp_path / "u.jsonl", [("Bash", {"command": command}, False)])
@@ -455,7 +461,7 @@ def test_kind_filter_text_header_counts_every_row(mixed_log):
 def test_empty_log(tmp_path):
     p = tmp_path / "e.jsonl"
     p.write_text("", encoding="utf-8")
-    assert _run("--log", str(p)).exit_code == 1
+    assert _run("--log", str(p)).exit_code == 3  # nothing to scan (#242)
 
 
 def test_agentguard_alias(mixed_log):

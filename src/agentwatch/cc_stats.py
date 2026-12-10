@@ -710,6 +710,9 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
     taken as the maximum across all chunks (output_tokens grows as
     streaming progresses).
     """
+    # Imported here: statusline imports cc_stats and stays stdlib-light.
+    from agentwatch.detectors.security.secret_scanner import redact_truncate
+
     report = StatsReport(session_count=1)
     session_id = jsonl_path.stem
 
@@ -739,8 +742,9 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
             uuid = obj.get("uuid", "")
             msg = obj.get("message", {})
             content = msg.get("content", "") if isinstance(msg, dict) else ""
+            # Shown by `stats --show-prompts`: redact before cutting.
             if isinstance(content, str) and uuid:
-                user_messages[uuid] = content[:200]
+                user_messages[uuid] = redact_truncate(content, 200)
             elif isinstance(content, list) and uuid:
                 # Content can be a list of blocks
                 texts = [
@@ -748,7 +752,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
                     for b in content
                     if isinstance(b, dict) and b.get("type") == "text"
                 ]
-                user_messages[uuid] = " ".join(texts)[:200]
+                user_messages[uuid] = redact_truncate(" ".join(texts), 200)
             continue
 
         if line_type != "assistant":
@@ -912,6 +916,9 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
                 cmd = bash_cmds_by_idx[i]
                 if is_trivial_bash(cmd):
                     trivial = True
+                    # Label and command are displayed (and in --json):
+                    # `GH_TOKEN=ghp_... gh pr list` must not show the key.
+                    cmd = redact_truncate(cmd, 200)
                     # Track command label for top-N display
                     label = cmd.split()[0].rsplit("/", 1)[-1] if cmd.strip() else "empty"
                     report.top_trivial_commands[label] = (

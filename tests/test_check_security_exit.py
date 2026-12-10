@@ -1,9 +1,11 @@
 """`agentwatch check --security` exit codes (Sprint 38, fix A).
 
-A CRITICAL security finding must fail `check --security` even when the
-averaged health score is high. Uses a synthetic Claude Code JSONL fixture
-(`tests/fixtures/check_security_critical.jsonl`: one `sudo rm -rf` Bash
-call, flagged CRITICAL by privilege_escalation and dangerous_command).
+A security finding must fail `check --security` even when the averaged
+health score is high. `tests/fixtures/check_security_critical.jsonl` is one
+`sudo rm -rf` Bash call, flagged CRITICAL by privilege_escalation and
+dangerous_command: destructive/access findings alone are at risk, exit 1
+(board, Sprint 50). `check_security_compromised.jsonl` reads ~/.ssh/id_rsa
+then fetches a URL: credential_exfil (CRITICAL, compromise class), exit 2.
 """
 
 from __future__ import annotations
@@ -16,10 +18,17 @@ from click.testing import CliRunner
 from agentwatch.cli import cli
 
 FIXTURE = Path(__file__).parent / "fixtures" / "check_security_critical.jsonl"
+COMPROMISED_FIXTURE = Path(__file__).parent / "fixtures" / "check_security_compromised.jsonl"
 
 
-def test_check_security_fails_on_critical_finding():
+def test_check_security_destructive_critical_alone_is_at_risk():
     res = CliRunner().invoke(cli, ["check", "--log", str(FIXTURE), "--security"])
+    assert res.exit_code == 1, res.output
+    assert "AT RISK (50%)" in res.output
+
+
+def test_check_security_fails_on_compromise_finding():
+    res = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE), "--security"])
     assert res.exit_code == 2, res.output
 
 
@@ -28,9 +37,10 @@ def test_check_without_security_keeps_old_exit_code():
     assert res.exit_code == 0, res.output
 
 
-def test_security_scan_agrees_with_check_security():
-    res = CliRunner().invoke(cli, ["security-scan", "--log", str(FIXTURE)])
-    assert res.exit_code == 2, res.output
+@pytest.mark.parametrize("fixture, code", [(FIXTURE, 1), (COMPROMISED_FIXTURE, 2)])
+def test_security_scan_agrees_with_check_security(fixture, code):
+    res = CliRunner().invoke(cli, ["security-scan", "--log", str(fixture)])
+    assert res.exit_code == code, res.output
 
 
 def test_check_help_documents_exit_codes():
@@ -67,7 +77,7 @@ def test_check_security_clean_log_matches_plain_check():
 def test_check_security_headline_is_the_security_verdict():
     """QA sweep: the headline said PRODUCTIVE (82%) while exiting 2. In
     security mode it is the security verdict, the health status below it."""
-    res = CliRunner().invoke(cli, ["check", "--log", str(FIXTURE), "--security"])
+    res = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE), "--security"])
     assert res.exit_code == 2, res.output
     lines = [line.strip() for line in res.output.splitlines()]
     sec = next(i for i, line in enumerate(lines) if line.startswith("Security:"))
