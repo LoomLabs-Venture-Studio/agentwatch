@@ -21,6 +21,7 @@ import random
 import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import ledger_develop as develop
 import pytest
@@ -280,15 +281,103 @@ def test_command_effects_match_develop(engine):
 def test_display_and_paths_match_develop(engine, home, monkeypatch):
     monkeypatch.setattr(ledger, "_home", lambda: home)
     monkeypatch.setattr(develop, "_home", lambda: home)
+    # #280 changed URL scrubbing on purpose (test_scrub_urls_only_cuts_more);
+    # everything around it is still develop's, byte for byte.
+    monkeypatch.setattr(develop, "scrub_urls", ledger.scrub_urls)
     old_re, new_re = develop._home_re(), ledger._home_re()
     texts = _texts() + [home + "\\a b", home + "/x?y", "rm " + home + "/q"]
     projects = [None, "/work/proj", "C:\\Work\\Proj", home]
     for text in texts:
         assert ledger.show(text, new_re) == develop.show(text, old_re), text[:60]
         assert ledger._show_path(text, new_re) == develop._show_path(text, old_re), text[:60]
-        assert ledger.scrub_urls(text) == develop.scrub_urls(text)
         for project in projects:
             assert ledger.outside(text, project) == develop.outside(text, project), text[:60]
+
+
+def _schemes(pattern: re.Pattern[str], text: str) -> set[tuple[int, int]]:
+    """(scheme start, `://` position) of every URL *pattern* finds; a run's
+    lead before its first letter is not the scheme (ledger._scrub_url)."""
+    out = set()
+    for m in pattern.finditer(text):
+        colon = text.index("://", m.start())
+        lead = len(m.group()) - len(m.group().lstrip(ledger._SCHEME_LEAD))
+        if m.start() + lead < colon:
+            out.add((m.start() + lead, colon))
+    return out
+
+
+def _nested(text: str) -> bool:
+    """A URL nested in the scheme (netloc `x:` + path `//...`) or in the path:
+    #280 QA scrubs or cuts that path, which develop kept."""
+    for m in ledger._URL.finditer(text):
+        try:
+            parts = urlsplit(m.group().lstrip(ledger._SCHEME_LEAD))
+        except ValueError:
+            continue
+        if parts.netloc.endswith(":") and parts.path.startswith("//") or "://" in parts.path:
+            return True
+    return False
+
+
+def test_scrub_urls_only_cuts_more(engine):
+    """#280: develop's rows wherever develop found the URL; elsewhere the new
+    rule only cuts URLs develop missed (scrubbing develop's output again gives
+    the new output scrubbed again) and is stable. "Again" on both sides: an
+    unparsable URL keeps its scheme's case (develop's `scheme://…`), which a
+    second pass lowercases."""
+    texts = [*_texts(), *_commands(400)]
+    for text in texts:
+        new = ledger.scrub_urls(ledger.scrub_urls(text))
+        if not _nested(text):  # nested: develop's output loses the `x:` netloc
+            assert ledger.scrub_urls(develop.scrub_urls(text)) == new, text[:60]
+        assert ledger.scrub_urls(new) == new, text[:60]
+    ordinary = [*_ledger_units(), *[u for u in _UNITS if "://" in u],
+                *[t for t in texts if "://" in t
+                  and _schemes(develop._URL, t) == _schemes(ledger._URL, t)
+                  and not _nested(t)]]
+    assert len(ordinary) >= 200
+    for text in ordinary:
+        assert ledger.scrub_urls(text) == develop.scrub_urls(text), text[:60]
+
+
+def test_scrub_urls_glued_schemes_lose_their_query():
+    missed = [("curl _https://h/x?sig=1", "curl _https://h/x?…"),
+              ("curl 1https://h/x?sig=1", "curl 1https://h/x?…"),
+              ("curl 日本https://h/x#sig", "curl 日本https://h/x?…"),
+              ("a" * 35 + "://host/p?secret=1", "a" * 35 + "://host/p?…")]
+    for text, shown in missed:
+        assert ledger.scrub_urls(text) == shown
+        assert develop.scrub_urls(text) == text  # develop left the query
+    for text, shown in [("-1.git+ssh://u:p@h/r?x", "-1.git+ssh://h/r?…"),
+                        ("123://h?s=1", "123://h?s=1")]:  # no letter: not a scheme
+        assert ledger.scrub_urls(text) == develop.scrub_urls(text) == shown
+
+
+def test_scrub_urls_letterless_run_does_not_hide_a_glued_url():
+    # QA on #292: a letterless run before `://` must not swallow the real URL
+    # glued after it (develop scrubbed these; the first #280 draft did not).
+    for text in ["echo 1://https://hooks.slack.com/services/T000/B000/XXXX",
+                 "curl 0://x?u=https://h?tok=SECRET",
+                 "-://https://h?q=SECRET", "+.-://https://h?q=SECRET"]:
+        out = ledger.scrub_urls(text)
+        assert out == develop.scrub_urls(text)
+        assert "SECRET" not in out and "XXXX" not in out
+
+
+def test_scrub_urls_nested_url_is_scrubbed():
+    # QA on #292: a glued outer scheme must not hide a nested URL's userinfo
+    # or webhook path (develop's \b skipped `_a`, so it scrubbed the inner one).
+    for text, shown in [
+            ("_a://https://hooks.slack.com/services/T0/B0/SECRET", "_a://https/…"),
+            ("1x://https://u:SECRET@h/", "1x://https/…"),
+            ("a://https://u:SECRET@h/?q=1", "a://https/…?…"),
+            ("ДHTTPS://u:SECRET@hhttps://hooks.slack.com/services/SECRET",
+             "Дhttps://hhttps/…"),
+            ("_Z1:///https://hooks.slack.com/services/SECRET#/",
+             "_z1:///https://hooks.slack.com/…?…"),
+            ("https://w.org/web/1/https://u:SECRET@x.com/p", "https://w.org/web/1/https://x.com/p"),
+            ("a:///b:///c:///u:SECRET@h", "a:///b:///…")]:
+        assert ledger.scrub_urls(text) == shown
 
 
 def _action(**kw) -> Action:
@@ -312,6 +401,7 @@ def test_build_matches_develop(engine, monkeypatch):
     """Whole rows (guard reasons included) for the test_ledger commands and a
     sample of the fuzzed ones, with a cwd in the log and without."""
     monkeypatch.setattr(guard, "_BUDGET_S", 600.0)  # time never decides
+    monkeypatch.setattr(develop, "scrub_urls", ledger.scrub_urls)  # #280, tested on its own
     commands = [*_ledger_units(), *[s for s in corpus_strings() if len(s) < 300][:150],
                 *fuzz_texts(60)]
     actions = []

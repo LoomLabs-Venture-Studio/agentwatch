@@ -151,10 +151,11 @@ def test_guard_has_no_inline_re_calls():
 
 # ledger.py patterns kept on plain `re` (timed on 1 MB in test_regex_timing.py).
 LEDGER_EXEMPT = {
-    "_URL": ("each start reads at most 31 scheme chars before `://`, and the `[^...]+` run "
-             "ends the match (nothing after it to backtrack into); a URL has no length limit "
-             "and .sub reads whole commands, so a fallback window could cut a long signed URL "
-             "and leave its query in a row"),
+    "_URL": ("the lookbehind allows one start per run of scheme chars; the greedy run then "
+             "gives back at most its own length, each step failing at once (`:` is not in the "
+             "class), and the `[^...]+` run ends the match (nothing after it to backtrack "
+             "into); a URL has no length limit and .sub reads whole commands, so a fallback "
+             "window could cut a long signed URL and leave its query in a row (#280)"),
     "_home_re()": ("built from the home dir at run time: two escaped literals and a one-char "
                    "lookahead, so each start compares at most the home's length; .sub replaces "
                    "every home in a command, ~10x slower one match at a time on RE2"),
