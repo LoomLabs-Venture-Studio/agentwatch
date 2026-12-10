@@ -382,8 +382,10 @@ src/agentwatch/
                        backticks, ${ }, escapes, comments, heredoc bodies,
                        each top-level body also read as a script, once
                        per level; an unclosed quote, a heredoc never
-                       closed or a `<<` that may be a shift ((( / $[ on
-                       its line, numeric delimiter) -> rest is one piece;
+                       closed or a `<<` that may be a shift ((( / $[ / [[
+                       on its line, numeric delimiter) -> rest is one
+                       piece; (( )) and $[ ] read as arithmetic across
+                       lines;
                        also of #285's
                        joined copy) adds the pieces the old split cut
                        inside quotes: every reading (<= 2,000 chars) or

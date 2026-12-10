@@ -169,6 +169,20 @@ QA_SHAPES = {
     "for (( << )), number line": "for (( i=0; i < 1<<1; i++ )); do :; done\necho 'a\n1\nb'; {}",
     "$[ << ], number line": "echo $[ 1 << 2 ]\necho 'a\n2\nb'; {}",
     "$( (( << )) ), number line": "x=$( (( 1 << 2 )); echo y )\necho 'a\n2\nb'; {}",
+    # QA round 3: the arithmetic opens on an earlier line than the `<<`
+    "(( newline << ))": "((\nx = 1 << y ))\necho 'a\ny\nb'; {}\n",
+    "(( + newline << ))": "(( x = 1 +\n 1 << y ))\necho 'a\ny\nb'; {}\n",
+    "(( && newline << ))": "(( 1 &&\n 1<<y ))\necho 'a\ny\nb'; {}\n",
+    "(( continuation << ))": "(( x = 1 \\\n<< y ))\necho 'a\ny\nb'; {}\n",
+    "$(( newline << ))": "z=$(( 1 \n<< y ))\necho 'a\ny\nb'; {}\n",
+    "$(( newline << )), dq": 'z=$(( 1\n << y ))\necho "a\ny\nb"; {}\n',
+    "$[ newline << ]": "z=$[ 1\n<< y ]\necho 'a\ny\nb'; {}\n",
+    "for (( newline << ))": "for ((i=0;\n i<1<<y; i++)); do :; done\necho 'a\ny\nb'; {}\n",
+    "$( (( newline << )) )": "z=$( ((\n 1<<y )) )\necho 'a\ny\nb'; {}\n",
+    "case pattern (( newline <<": "case x in (a) ((\n1<<y));; esac\necho 'a\ny\nb'; {}\n",
+    "(( in a comment, then heredoc": "true # ((\ncat <<y\nhi\ny\n{}\n",
+    "a[1<<y]=": "a[1<<y]=3\necho 'a\ny\nb'; {}\n",
+    "${x:1 newline <<y}": "echo ${{x:1\n<<y}}\necho 'a\ny\nb'; {}\n",
 }
 
 
@@ -331,7 +345,8 @@ SPLITS = [
     ("cat <<E\n$(a; b)\nE", ["$(a; b)"]),
     ("cat <<'E'\n$(a; b)\nE", ["$(a; b)"]),  # `bash <<'E'` would run it
     ("cat <<E\nx\n", ["cat <<E\nx\n"]),  # never closed: the rest is one piece
-    ("a; ((1<<2))\nb 'c'", [" ((1<<2))\nb 'c'"]),  # a shift: the rest is one piece
+    ("a; ((1<<2))\nb 'c;d'", ["b 'c;d'"]),  # arithmetic: `<<` is a shift, read on
+    ("a; [[ 1<<2 ]]\nb 'c'", [" [[ 1<<2 ]]\nb 'c'"]),  # maybe a shift: the rest is one piece
     ("a; cat <<2\nx\n2\nb", [" cat <<2\nx\n2\nb"]),  # a number as delimiter: likewise
     ("a; b; c", []),
     ("'a' 'b'; c", []),
@@ -506,6 +521,8 @@ def _adversarial(n: int) -> dict[str, str]:
         "continuations then #": "echo 'a;b' x" + rep("\\\n") + "#c\n",
         "arithmetic shifts": "((1<<2))\n" + rep("'a;' "),
         "heredoc bodies with quotes": rep("bash <<E\n'a;b'\nE\n"),
+        "arithmetic groups": rep("((a<<b;)) "), "open ((": "((" + rep("a<<b; "),
+        "$[ ] groups": rep("$[1<<2;] "), "open $[": "$[" + rep("[a;"),
     }
 
 

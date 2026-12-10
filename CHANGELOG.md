@@ -142,8 +142,9 @@ numbers refer to the GitHub repository.
   `chmod -R 777 /`) was allowed. Each long command is now also split where bash splits
   it (quotes, `$(...)`, backticks, `${...}`, `$'...'`, escapes, comments and heredoc
   bodies read, and each top-level heredoc body read once more as a script; an unclosed
-  quote, a heredoc never closed, or a `<<` that may be a shift (`((`, `for ((` or `$[`
-  earlier on its line, or a number as delimiter) makes the rest one piece; `\<newline>`
+  quote, a heredoc never closed, or a `<<` that may be a shift (`((`, `$[` or `[[` earlier
+  on its line, or a number as delimiter) makes the rest one piece; `((...))` and `$[...]`
+  are read as arithmetic across lines (`<<` inside is a shift); `\<newline>`
   via the #285 joined copy), and each piece the old split had cut gets the full check
   (over 2,000 chars: #286's windows; not the raw patterns, which would match across a
   quoted `;`).

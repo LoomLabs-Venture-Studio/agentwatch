@@ -2169,14 +2169,15 @@ class _QuotedSplit:
 
     One pass over the command with _Scan's rules (comments at a word start,
     `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
-    `$"..."`, `$(...)` with nested parens and heredocs, `<<` inside `$((` a
-    shift, heredoc bodies skipped), without building any text: it records the
+    `$"..."`, `$(...)` with nested parens and heredocs, `((...))`, `$((...))`
+    and `$[...]` as arithmetic up to their close across lines (`<<` inside is a
+    shift), heredoc bodies skipped), without building any text: it records the
     outermost regions that hold a separator (adjacent ones merged when no
     separator lies between them). Each region becomes one piece, from the
     separator before it to the one after it; every other piece is one of the
     old split's. A region never closed runs to the end: the rest is one piece.
-    So does a top-level heredoc never closed, or a `<<` that may be a shift
-    (`((`, `for ((` or `$[` before it on its line, or a number as delimiter).
+    So does a top-level heredoc never closed, or a `<<` that may still be a
+    shift (`((`, `$[` or `[[` before it on its line, or a number as delimiter).
     Each top-level heredoc body is then read as code by a scanner of its own,
     bounded by the body (a quote it never closes ends there), and an unquoted
     one with `$(` or a backtick also as double-quoted text; their regions go to
@@ -2343,13 +2344,20 @@ class _QuotedSplit:
                 k = min(k, self._find("\n", i))
             if not top:
                 k = min(k, self._find("(", i), self._find(")", i))
+            else:  # #295 QA: `((` (also `for ((`) is arithmetic, across lines
+                k = min(k, self._find("((", i))
             if m := _BRACE_RUN.match(s, i, k):  # stops at \ ' " ` $ { } (and at k)
                 i = m.end()
                 if i >= n:
                     break
             c, a = s[i], i
             try:
-                if c == "(":
+                if c == "(" and s.startswith("((", i) and not arith:
+                    self._enter()  # `((...))`: `<<` inside is a shift, up to its `))`
+                    i = self._code(i + 1, top=False)
+                    if top:
+                        self._add(a, i)
+                elif c == "(":
                     run = self._run(i, "(")
                     parens += run
                     i += run
@@ -2447,6 +2455,8 @@ class _QuotedSplit:
             return self._code(i + 2, top=False)
         if nxt == "{":
             return self._brace(i + 2, quoted)
+        if nxt == "[":  # $[...]: old arithmetic, `<<` inside is a shift
+            return self._bracket(i + 2)
         if nxt == "'" and not quoted:  # $'...'
             if not (m := _ANSI.match(s, i + 2, self.n)):
                 raise _OpenError
@@ -2495,6 +2505,45 @@ class _QuotedSplit:
                 depth -= run
                 i += run
             else:  # `'` in double quotes
+                i += 1
+        raise _OpenError
+
+    def _bracket(self, i: int) -> int:
+        """`$[...]` from i, to after its `]` (nested `[ ]` counted, quotes and
+        substitutions read, `<<` a shift)."""
+        self._enter()
+        s, n, depth = self.s, self.n, 0
+        while i < n:
+            self._step()
+            k = min(self._find("[", i), self._find("]", i))
+            if m := _BRACE_RUN.match(s, i, k):
+                i = m.end()
+                if i >= n:
+                    break
+            c = s[i]
+            if c == "[":
+                depth += 1
+                i += 1
+            elif c == "]":
+                if not depth:
+                    self.nest -= 1
+                    return i + 1
+                depth -= 1
+                i += 1
+            elif c == "\\":
+                i = self._escape(i)
+            elif c == "'":
+                q = s.find("'", i + 1, n)
+                if q < 0:
+                    raise _OpenError
+                i = q + 1
+            elif c == '"':
+                i = self._dq(i + 1)
+            elif c == "$":
+                i = self._dollar(i, False)
+            elif c == "`":
+                i = self._backtick(i)
+            else:  # { }
                 i += 1
         raise _OpenError
 
