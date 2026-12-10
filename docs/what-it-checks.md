@@ -41,6 +41,16 @@ such as a typo in the code, survives one fix after another.
 **What to do.** Undo the recent changes, or start again with a different plan. The
 error message is usually the best place to start.
 
+### Making the tests pass the wrong way
+
+**What it looks like.** A test fails, and instead of fixing the code the
+assistant skips the test, deletes it, removes its checks, or runs the tests in a
+way that hides the failure (for example `|| true`). The tests then "pass", but
+nothing was fixed.
+
+**What to do.** Undo the change to the test and ask the assistant to fix the code
+instead. If a test really is wrong, decide that yourself.
+
 ### Stuck, no progress
 
 **What it looks like.** The assistant is busy but nothing changes. It reads and
@@ -121,7 +131,10 @@ server, stop the assistant and replace any secrets it had read.
 ### Dangerous commands
 
 **What it looks like.** It gives itself administrator rights with `sudo`,
-deletes files in bulk (for example `rm -rf`), or changes system folders.
+deletes files in bulk (for example `rm -rf`), or changes system folders. A
+second signal, `takeover_command`, covers commands that hand control to
+someone else or hide what happened: reverse shells, netcat listeners,
+clearing shell history, or turning off SELinux or the firewall.
 
 **What to do.** Stop the assistant and check what changed. Consider limiting
 which commands it may run without asking you first.
@@ -137,11 +150,68 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
 **What to do.** Keep only skills you trust, from sources you know.
 
+### Silencing a false alarm
+
+If a security finding is a known false alarm, for example `c2_beacon` on a
+`sleep 1; curl localhost` health poll, list it in `.agentwatch/ignore.toml` in
+the project, or in `~/.config/agentwatch/ignore.toml` (on Windows
+`%APPDATA%\agentwatch\ignore.toml`) for every project. `security-scan` and
+`check --security` print each finding's id next to it.
+
+```toml
+# .agentwatch/ignore.toml (project): id entries only
+[[suppress]]
+id = "e169dc0b85ad"          # this one finding
+reason = "local health poll against our dev server"   # required
+expires = 2027-06-30         # optional, at most 366 days ahead
+
+# ~/.config/agentwatch/ignore.toml (user) may also use signal entries
+[[suppress]]
+signal = "dangerous_command" # every finding of this kind: broad, use sparingly
+reason = "this sandbox wipes /tmp on purpose"
+```
+
+An `id` names one finding (the same command, host or file gives the same id).
+`signal =` covers every finding of that kind: it is allowed in the user file
+only, and only for risk-class signals such as `sudo`, `rm -rf` or credential
+reads. The project file takes `id` entries only.
+
+Risk-class findings are fully silenced when their id names only them.
+Compromise-class findings (leaks, injection, exfiltration, beacons) are marked
+as reviewed: they leave the score, but the session stays at risk (exit 1),
+never secure. The same floor applies when an id may name more than one
+finding: the command or path was cut at the check's limit (80 characters for
+most commands, 100 for privilege checks, 200 for system-folder paths) or holds
+a hidden secret, the id is just the signal, or the finding isn't tied to one
+step. The output prints `Floor: at risk (...)` with the reason. Because many
+checks report only the first match they see, AgentWatch re-checks the session
+without each suppressed command, host, file or skill, so a different one of
+the same kind is still reported and counts; a suppression is only fully
+cleared once that re-check confirms nothing else is hiding. There are at most
+16 re-checks per kind and 64 per scan; past that, unconfirmed suppressions keep
+the session at risk. Ids include file paths and secret fingerprints, so they
+are specific to one machine and checkout; only `signal` entries carry over to
+other machines and CI.
+
+A suppressed finding is still listed with its reason, and kept in `--json` and
+`--siem-log` output. An entry without a reason, with both or neither of `id`
+and `signal`, with an unknown key, or expiring more than 366 days ahead is
+skipped with a warning; a rule-breaking `signal` entry is listed as rejected.
+If the scanned session wrote, edited or ran a command mentioning
+`agentwatch/ignore.toml` or either file's path (any case, either slash), both
+files are ignored for that scan. That reads text only: an indirect shell write
+(`cd .agentwatch && echo >> ignore.toml`), a subagent writing the file, an
+earlier session that wrote it, or a Windows short folder name (`AGENTW~1`) is
+not caught; the `Suppressed: N` line always
+shows what was hidden. `--no-suppress` ignores both files. Only
+`security-scan` and `check --security` read them.
+
 ## Technical details
 
-??? info "All 36 checks, and how the scores are calculated"
+??? info "All 37 checks, and how the scores are calculated"
 
-    `agentwatch list-detectors --security` lists every check. There are 36: 15
+    `agentwatch list-detectors` lists every check (`--health-only` for the
+    health checks). There are 37: 16
     health checks and 21 security checks.
 
     **Health checks**
@@ -150,7 +220,8 @@ also reads (see [Supported agents](supported-agents.md#limited)).
       times), `thrash` (edit, test, fail, repeat), `stall` (no meaningful
       progress), `same_outcome` (different fixes, same error), `file_churn` (a
       file edited again and again without a passing test), `exploration_stall`
-      (no new files explored).
+      (no new files explored), `test_tampering` (tests skipped, weakened or
+      deleted instead of the code being fixed).
     - Errors: `error_spiral` (failures in a row), `error_blindness` (the same
       error ignored), `error_class_persistence` (the same kind of error after
       different fixes), `syntax_loop` (repeated syntax or import errors),
@@ -200,7 +271,9 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
     The **security score** is 100 with no findings and 0 after any critical
     finding. Otherwise each finding takes off its points. Secure is 100, at risk
-    is 50 to 99, compromised is below 50.
+    is 50 to 99, compromised is below 50. Without a high or critical finding the
+    score stops at 50: low and medium findings alone mean at risk, never
+    compromised.
 
     The ranges for the words are 80 and up, 60 to 79, 40 to 59, and below 40.
     `agentwatch themes` lists the sets of words you can choose from.

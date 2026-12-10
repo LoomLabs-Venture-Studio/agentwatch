@@ -125,7 +125,7 @@ found (100),
 <span class="aw-chip aw-chip--degraded">At risk</span> from 50 to 99, and
 <span class="aw-chip aw-chip--bad">Compromised</span> below 50. One critical finding,
 such as a password file being read and then sent over the network, means
-compromised.</p>
+compromised. Low and medium findings alone never do.</p>
 </div>
 
 </section>

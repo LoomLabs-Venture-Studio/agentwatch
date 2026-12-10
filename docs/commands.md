@@ -34,7 +34,9 @@ each score range (see [`themes`](#themes)).
 ### watch-all
 
 The live dashboard: every assistant running on your computer, one row per
-session, with its health, cost, memory use and top problem.
+session, with its health, cost, memory use and top problem. CTX is how full
+the context window is (yellow from 80%, red from 95%); the Selected strip's
+title names the session's git branch (`git:main`).
 
 | Option | What it does |
 | --- | --- |
@@ -82,12 +84,16 @@ anywhere.
 | `-l`, `--log FILE` | The log file to check (any supported assistant's) |
 | `-s`, `--security` | Also run the security checks |
 | `--json` | Output as JSON, for scripts |
+| `--no-suppress` | With `--security`: ignore the `ignore.toml` suppression files |
 | `--analytics-log FILE` | Aider only: the analytics log, for token counts and cost |
 
 ```bash
 agentwatch check
 agentwatch check --security --log session.jsonl
 ```
+
+With `--security` the report opens with the security verdict (secure, at risk
+or compromised), and the health score on the line below it.
 
 ### security-scan
 
@@ -98,11 +104,17 @@ risk or compromised.
 | --- | --- |
 | `-l`, `--log FILE` | The log file to check |
 | `--json` | Output as JSON |
+| `--no-suppress` | Ignore the `ignore.toml` suppression files |
 | `--audit-log FILE` | Add one line per check to this file, whether it found something or not, as a record that the checks ran |
 
 ```bash
 agentwatch security-scan --log session.jsonl
 ```
+
+Each finding is printed with an id. To silence a known false alarm, list its
+id (or, in your user file only, a risk-class signal name) with a reason in an
+`ignore.toml` file; see
+[Silencing a false alarm](what-it-checks.md#silencing-a-false-alarm).
 
 `check` and `security-scan` also accept `--siem-log FILE`, which appends each
 finding as a line of JSON for security tools, and `--llm`, which asks a local
@@ -116,6 +128,16 @@ optional extras; see the
 
 Lists the assistants AgentWatch can see running right now, with their process
 IDs and sessions. `--json` for scripts.
+
+| Column | What it shows |
+| --- | --- |
+| BRANCH | The git branch the session is on: Claude Code's own record, else the folder's `.git/HEAD` (`(detached abc1234)` for a detached HEAD) |
+| CTX | How full the model's context window is after the latest call; yellow from 80%, red from 95%. `-` when the log doesn't say which window the model has, or the assistant keeps no per-session log (Cursor, OpenCode, Kilo Code) |
+| POSTURE | Whether approvals are skipped and whether it runs in a sandbox |
+
+`--json` has them as `branch`, `context` (`used_tokens`, `window`, `percent`)
+and `posture`, along with CPU, which the table leaves out (one scan can't
+measure it).
 
 ```bash
 agentwatch ps
@@ -148,7 +170,7 @@ Claude Code token use, broken down by tool and by kind of command.
 | Option | What it does |
 | --- | --- |
 | `--all` | All projects, not only the current folder's |
-| `--session ID` | One session |
+| `--session ID` | One session, by its id or the start of it, wherever it is |
 | `--burn` | How many tokens went on simple commands you could have run yourself |
 | `--json` | Output as JSON |
 
@@ -166,7 +188,7 @@ the assistant's replies.
 | Command | What it does |
 | --- | --- |
 | `history sync` | Record new or changed sessions (`report` does this for you) |
-| `history prune --older-than 90d` | Delete sessions older than 90 days |
+| `history prune --older-than 90d` | Delete sessions older than 90 days (at least `1d`) |
 | `history path` | Print where the history file is |
 
 ## Secrets and privacy
@@ -200,6 +222,7 @@ writes a cleaned copy next to the original (`notes.txt` becomes
 | `--dry-run` | List what would be hidden; write nothing |
 | `--in-place` | Overwrite the file, keeping the original as `<file>.bak` |
 | `--secrets-only` | Hide secrets only, not personal information |
+| `--force` | Replace an existing `.scrubbed` copy (without it, `scrub` stops) |
 | `--json` | Output as JSON |
 
 ```bash
@@ -250,11 +273,12 @@ shows the one-time setup. `--ok` shows a small check mark when all is well.
 
 ### list-detectors
 
-Lists the checks, grouped by category. Add `-s` (`--security`) to include the
-security checks.
+Lists every check, health and security, grouped by category.
+`--health-only` lists only the health checks. `-s` (`--security`) is still
+accepted but no longer needed.
 
 ```bash
-agentwatch list-detectors --security
+agentwatch list-detectors
 ```
 
 ### themes
@@ -271,9 +295,11 @@ agentwatch --theme classic check
 
 ### agentguard
 
-AgentWatch also installs a second command, `agentguard`, with security turned on
-by default: `agentguard scan`, `agentguard check`, `agentguard watch`,
-`agentguard watch-all` and `agentguard audit`.
+AgentWatch also installs a second command, `agentguard`, with security always
+on: `agentguard scan`, `agentguard check`, `agentguard watch`,
+`agentguard watch-all`, `agentguard audit` and `agentguard config-scan`. Each
+takes the same options as its `agentwatch` command (`scan` is `security-scan`),
+and `agentguard --theme <name>` works too.
 
 ## Use in CI
 
@@ -281,19 +307,24 @@ In automated pipelines, such as a GitHub Actions job that runs an assistant,
 AgentWatch can fail the job when a session went wrong. Each command ends with an
 exit code: 0 lets the job continue, anything else fails it.
 
-| Command | 0 | 1 | 2 |
-| --- | --- | --- | --- |
-| `check` | Health 60 or more | Health 40 to 59 | Health below 40 |
-| `check --security` | Health 60+ and secure | Health 40 to 59, or at risk | Health below 40, or compromised |
-| `security-scan` | Secure (100) | At risk (50 to 99) | Compromised (below 50) |
-| `audit` | No high or critical finding | A high finding | A critical finding |
-| `scrub --dry-run` | Nothing found | Something found | Error |
-| `scrub` | Done | | Error |
+| Command | 0 | 1 | 2 | 3 |
+| --- | --- | --- | --- | --- |
+| `check` | Health 60 or more | Health 40 to 59 | Health below 40 | No log found or nothing to scan |
+| `check --security` | Health 60+ and secure | Health 40 to 59, or at risk | Health below 40, or compromised | No log found or nothing to scan |
+| `security-scan` | Secure (100) | At risk (50 to 99) | Compromised (below 50) | No log found or nothing to scan |
+| `audit` | No high or critical finding | A high finding | A critical finding | No session logs to scan |
+| `scrub --dry-run` | Nothing found | Something found | Error | |
+| `scrub` | Done | | Error | |
 
 `check --security` takes the worse of its health result and its security
 result, so one critical security finding exits 2 even when the health score is
-high. `check`, `security-scan` and `audit` also exit 1 when something goes
-wrong, for example when there's no log to read.
+high. Only high or critical findings can make a session compromised: low and
+medium findings alone exit 1 at most. When there's nothing to scan (no log found, or a log with no actions in
+it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
+can tell a missing log from a warning; `subagents` exits 3 only when no log is
+found. Exit 1 also means a file they can open but can't parse or don't
+recognize as an agent log, such as a text file. A `--log` file that doesn't
+exist or can't be read is a usage error and exits 2.
 
 ```yaml
 - name: Check the agent's session

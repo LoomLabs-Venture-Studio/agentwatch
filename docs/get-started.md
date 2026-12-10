@@ -81,7 +81,7 @@ computer. Install pipx first, then AgentWatch.
     and install AgentWatch:
 
     ```bash
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
 
 === "Windows"
@@ -96,7 +96,7 @@ computer. Install pipx first, then AgentWatch.
     and install AgentWatch:
 
     ```powershell
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
 
 === "Linux"
@@ -113,8 +113,12 @@ computer. Install pipx first, then AgentWatch.
     install AgentWatch:
 
     ```bash
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
+
+The `[re2]` part is optional: it adds Google's RE2 regex engine, which makes the
+security scans faster and exact on very long lines. Where it has no wheel (Alpine,
+older Linux) leave it out; AgentWatch then uses Python's own regex engine.
 
 Check that it worked:
 
@@ -122,11 +126,11 @@ Check that it worked:
 agentwatch --version
 ```
 
-It prints `agentwatch, version 0.2.1`, or a newer number.
+It prints `agentwatch, version 0.2.3`, or a newer number.
 
 ??? note "Prefer plain pip?"
 
-    `pip install agentwatch-monitor` works too, ideally inside a Python virtual
+    `pip install "agentwatch-monitor[re2]"` works too, ideally inside a Python virtual
     environment. If pip stops with an "externally managed environment" error,
     use pipx as shown above.
 
@@ -273,7 +277,8 @@ critical.
 
 For security, `agentwatch security-scan` gives a one-word verdict: **secure**
 (100, nothing found), **at risk** (50–99) or **compromised** (below 50). A
-single critical finding means compromised. `check --security` and the dashboard
+single critical finding means compromised; low and medium findings alone never
+do. `check --security` and the dashboard
 list the security findings themselves, without that word.
 
 [What it checks](what-it-checks.md) explains each warning and what to do about it.
@@ -284,7 +289,7 @@ list the security findings themselves, without that word.
 pipx upgrade agentwatch-monitor
 ```
 
-With plain pip: `pip install --upgrade agentwatch-monitor`.
+With plain pip: `pip install --upgrade "agentwatch-monitor[re2]"`.
 
 ## Uninstall
 

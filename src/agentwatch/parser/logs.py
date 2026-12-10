@@ -28,10 +28,13 @@ from .security_patterns import (
 def __getattr__(name: str):
     # DEFAULT_SEARCH_PATHS (common agent log locations) is lazy: Path.home()
     # raises without a home dir, and that must not break importing the parser.
+    # Claude Code: projects/ and logs/ under each config dir ($CLAUDE_CONFIG_DIR,
+    # ~/.claude; claude_config.config_dirs()).
     if name == "DEFAULT_SEARCH_PATHS":
+        from agentwatch.claude_config import config_dirs
+
         return [
-            Path.home() / ".claude" / "projects",
-            Path.home() / ".claude" / "logs",
+            *(d / sub for d in config_dirs() for sub in ("projects", "logs")),
             Path.home() / ".moltbot" / "agents",
             Path.home() / ".clawdbot" / "agents",
             Path.cwd() / ".logs",
@@ -328,6 +331,11 @@ def _parse_claude_code(
                 context_window=context_window,
                 session_id=session_id,
                 raw={"type": "text", "text": joined[:500]},
+                # A text-only reply that ends the turn (each line of the
+                # message repeats its stop_reason). A subagent's reply
+                # (isSidechain, also every line under subagents/) is not.
+                turn_end=(msg.get("stop_reason") == "end_turn"
+                          and not entry.get("isSidechain")),
                 **billing,
                 **call,
             ))
@@ -833,16 +841,22 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
             result = [result] if result else []
         return [a for a in result if session_id is None or a.session_id == session_id]
 
+    # Text but not JSONL (a .txt, or every line garbage): an unsupported
+    # format, not an empty log (#242). One-shot read only; LogWatcher's live
+    # tail never raises on a line that may still be half written.
+    has_text = has_json = False
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
+            has_text = True
 
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            has_json = True
             if not isinstance(entry, dict):
                 continue
 
@@ -869,6 +883,8 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
 
             yield from parse(entry)
 
+        if has_text and not has_json:
+            raise UnsupportedLogFormatError(path, "no JSON lines, not a JSONL agent log")
         if log_format is None:
             # File ended inside the sniff window with only unrecognised entries.
             if sniffer.finish() == "unknown":

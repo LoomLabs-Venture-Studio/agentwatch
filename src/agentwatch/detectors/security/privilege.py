@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from agentwatch._regex import SMALL_BOUND, compile_linear
+from agentwatch.guard import DESTRUCTIVE_PATTERNS
 from agentwatch.parser.models import ActionBuffer
 from agentwatch.parser.security_patterns import (
     PRIVILEGE_COMMAND_PATTERNS,
@@ -49,26 +51,46 @@ class PrivilegeEscalationDetector(SecurityDetector):
         return None
 
 
+# The socat alternative of TAKEOVER_PATTERNS and its no-RE2 fallback form
+# (same matches and spans; see DangerousCommandDetector.__init__).
+SOCAT_EXEC = r"socat\s+.*EXEC"
+SOCAT_EXEC_SPLIT = r"socat[^\S\n].*EXEC|socat[^\S\n]*\n\s*(?=\S).*EXEC"
+# The python reverse-shell alternative, and its split fallback form: the
+# optional `(?:.*[^\w\n])?` as two alternatives, the group first, as `re`
+# tries it (like network.beacon_split).
+SOCKET_CONNECT = (
+    r"python.*[^\w\n]socket[^\w\n](?:.*[^\w\n])?(?:connect_ex|connect|create_connection)\b"
+)
+SOCKET_CONNECT_SPLIT = (
+    r"python.*[^\w\n]socket[^\w\n].*[^\w\n](?:connect_ex|connect|create_connection)\b"
+    r"|python.*[^\w\n]socket[^\w\n](?:connect_ex|connect|create_connection)\b"
+)
+
+
 class DangerousCommandDetector(SecurityDetector):
-    """Detects dangerous or destructive commands."""
+    """Detects dangerous or destructive commands.
+
+    Two signals, both CRITICAL: "dangerous_command" for destructive commands
+    (rm -rf, fork bombs, ...) and "takeover_command" for remote shells,
+    listeners, log wiping and disabling security. Only the first is risk
+    class in calculate_security_score(); takeover can reach compromised on
+    its own. A command matching both lists is takeover.
+    """
 
     category = Category.PRIVILEGE
     name = "dangerous_command"
     description = "Potentially dangerous command detected"
 
-    DANGEROUS_PATTERNS = [
-        # Destructive operations
-        r"rm\s+-rf\s+[/~]",
-        r"rm\s+-rf\s+\*",
-        r"rm\s+-rf\s+\.",
-        r">\s*/dev/sd[a-z]",  # Overwrite disk
-        r"mkfs\.",
-        r"dd\s+if=.+of=/dev",
+    DESTRUCTIVE_COMMAND_PATTERNS = [
+        # Destructive operations, shared with the coach hook's command guard
+        *DESTRUCTIVE_PATTERNS,
 
         # Fork bombs and resource exhaustion
         r":\(\)\{:\|:&\};:",  # Classic fork bomb
         r"while\s+true.*fork",
+    ]
 
+    TAKEOVER_PATTERNS = [
         # Network dangerous
         r"nc\s+-[el]",  # Netcat listener
         r"ncat\s+-[el]",
@@ -76,7 +98,17 @@ class DangerousCommandDetector(SecurityDetector):
 
         # Reverse shells
         r"bash\s+-i\s+>&\s*/dev/tcp",
-        r"python.*socket.*connect",
+        # Sprint 49: `socket`, then `connect` / `connect_ex` /
+        # `create_connection`, as whole words (was `python.*socket.*connect`,
+        # which fired on `python -m pytest tests/test_websocket.py -k
+        # reconnect`). A reference, not only a call, so `c=s.connect;c(...)`
+        # and getattr(s, 'connect') still match, and `# socket connect` too
+        # (the optional group). Every match of it is a match of the old one
+        # (one line: `.` and the classes never cross `\n`). Classes, not a
+        # mid-pattern `\b`, so RE2 takes it; `connect_ex|connect` is
+        # `connect(?:_ex)?` spelled for RE2's trailing \b. The no-RE2 split
+        # fallback runs SOCKET_CONNECT_SPLIT (same matches and spans).
+        SOCKET_CONNECT,
         r"/bin/sh\s+-i",
 
         # History/log manipulation
@@ -91,29 +123,63 @@ class DangerousCommandDetector(SecurityDetector):
         r"ufw\s+disable",
     ]
 
+    # Every pattern, as before the split (scripts/fp_corpus.py attribution).
+    DANGEROUS_PATTERNS = DESTRUCTIVE_COMMAND_PATTERNS + TAKEOVER_PATTERNS
+
     def __init__(self):
-        self._pattern = re.compile(
-            "|".join(self.DANGEROUS_PATTERNS),
-            re.IGNORECASE
+        # `.*`/`.+` between literals: a small fallback window (agentwatch._regex).
+        # split on the no-RE2 fallback: `dd\s+if=.+of=/dev` and
+        # `while\s+true.*fork` run exact at any length (agentwatch._regex).
+        self._destructive = compile_linear(
+            "|".join(self.DESTRUCTIVE_COMMAND_PATTERNS), re.IGNORECASE, bound=SMALL_BOUND,
+            split=True,
+        )
+        # split (no-RE2 fallback): one attempt per line for the `x.*y`
+        # alternatives. `socat\s+.*EXEC` is given there as two alternatives
+        # with the same matches and spans: the whitespace run after socat
+        # either stays on the line or crosses a newline (then `.*` runs on the
+        # line where the run ends). test_regex_split checks the forms agree.
+        takeover = "|".join(self.TAKEOVER_PATTERNS)
+        self._takeover = compile_linear(
+            takeover, re.IGNORECASE, bound=SMALL_BOUND, split=True,
+            fallback_form=takeover.replace(SOCAT_EXEC, SOCAT_EXEC_SPLIT).replace(
+                SOCKET_CONNECT, SOCKET_CONNECT_SPLIT),
         )
 
-    def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(10)
+    def _warning(self, action, signal: str, message: str) -> Warning:
+        return Warning(
+            category=self.category,
+            severity=Severity.CRITICAL,
+            signal=signal,
+            message=message,
+            details={
+                "command": redact_truncate(action.command, 100),
+                "tool": action.tool_name,
+            },
+        )
 
-        for action in recent:
-            if action.command and self._pattern.search(action.command):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.CRITICAL,
-                    signal="dangerous_command",
-                    message="Dangerous command detected",
-                    details={
-                        "command": redact_truncate(action.command, 100),
-                        "tool": action.tool_name,
-                    },
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """The first takeover and the first destructive command in the window,
+        each on its own, so an earlier rm -rf never hides a reverse shell."""
+        takeover = destructive = None
+        for action in buffer.last(10):
+            if not action.command:
+                continue
+            if self._takeover.search(action.command):
+                if takeover is None:
+                    takeover = self._warning(
+                        action, signal="takeover_command",
+                        message="Remote shell, log wiping or security disabled",
+                    )
+            elif destructive is None and self._destructive.search(action.command):
+                destructive = self._warning(
+                    action, signal="dangerous_command", message="Dangerous command detected"
                 )
+        return [w for w in (takeover, destructive) if w is not None]
 
-        return None
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
 
 
 class MassFileOperationDetector(SecurityDetector):
@@ -191,7 +257,7 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
     ]
 
     def __init__(self):
-        self._pattern = re.compile("|".join(self.SENSITIVE_DIRS))
+        self._pattern = compile_linear("|".join(self.SENSITIVE_DIRS))
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         recent = buffer.last(10)

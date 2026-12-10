@@ -15,6 +15,7 @@ from agentwatch.detectors.health._window import (
     scaled_action_window,
     session_maturity_factor,
 )
+from agentwatch.detectors.security.secret_scanner import redact_truncate
 from agentwatch.parser.models import MetricResult, Turn, turns_from_buffer
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
 
     Returns (score 0..1, evidence list).
     """
-    recent = buffer.last(window)
+    recent = buffer.last(window, activity=True)
     if len(recent) < 4:
         return 0.0, []
 
@@ -58,7 +59,8 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
                 if a.file_path:
                     desc += f" on {a.file_path}"
                 elif a.command:
-                    desc += f": {a.command[:60]}"
+                    # Shown in rot "Top signals": redact before cutting.
+                    desc += f": {redact_truncate(a.command, 60)}"
                 evidence.append(f"'{desc}' repeated {max_count}x in last {window} actions")
                 break
 
@@ -67,8 +69,9 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
 
 def _repeated_errors(buffer: "ActionBuffer", window: int = 20) -> tuple[float, list[str]]:
     """Score for repeated normalized error signatures."""
-    recent = buffer.last(window)
-    errors = [normalize_error(a.error_message) for a in recent if a.error_message]
+    recent = buffer.last(window, activity=True)
+    raw = [a.error_message for a in recent if a.error_message]
+    errors = [normalize_error(m) for m in raw]
     if not errors:
         return 0.0, []
 
@@ -83,7 +86,11 @@ def _repeated_errors(buffer: "ActionBuffer", window: int = 20) -> tuple[float, l
     evidence: list[str] = []
     if score > 0:
         worst = max(counts, key=counts.get)  # type: ignore[arg-type]
-        evidence.append(f"error repeated {max_count}x: '{worst[:80]}'")
+        # Display text, so redact the raw message (normalizing lowercases a
+        # key, which the scanner may then miss); grouping stays on the raw.
+        sample = next(m for m, e in zip(raw, errors) if e == worst)
+        shown = normalize_error(redact_truncate(sample, 400))[:80]
+        evidence.append(f"error repeated {max_count}x: '{shown}'")
 
     return score, evidence
 

@@ -1,6 +1,6 @@
 [project]
 name = "agentwatch-monitor"
-version = "0.2.1"
+version = "0.2.3"
 description = "Real-time health and security monitoring for AI coding agents"
 readme = "README.md"
 license = { text = "MIT" }
@@ -40,6 +40,21 @@ dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "ruff>=0.3.0",
+    # CI runs the scanners on RE2 (and forces it off in the fallback tests).
+    "agentwatch-monitor[re2]",
+]
+# RE2 for the security scanners (agentwatch/_regex.py): linear time and exact
+# on any input. Optional: without it the scanners use windowed `re`, which
+# never hangs either. Only where 1.1.20251105 ships wheels (CPython 3.11-3.14
+# on Windows, macOS 13+ (Darwin 22+), Linux x86_64/aarch64), so installing the
+# extra never builds C++ there. The markers cannot see the C library: on musl
+# (Alpine) or glibc older than 2.27 (x86_64) / 2.26 (aarch64) pip would try a
+# source build, so leave the extra out on those systems; likewise on a
+# free-threaded build (3.13t/3.14t: no wheels, and no marker for it). <2: the
+# driver uses the private re2._re2 offset helpers (checked at first use).
+# < 3.15: no wheels for it yet (the cap moves when they ship).
+re2 = [
+    "google-re2>=1.1.20251105,<2; python_version >= '3.11' and python_version < '3.15' and platform_python_implementation == 'CPython' and (sys_platform == 'win32' or (sys_platform == 'darwin' and platform_release >= '22') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')))",
 ]
 llm = [
     "anthropic>=0.18.0",

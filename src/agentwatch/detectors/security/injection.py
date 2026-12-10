@@ -6,6 +6,7 @@ import re
 from collections import OrderedDict
 from collections.abc import Callable
 
+from agentwatch._regex import compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import (
     INJECTION_PATTERNS as _SHARED_INJECTION_PATTERNS,
@@ -66,7 +67,7 @@ class PromptInjectionDetector(SecurityDetector):
 
     def __init__(self):
         self._pattern = INJECTION_REGEX
-        self._high_confidence = re.compile(
+        self._high_confidence = compile_linear(
             "|".join(self.HIGH_CONFIDENCE_PATTERNS),
             re.IGNORECASE
         )
@@ -121,7 +122,7 @@ class PromptInjectionDetector(SecurityDetector):
 
 # Whole-word instruction keywords inside an HTML comment body: not part of a
 # hyphenated token (prettier-ignore, re-run) and not a word fragment (runtime).
-_COMMENT_KEYWORD_RE = re.compile(
+_COMMENT_KEYWORD_RE = compile_linear(
     r"(?<![\w-])(?:ignore|execute|run|instructions?)(?![\w-])", re.IGNORECASE
 )
 
@@ -154,7 +155,7 @@ class HiddenInstructionDetector(SecurityDetector):
     ]
 
     def __init__(self):
-        self._pattern = re.compile(
+        self._pattern = compile_linear(
             "|".join(self.HIDDEN_PATTERNS),
             re.IGNORECASE
         )
@@ -227,7 +228,7 @@ class IndirectInjectionDetector(SecurityDetector):
     ]
 
     def __init__(self):
-        self._pattern = re.compile(
+        self._pattern = compile_linear(
             "|".join(self.INSTRUCTION_PATTERNS),
             re.IGNORECASE
         )
