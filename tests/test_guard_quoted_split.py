@@ -144,6 +144,93 @@ def test_quoting_before_stays_in_step(engine, no_clock, name, inner):
         assert guard.check_command(P + PREFIXES[name] + inner + tail) == R["rm_home"], tail
 
 
+# QA on PR #297: an arithmetic `<<` read as a heredoc, delimiters bash reads
+# differently, and shell scripts inside a top-level heredoc body.
+_PAYLOADS = {
+    "rm": ("bash -c 'cd /tmp; rm -fr ~'", R["rm_home"]),
+    "ssh key": ("bash -c 'cd /x; cat ~/.ssh/id_rsa'", R["secret"].format("SSH private key")),
+    "push": ("bash -c 'cd /x && git push -f origin main'", R["push_force"]),
+}
+QA_SHAPES = {
+    "(( << ))": "((n=1<<2))\n{}",
+    "(( << )) same line": "(( y = 1<<2 )); {}",
+    "$[ << ]": "echo $[1<<3]\n{}",
+    "$(( << ))": "echo $((1<<2))\n{}",
+    "for (( << ))": "for ((i=0;i<1<<2;i++)); do :; done\n{}",
+    "fake delimiter line after (( <<": "((n=1<<2))\n{}\n2\n",
+    "<<$'EOF'": "cat <<$'EOF'\nbody\nEOF\n{}",
+    '<<$"EOF"': 'cat <<$"EOF"\nbody\nEOF\n{}',
+    "<<E$(x)F": "cat <<E$(x)F\nbody\nE$(x)F\n{}",
+    "unclosed heredoc": "cat <<EOF\nbody\n{}",
+}
+
+
+@pytest.mark.parametrize("payload", list(_PAYLOADS))
+@pytest.mark.parametrize("shape", list(QA_SHAPES))
+def test_qa_heredoc_reading_asks(engine, no_clock, shape, payload):
+    inner, _ = _PAYLOADS[payload]
+    short = QA_SHAPES[shape].format(inner)
+    reason = guard.check_command(short)
+    assert reason is not None
+    assert develop.check_command(P + short) is None
+    assert guard.check_command(P + short) is not None
+
+
+HEREDOC_SCRIPTS = [
+    ("bash <<'EOF'\nsh -c 'cd /tmp; rm -fr ~'\nEOF", R["rm_home"]),
+    ("sh <<EOF\neval 'cd /x; git push -f origin main'\nEOF", R["push_force"]),
+    ("bash <<'EOF'\nbash -c \"cd /x && cat .env\"\nEOF", R["secret"].format(".env file")),
+    ("bash <<-EOF\n\tbash -c 'cd /x\n\tgit reset --hard'\n\tEOF", R["reset_hard"]),
+]
+
+
+@pytest.mark.parametrize("script,reason", HEREDOC_SCRIPTS)
+def test_qa_heredoc_body_scripts_ask(engine, no_clock, script, reason):
+    assert guard.check_command(script) is not None
+    assert develop.check_command(P + script) is None
+    assert guard.check_command(P + script) == reason
+
+
+def _continued_comment(n: int) -> str:
+    return "echo 'a;b' x" + "\\\n" * n + "#c\n"
+
+
+def test_qa_continuations_before_a_comment_in_time(engine):
+    r"""QA: `\<newline>` x 650K then `#` took 1.5 s (a walk back over each
+    continuation, a 4,096-char slice per newline); now chains are counted
+    by doubling slices, like develop's time."""
+    n = 650_000 if FULL else 160_000
+    cmd = _continued_comment(n)
+    t = best_cpu(lambda: guard.check_command(cmd), 0.6)
+    assert t < 0.6, t
+    assert guard.check_command(cmd) is None
+
+
+def test_comment_after_continuations_matches_a_walk():
+    """_comment (chains counted by doubling) agrees with a one-step walk."""
+
+    def walk(s, i):
+        j = i
+        while j >= 2 and s[j - 1] == "\n":
+            k, run = j - 1, 0
+            while k - run - 1 >= 0 and s[k - run - 1] == "\\":
+                run += 1
+            if not run % 2:
+                break
+            j = k - 1
+        return j == 0 or s[j - 1] in guard._BREAKS
+
+    rnd = random.Random(295)
+    guard._deadline = time.monotonic() + 600
+    try:
+        for _ in range(20_000):
+            t = "".join(rnd.choice(["\\", "\n", "\\\n", "a", " ", ";"])
+                        for _ in range(rnd.randint(0, 24))) + "#"
+            assert guard._QuotedSplit(t)._comment(len(t) - 1) == walk(t, len(t) - 1), repr(t)
+    finally:
+        guard._deadline = None
+
+
 def test_continuation_joined_copy_is_split_too(no_clock):
     """`e\\<newline>val '...'`: bash joins the word first; the joined copy
     (#285) is split by its quotes too."""
@@ -176,9 +263,11 @@ SPLITS = [
     ("x $'a\\';b'; z", ["x $'a\\';b'"]),
     ("x $(echo $((1;2)) (a; b)); z", ["x $(echo $((1;2)) (a; b))"]),
     ("# it's; x\ny 'a;b'", ["y 'a;b'"]),
-    ("cat <<E\n'a\nE\nx 'b;c'", ["x 'b;c'"]),
+    # a body is also read as code on its own: its open quote ends with it
+    ("cat <<E\n'a\nE\nx 'b;c'", ["'a\nE", "x 'b;c'"]),
     ("cat <<E\n$(a; b)\nE", ["$(a; b)"]),
-    ("cat <<'E'\n$(a; b)\nE", []),
+    ("cat <<'E'\n$(a; b)\nE", ["$(a; b)"]),  # `bash <<'E'` would run it
+    ("cat <<E\nx\n", ["cat <<E\nx\n"]),  # never closed: the rest is one piece
     ("a; b; c", []),
     ("'a' 'b'; c", []),
 ]
@@ -349,6 +438,9 @@ def _adversarial(n: int) -> dict[str, str]:
         "dq in $( ) in dq": rep('"$(echo ";")" '), "quoted seps and rm": rep("'x;' rm "),
         "backslash runs": rep("\\" * 99 + ";'"), "long heredoc word": "cat <<" + rep("a'"),
         "issue shape": rep("bash -c 'cd /tmp; rm -fr ~' "),
+        "continuations then #": "echo 'a;b' x" + rep("\\\n") + "#c\n",
+        "arithmetic shifts": "((1<<2))\n" + rep("'a;' "),
+        "heredoc bodies with quotes": rep("bash <<E\n'a;b'\nE\n"),
     }
 
 

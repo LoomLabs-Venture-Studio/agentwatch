@@ -2169,8 +2169,10 @@ class _QuotedSplit:
 
     One pass over the command with _Scan's rules (comments at a word start,
     `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
-    `$"..."`, `$(...)` with nested parens and heredocs, heredoc bodies skipped,
-    an unquoted one read for substitutions), without building any text: it
+    `$"..."`, `$(...)` with nested parens and heredocs, `<<` inside `$((` a
+    shift, heredoc bodies skipped; a top-level body is then read on its own as
+    code and, unquoted, for substitutions; a top-level heredoc never closed is
+    an unclosed region), without building any text: it
     records the outermost regions that hold a separator (adjacent ones merged
     when no separator lies between them). Each region becomes one piece, from
     the separator before it to the one after it; every other piece is one of
@@ -2181,8 +2183,10 @@ class _QuotedSplit:
     Linear: plain runs are skipped with _BRACE_RUN / _DQ_RUN, a quoted region
     with one find, `#`, `<<`, parens and newlines are found with str.find from
     the current offset (each kept until passed, so each char is searched once
-    per kind), backslash runs a chunk at a time (_escapes), heredoc bodies one
-    find per line. The clock is read every 256 steps."""
+    per kind), backslash runs a chunk at a time (_escapes), chains of
+    `\<newline>` by doubling slices (_units), heredoc bodies one find per line
+    (and one more pass each, two when unquoted, bounded to the body).
+    The clock is read every 256 steps."""
 
     def __init__(self, text: str) -> None:
         self.s, self.n = text, len(text)
@@ -2216,6 +2220,8 @@ class _QuotedSplit:
 
     def _escape(self, i: int) -> int:
         """After the escape at text[i] (a backslash); a run via _escapes."""
+        if self.s.startswith("\n\\\n", i + 1):  # a chain of continuations at once
+            return i + 2 * self._units(i, ahead=True)
         return _escapes(self.s, i) if self.s.startswith("\\", i + 1) else i + 2
 
     def _run(self, i: int, c: str) -> int:
@@ -2239,8 +2245,8 @@ class _QuotedSplit:
         s, regions = self.s, self.regions
         if _SPLIT.search(s, a, b) is None:
             return
-        if regions and _SPLIT.search(s, regions[-1][1], a) is None:
-            regions[-1][1] = b  # no separator between: one piece
+        if regions and (a <= regions[-1][1] or _SPLIT.search(s, regions[-1][1], a) is None):
+            regions[-1][1] = max(regions[-1][1], b)  # overlapping, or no separator between
         else:
             regions.append([a, b])
 
@@ -2260,30 +2266,49 @@ class _QuotedSplit:
         `\<newline>` continuations, which bash removes first)."""
         s, j = self.s, i
         while j >= 2 and s[j - 1] == "\n":
+            self._step()  # #295 QA: a long walk back reads the clock
+            units = self._units(j)  # a chain of `\<newline>`: all but maybe its first go
+            if units > 1:
+                j -= 2 * (units - 1)
             k = j - 1  # the newline: a continuation when an odd backslash run ends there
-            run = 0
-            while True:
-                chunk = s[max(0, k - run - 4096):k - run]
-                t = len(chunk) - len(chunk.rstrip("\\"))
-                run += t
-                if t < len(chunk) or not chunk:
-                    break
-                self._step()
-            if not run % 2:
+            b = k
+            while b and s[b - 1] == "\\":  # the run only, no slice copied
+                b -= 1
+                if not (k - b) & 4095:
+                    self._step()
+            if not (k - b) % 2:
                 break
             j = k - 1
         return j == 0 or s[j - 1] in _BREAKS
+
+    def _units(self, j: int, ahead: bool = False) -> int:
+        """How many `\\<newline>` end at text[j] (*ahead*: start there),
+        counted by doubling slices (C-speed compares, no Python step per unit)."""
+        s, unit, count, size = self.s, "\\\n", 0, 1
+        while size:
+            self._step()
+            if ahead:
+                a, b = j + 2 * count, j + 2 * (count + size)
+            else:
+                a, b = j - 2 * (count + size), j - 2 * count
+            if a >= 0 and s[a:b] == unit * size:
+                count += size
+                size *= 2
+            else:
+                size //= 2
+        return count
 
     def _code(self, i: int, top: bool) -> int:
         """Shell code from i: the whole command (top: records regions), or a
         `$(` body up to its `)` (returns the index after it)."""
         s, n = self.s, self.n
-        pending: list[tuple[str, bool, bool]] = []  # heredocs: (delimiter, <<-, quoted)
+        # heredocs: (delimiter, <<-, quoted, where the `<<` is)
+        pending: list[tuple[str, bool, bool, int]] = []
         parens = 0
-        arith = not top and s.startswith("(", i)  # $((: `#` is not a comment
+        arith = not top and s.startswith("(", i)  # $((: `#` is not a comment, `<<` a shift
         while i < n:
             self._step()
-            k = min(self._find("#", i), self._find("<<", i))
+            k = self._find("#", i) if arith else min(self._find("#", i), self._find("<<", i))
             if pending:
                 k = min(k, self._find("\n", i))
             if not top:
@@ -2443,7 +2468,7 @@ class _QuotedSplit:
                 i += 1
         raise _OpenError
 
-    def _heredoc_op(self, i: int, pending: list[tuple[str, bool, bool]]) -> int:
+    def _heredoc_op(self, i: int, pending: list[tuple[str, bool, bool, int]]) -> int:
         """`<<WORD` / `<<-WORD` (as _Scan.heredoc_op): its body starts after
         the next newline."""
         s, n = self.s, self.n
@@ -2461,6 +2486,14 @@ class _QuotedSplit:
                 j = m.end()
                 continue
             c = s[j]
+            if c == "$" and s[j + 1:j + 2] in ("'", '"'):  # <<$'EOF', <<$"EOF": as quoted
+                j += 1
+                continue
+            if c == "$" and s[j + 1:j + 2] in ("(", "{") or c == "`":  # <<E$(x)F: as written
+                end = self._dollar(j, False) if c == "$" else self._backtick(j)
+                delim.append(s[j:end])
+                j = end
+                continue
             if c in "'\"":
                 close = s.find(c, j + 1)
                 if close < 0:
@@ -2474,15 +2507,18 @@ class _QuotedSplit:
                 delim.append(c)
                 j += 1
         if delim:
-            pending.append(("".join(delim), strip, quoted))
+            pending.append(("".join(delim), strip, quoted, i))
         return j
 
-    def _bodies(self, i: int, pending: list[tuple[str, bool, bool]], top: bool) -> int:
+    def _bodies(self, i: int, pending: list[tuple[str, bool, bool, int]], top: bool) -> int:
         """Skip the pending heredoc bodies starting at i (as _Scan.heredoc_bodies;
-        a body inside `$(` may end at `DELIM)`). A top-level unquoted body is
-        read as double-quoted text for its substitutions."""
+        a body inside `$(` may end at `DELIM)`). A top-level body is read again
+        on its own as code (`bash <<'EOF'` runs it) and, when unquoted, as
+        double-quoted text, for its regions (_body_regions). A top-level heredoc
+        never closed (also an arithmetic `<<` read as one) is an unclosed
+        region: the rest is one piece."""
         s, n = self.s, self.n
-        for delim, strip, quoted in pending:
+        for delim, strip, quoted, op in pending:
             start, stop = i, n
             while i < n:
                 self._step()
@@ -2498,11 +2534,37 @@ class _QuotedSplit:
                     stop, i = i, i + len(line) - len(bare) + len(delim)
                     break
                 i = line_end + 1
+            else:
+                if top:
+                    self._add(op, n)
+                    raise _OpenError
             i = min(i, n)
-            if top and not quoted:
-                self._dq(start, stop, record=True)
+            if top:
+                self._body_regions(start, stop, quoted)
         pending.clear()
         return i
+
+    def _body_regions(self, start: int, stop: int, quoted: bool) -> None:
+        """#295 QA: the regions of the heredoc body text[start:stop], read by
+        scanners of its own (bounded by the body, so a quote it never closes
+        ends there): as code, and when unquoted as double-quoted text. Only
+        adds pieces (each holds a separator inside a quoted region)."""
+        if self.nest >= _MAX_NEST:  # heredocs nested in bodies: one pass per level
+            raise _OpenError
+        body, found = self.s[start:stop], []
+        for as_code in (True, False) if not quoted else (True,):
+            inner = _QuotedSplit(body)
+            inner.nest = self.nest + 1
+            try:
+                if as_code:
+                    inner._code(0, top=True)
+                else:
+                    inner._dq(0, len(body), record=True)
+            except _OpenError:
+                pass
+            found += inner.regions
+        for a, b in sorted(found):
+            self._add(start + a, start + b)
 
 
 def check(tool_name: str, tool_input: object) -> str | None:

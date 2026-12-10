@@ -141,14 +141,16 @@ numbers refer to the GitHub repository.
   `git push -f`, `git reset --hard`, `cat .env`, `cat ~/.ssh/id_rsa`, `curl x | sh`,
   `chmod -R 777 /`) was allowed. Each long command is now also split where bash splits
   it (quotes, `$(...)`, backticks, `${...}`, `$'...'`, escapes, comments and heredoc
-  bodies read; an unclosed quote makes the rest one piece; `\<newline>` via the #285
-  joined copy), and each piece the old split had cut gets the full check (over 2,000
+  bodies read, and each top-level heredoc body read again as a script; an unclosed quote
+  or a heredoc never closed (also an arithmetic `<<` such as `((n=1<<2))`) makes the
+  rest one piece; `\<newline>` via the #285 joined copy), and each piece the old split had cut gets the full check (over 2,000
   chars: #286's windows; not the raw patterns, which would match across a quoted `;`).
   Runs last: only adds asks, and commands up to 20,000 chars are answered as before. A
   long JSON or prose body with `;` inside quotes is now one long piece, so it reaches
   #286's budget cliff ("too long to check") sooner: double-quoted JSON (`\"` escapes)
   from about 0.2-0.4 MB, single-quoted JSON 0.4-0.8 MB (develop: over 1.6 MB), prose
-  in `git commit -m "..."` about 0.4 MB (develop: 0.8 MB); lower ends without the
+  in `git commit -m "..."` about 0.4 MB (develop: 0.8 MB), a heredoc of prose with
+  quoted `;` about 0.2 MB (develop: 0.4 MB); lower ends without the
   `re2` extra, measured on a loaded machine. Dense adversarial quoting near 1 MB
   (`'a' ` x 250K, `";"`, `${a;}`, backticks) also asks "too long to check".
 - Recording an action with a 1 MB file path no longer hangs (#270): the sensitive-path
