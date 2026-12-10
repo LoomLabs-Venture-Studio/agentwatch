@@ -385,7 +385,8 @@ src/agentwatch/
                        closed or a `<<` that may be a shift ((( / $[ / [[
                        on its line, numeric delimiter) -> rest is one
                        piece; (( )) and $[ ] read as arithmetic across
-                       lines;
+                       lines (a lone `)` closing `((`'s inner paren, or
+                       unopened in $[ ] -> unsure -> rest one piece);
                        also of #285's
                        joined copy) adds the pieces the old split cut
                        inside quotes: every reading (<= 2,000 chars) or

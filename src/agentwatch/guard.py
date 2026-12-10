@@ -2171,7 +2171,9 @@ class _QuotedSplit:
     `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
     `$"..."`, `$(...)` with nested parens and heredocs, `((...))`, `$((...))`
     and `$[...]` as arithmetic up to their close across lines (`<<` inside is a
-    shift), heredoc bodies skipped), without building any text: it records the
+    shift; a `)` closing only `((`'s inner paren, which bash may re-read as
+    `( (`, or one opening nothing in `$[`, is unsure: an unclosed region),
+    heredoc bodies skipped), without building any text: it records the
     outermost regions that hold a separator (adjacent ones merged when no
     separator lies between them). Each region becomes one piece, from the
     separator before it to the one after it; every other piece is one of the
@@ -2363,6 +2365,8 @@ class _QuotedSplit:
                     i += run
                 elif c == ")":
                     run = self._run(i, ")")
+                    if arith and run == parens:  # #295 QA: `((: )` closes only its inner
+                        raise _OpenError  # `(`: bash may re-read `((` as `( (`; unsure
                     if run > parens:  # the last one needed closes the substitution
                         self.nest -= 1
                         return i + parens + 1
@@ -2512,16 +2516,24 @@ class _QuotedSplit:
         """`$[...]` from i, to after its `]` (nested `[ ]` counted, quotes and
         substitutions read, `<<` a shift)."""
         self._enter()
-        s, n, depth = self.s, self.n, 0
+        s, n, depth, parens = self.s, self.n, 0, 0
         while i < n:
             self._step()
-            k = min(self._find("[", i), self._find("]", i))
+            k = min(self._find("[", i), self._find("]", i), self._find("(", i), self._find(")", i))
             if m := _BRACE_RUN.match(s, i, k):
                 i = m.end()
                 if i >= n:
                     break
             c = s[i]
-            if c == "[":
+            if c == "(":
+                parens += 1
+                i += 1
+            elif c == ")":
+                if not parens:  # #295 QA: a `)` that opens nothing: unsure
+                    raise _OpenError
+                parens -= 1
+                i += 1
+            elif c == "[":
                 depth += 1
                 i += 1
             elif c == "]":

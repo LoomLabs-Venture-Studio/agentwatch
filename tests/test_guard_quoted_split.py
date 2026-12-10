@@ -212,6 +212,33 @@ def test_qa_heredoc_body_scripts_ask(engine, no_clock, script, reason):
     assert guard.check_command(P + script) == reason
 
 
+# QA round 4: `((: )` closes only the inner paren of `((`, so bash re-reads it
+# as two subshells `( (`; the `))` in a heredoc body below closed the tracked
+# region and threw the quote state off. Such a `)` is now unsure: the rest is
+# one piece. `@` is the payload.
+SUBSHELL_SHAPES = {
+    "`))` in a heredoc body": "((: )\ncat <<y\n))\n'\ny\n@ ) #'\n",
+    "newline after ((": "((\n: )\ncat <<y\n))\n'\ny\n@ ) #'\n",
+    "`;` after the ))": "((: )\ncat <<y\n));\n'\ny\n@ ) #'\n",
+    "`;` before the quote": "((: )\ncat <<y\n)) ;'\ny\n@ ) #'\n",
+    "quote closed by a second heredoc": "((: )\ncat <<y\n))\n'\ny\n@\ncat <<z\n'\nz\n)\n",
+    "second heredoc, `;`": "((: )\ncat <<y\n));'\ny\n@\ncat <<z\n'\nz\n)\n",
+    "double quote": "((: )\ncat <<y\n))\n\"\ny\n@ ) #\"\n",
+}
+
+
+@pytest.mark.parametrize("wrap", ["", "bash <<'Z'\n{}Z\n", "sh <<Z\n{}Z\n"])
+@pytest.mark.parametrize("name", list(SUBSHELL_SHAPES))
+def test_qa_subshell_parens_ask(engine, no_clock, name, wrap):
+    x = 'bash -c "cd /tmp; rm -fr ~"'
+    short = SUBSHELL_SHAPES[name].replace("@", x)
+    if wrap:
+        short = wrap.format(short)
+    assert guard.check_command(short) is not None
+    assert develop.check_command(P + short) is None
+    assert guard.check_command(P + short) == R["rm_home"]
+
+
 def _nested_heredocs(depth: int, total: int, line: int = 100) -> str:
     """QA round 2: `bash <<'Dk'` nested *depth* deep, short body lines each
     holding a quoted `;`, then the issue's payload."""
