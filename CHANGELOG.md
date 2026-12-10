@@ -6,7 +6,7 @@ numbers refer to the GitHub repository.
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-11-20
+## [0.2.3] - 2026-12-10
 
 First release since 0.2.1: 0.2.2 was tagged in this file but never published, so its
 changes (listed under 0.2.2 below) also ship in 0.2.3.
