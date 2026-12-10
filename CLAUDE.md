@@ -371,7 +371,13 @@ src/agentwatch/
                        1 s budget -> ask (the hook's watchdog fails open);
                        a command over 2 MiB asks unread (_COMMAND_MAX,
                        #284); a long one with `\<newline>` is also checked
-                       with all of them removed (#285);
+                       with all of them removed (#285); then (outer command
+                       over MAX_PARSE only) each long piece gets the full
+                       check on windows: blank runs collapsed, 1,000 chars
+                       each side of each _RELEVANT token, cut at word/quote
+                       boundaries after the running command's first words;
+                       a window asks only if its check asks; uncuttable or
+                       out of clock -> too_long (#286, _Windows);
                        any non-shlex parse error -> ask (`unchecked`, #225);
                        an unclear `#` (open (( / extglob across lines)
                        -> ask; any shell name (bash5, ksh93, ...) (#228);
@@ -1240,9 +1246,10 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   test_hook_imports.py). Ledger + config_scan (#279). #278 (#283): long
   pieces of commands over MAX_PARSE get the raw patterns on the whole
   piece; a piece over 2 MiB asks. #285/#284 (#289): continuations joined
-  for long commands; a command over 2 MiB asks unread. Open: #286 (long
-  pieces only get raw patterns; board chose a full check near risky
-  words), #290, #287. CI (#282): 3 jobs, see Build Commands.
+  for long commands; a command over 2 MiB asks unread. #286: long pieces
+  get the full check on windows around risky words (token-dense benign
+  pieces over ~0.3-1 MB, RE2 up to 2 MB, ask too_long: 1 s budget). Open: #290,
+  #287. CI (#282): 3 jobs, see Build Commands.
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at

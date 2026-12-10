@@ -77,7 +77,11 @@ else asked, on the whole piece (#278). When nothing else asked, a long command
 with `\<newline>` continuations is also checked that way with every one removed
 (bash joins them before it splits; removing those bash keeps, in single quotes
 or a quoted heredoc, only asks more: the command as written was checked too,
-#285). A command over _COMMAND_MAX (2 MiB) asks unread (#284).
+#285). Then each long piece (also a joined one) gets the full check on windows
+of it: blank runs collapsed, _CONTEXT chars each side of each _RELEVANT token,
+cut at word and quote boundaries, after the first words of the command running
+there (#286, _Windows); a window that cannot be cut, or windows that do not fit
+the clock, ask. A command over _COMMAND_MAX (2 MiB) asks unread (#284).
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -99,6 +103,7 @@ import posixpath
 import re
 import shlex
 import time
+from bisect import bisect_right
 from itertools import islice
 
 from agentwatch._regex import compile_linear
@@ -178,6 +183,22 @@ _long: dict[str, None] = {}  # long pieces whose head passed (_check_long), set 
 # checks after every reading allowed (#285), with their depth.
 _pieces: dict[str, list[str] | None] = {}
 _continued: dict[str, int] = {}
+# #286: the long pieces (over _SMALL chars, of commands over MAX_PARSE, also
+# joined ones) with their depth, whose windows _near_risky checks last.
+_windowed: dict[str, int] = {}
+# #286 windows: the text kept on each side of a _RELEVANT token (blank runs
+# collapsed), one window's length (tokens within it share it), and the most of
+# a command's first words (or of a long word's head) kept when the window
+# starts later. A window stays far under MAX_PARSE, so it is parsed in full.
+_CONTEXT = 1_000
+_REGION = 12_000
+_HEAD = 200
+# Where a command starts inside a piece (`;`, `&&`, `||` and newlines split it).
+_STARTS = "|&()`"
+_TOKEN_MAX = 16  # longer than any _RELEVANT match ("agentguard")
+# _RELEVANT is searched in slices of this many chars, the clock read between
+# them: on the `re` fallback it takes ~0.37 s per MB (2026-12-10).
+_SCAN = 1 << 16
 # A redirection glued to an operator (`)<<<`, `;<`) or after a subshell's `)`
 # (`) 2>/dev/null`), also across `\<newline>` continuations (_group_redir): the
 # fourth reading runs only then. Linear: \s* then one char. Plain `re`
@@ -1626,24 +1647,28 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     follows a `)` or is glued to an operator) the new one with `)<<<` split and
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
-    global _deadline, _long, _pieces, _continued
+    global _deadline, _long, _pieces, _continued, _windowed
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
         return REASONS["too_long"]
     budget = _BUDGET_S if budget_s is None else budget_s
     _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
+    _windowed = {}
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
         # pieces of long commands with their `\<newline>` continuations joined.
-        return _readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
+        # #286: then windows of long pieces, only for a command over MAX_PARSE
+        # (up to it, answers are develop's).
+        return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
+                or (_near_risky() if len(command) > MAX_PARSE else None))
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
         return REASONS["unchecked"]
     finally:
-        _deadline, _long, _pieces, _continued = None, {}, {}, {}
+        _deadline, _long, _pieces, _continued, _windowed = None, {}, {}, {}, {}
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:
@@ -1762,6 +1787,7 @@ def _check_long(command: str, depth: int) -> str | None:
             if reason := _head(piece):
                 return reason
             _long[piece] = None  # the whole piece: _whole_pieces, after every reading
+            _windowed.setdefault(piece, depth)  # its windows: _near_risky, after those
         elif _RELEVANT.search(piece) and (reason := check_command(piece, depth)):
             return reason
     if "\\\n" in command:
@@ -1769,7 +1795,7 @@ def _check_long(command: str, depth: int) -> str | None:
     return None
 
 
-def _continued_pieces() -> str | None:
+def _continued_pieces(begin: int = 0) -> str | None:
     r"""#285: bash joins `\<newline>` continuations before it splits a command,
     so `rm -r\<newline>f ~` split on the newline hid `rm -rf ~`. Each long
     command with one is also checked with every `\<newline>` removed: its new
@@ -1780,8 +1806,8 @@ def _continued_pieces() -> str | None:
     more, with no quote tracking. Runs after every other check allowed, so any
     reason develop gave is still the one given. Linear: one replace, one split.
     A check here can add long commands or pieces (xargs input): they are checked
-    too."""
-    start, items, i = len(_long), list(_continued.items()), 0
+    too. *begin*: the first of _continued not checked yet (_near_risky)."""
+    start, items, i = len(_long), list(_continued.items()), begin
     while i < len(items):
         command, depth = items[i]
         i += 1
@@ -1802,11 +1828,272 @@ def _continued_pieces() -> str | None:
                     return REASONS["too_long"]
                 if reason := _raw(piece):
                     return reason
+                _windowed.setdefault(piece, depth)  # #286
             elif _RELEVANT.search(piece) and (reason := _readings(piece, depth, False)):
                 return reason
         if len(_continued) > len(items):
             items = list(_continued.items())
     return _whole_pieces(start)
+
+
+def _near_risky() -> str | None:
+    r"""#286: the full check on windows of each long piece, one around each
+    _RELEVANT token (_Windows): before it, a piece over _SMALL chars only got
+    the raw patterns, so `V=<2,500 chars> rm -fr ~`, `rm -fr<1M blanks>~` or
+    `cat .env <3,000 chars>` were allowed. A window asks only when its full
+    check asks: a token alone never does. Runs after every other check allowed,
+    so any reason develop gave is still the one given. A window that cannot be
+    cut, or windows that do not all fit the clock, ask ("too_long").
+    A window's check can add long pieces or commands (xargs input): they get
+    _whole_pieces, _continued_pieces and windows too."""
+    seen: set[str] = set()
+    items: list[tuple[str, int]] = []
+    i, n_long, n_cont = 0, len(_long), len(_continued)
+    while True:
+        _tick()
+        if i == len(items) and len(_windowed) > i:
+            items = list(_windowed.items())
+        if i < len(items):
+            piece, depth = items[i]
+            i += 1
+            for window in _Windows(piece):
+                if window is None:
+                    return REASONS["too_long"]
+                if window in seen:
+                    continue
+                seen.add(window)
+                if reason := _readings(window, depth, False):
+                    return reason
+        elif len(_long) > n_long:
+            start, n_long = n_long, len(_long)
+            if reason := _whole_pieces(start):
+                return reason
+        elif len(_continued) > n_cont:
+            begin, n_cont = n_cont, len(_continued)
+            if reason := _continued_pieces(begin):
+                return reason
+            n_long = len(_long)  # _continued_pieces ran _whole_pieces on those
+        else:
+            return None
+
+
+def _escapes(text: str, p: int) -> int:
+    """After the escapes starting at text[p] (a backslash): a run of them is
+    skipped 4,096 chars at a time, not one pair per loop."""
+    while True:
+        run = text[p:p + 4096]
+        k = len(run) - len(run.lstrip("\\"))
+        if k < len(run) or k % 2:
+            return p + k + k % 2  # an odd run escapes the char after it
+        if not run:
+            return p
+        p += k
+        _tick()
+
+
+class _Windows:
+    r"""#286: the windows of one long piece, in order (None: one cannot be cut).
+
+    Blank runs (spaces, tabs) are collapsed to one space first. Each window
+    holds _CONTEXT chars on each side of a _RELEVANT token, up to _REGION chars
+    (later tokens within it share it), cut to make sense as a command:
+
+    * Quoted regions are found in one pass (bash's rules outside comments and
+      `$'...'`; a backslash escapes outside single quotes). A cut inside one
+      reopens it (its quote char) and, when it was closed, closes it; one never
+      closed stays open, so the window fails to parse and gets the raw
+      patterns, as a short piece would.
+    * The window ends at the last unquoted space in its last _CONTEXT chars,
+      else mid-word (never after a lone backslash).
+    * It starts with the first words (up to _HEAD chars) of the command running
+      where it starts (after the last unquoted `|`, `&`, `(`, `)` or backtick,
+      not `>&`, `&>` or `>|`), so `echo <long> rm -fr ~` stays an echo; then the
+      word it starts in: from its start if near, else its first _HEAD chars
+      joined to the rest (`V=aaa…aaa rm -fr ~`, `-m "…`, `"$(…`), cut inside
+      the same quoted region as the rest or where nothing is open.
+
+    Linear: blank runs halve per pass (one replace each); one pass of the
+    quoting (plain `re` runs, one find per single-quoted region) and one to
+    blank the quoted regions out of a copy; the command and word starts are
+    searched backwards in that copy from the previous window's start (rfind);
+    _RELEVANT is searched in _SCAN-char slices. The clock is read in every
+    loop."""
+
+    def __init__(self, piece: str) -> None:
+        text = piece.replace("\t", " ")
+        while "  " in text:  # at most ~21 passes for 2 MiB
+            _tick()
+            text = text.replace("  ", " ")
+        self.text = text
+        self.starts: list[int] = []  # each quoted region's opening quote
+        self.ends: list[int] = []  # after its closing quote; len(text) + 1 if never closed
+        self._quotes()
+        # The text with every quoted region blanked out ("_"), same offsets: its
+        # spaces and _STARTS are the unquoted ones (one rfind each).
+        parts, prev, n = [], 0, len(text)
+        for k, (start, end) in enumerate(zip(self.starts, self.ends)):
+            if not k & 1023:
+                _tick()
+            end = min(end, n)
+            parts += (text[prev:start], "_" * (end - start))
+            prev = end
+        parts.append(text[prev:])
+        self.masked = "".join(parts)
+        self._at, self._cmd, self._word = 0, 0, 0  # _begin's last answer, for the next
+
+    def _quotes(self) -> None:
+        text, n, p, steps = self.text, len(self.text), 0, 0
+        while p < n:
+            steps += 1
+            if not steps & 1023:
+                _tick()
+            if m := _BRACE_RUN.match(text, p):  # stops at \ ' " ` $ { }
+                p = m.end()
+                if p >= n:
+                    break
+            c = text[p]
+            if c == "\\":
+                p = _escapes(text, p)
+            elif c == "'":
+                q = text.find("'", p + 1)
+                self.starts.append(p)
+                p = n + 1 if q < 0 else q + 1
+                self.ends.append(p)
+            elif c == '"':
+                q = p + 1
+                while q < n:
+                    steps += 1
+                    if not steps & 1023:
+                        _tick()
+                    if m := _DQ_RUN.match(text, q):  # stops at \ " $ `
+                        q = m.end()
+                        if q >= n:
+                            break
+                    if text[q] == '"':
+                        break
+                    q = _escapes(text, q) if text[q] == "\\" else q + 1
+                self.starts.append(p)
+                p = n + 1 if q >= n else q + 1
+                self.ends.append(p)
+            else:
+                p += 1
+
+    def _quoted(self, p: int) -> int:
+        """The quoted region p is inside (after its opening quote, before its
+        end), or -1."""
+        i = bisect_right(self.starts, p) - 1
+        return i if i >= 0 and self.starts[i] < p < self.ends[i] else -1
+
+    def _space_before(self, lo: int, hi: int) -> int:
+        """The last unquoted, unescaped space in text[lo:hi], or -1."""
+        text, masked = self.text, self.masked
+        while (p := masked.rfind(" ", lo, hi)) > 0 and text[p - 1] == "\\":
+            _tick()
+            hi = p
+        return p
+
+    def _start_before(self, lo: int, hi: int) -> int:
+        """The last unquoted command start (_STARTS) in text[lo:hi], or -1:
+        not escaped, nor `>&`, `<&`, `&>` or `>|`."""
+        text, masked = self.text, self.masked
+        last = {c: masked.rfind(c, lo, hi) for c in _STARTS}
+        while (p := max(last.values())) >= 0:
+            _tick()
+            c, prev, after = text[p], text[p - 1:p], text[p + 1:p + 2]
+            if not (prev == "\\" or (c in "&|" and prev in ("<", ">"))
+                    or (c == "&" and after == ">")):
+                return p
+            last[c] = masked.rfind(c, lo, p)
+        return -1
+
+    def _begin(self, a: int) -> tuple[int, int]:
+        """(start of the command running at a, start of the word a is in);
+        a never decreases between calls."""
+        cmd, word, lo = self._cmd, self._word, self._at
+        if (p := self._start_before(lo, a)) >= 0:
+            cmd = word = lo = p + 1
+        if (p := self._space_before(lo, a)) >= 0:
+            word = p + 1
+        self._at, self._cmd, self._word = a, cmd, word
+        return cmd, word
+
+    def _head(self, lo: int, cut: int) -> str:
+        """text[lo:cut], cut moved back out of a quoted region and off a
+        trailing backslash: it ends where nothing is open (a command's first
+        word longer than _HEAD)."""
+        if (i := self._quoted(cut)) >= 0:
+            cut = self.starts[i]
+        return self.text[lo:cut].rstrip("\\")
+
+    def window(self, a: int, s: int, b: int) -> tuple[str | None, int]:
+        """The window for text[a:b] (a token at s), and where its text ends."""
+        text, n = self.text, len(self.text)
+        cmd, word = self._begin(a)
+        parts, lo = [], cmd
+        if word - cmd > _HEAD:  # the command's first words, then from the word at a
+            p = self._space_before(cmd, cmd + _HEAD + 1)
+            parts.append(text[cmd:p + 1] if p > cmd else self._head(cmd, cmd + _HEAD) + " ")
+            lo = word
+        x, prefix = lo, ""
+        if a - word > 2 * _HEAD:  # deep in a long word: its head, then the rest
+            i, cut = self._quoted(a), word + _HEAD
+            j = self._quoted(cut)
+            if j >= 0 and j != i:  # cut where nothing is open, then reopen a's quote
+                cut = self.starts[j]
+            head = text[lo:cut]
+            if j < 0 or j != i or text[self.starts[j]] == '"':
+                head = head.rstrip("\\")  # not a lone backslash before the rest
+            parts.append(head)
+            if i >= 0 and i != j:
+                prefix = text[self.starts[i]]
+            x = a
+            if i < 0 or text[self.starts[i]] == '"':  # not an escape's second char
+                while x < s and text[x - 1] == "\\":
+                    x += 1
+                if text[x - 1] == "\\":
+                    return None, b
+        y, suffix = b, ""
+        if b < n:
+            if (p := self._space_before(max(s, b - _CONTEXT), b + 1)) > s:
+                y = p
+            else:
+                i = self._quoted(b)
+                if i < 0 or text[self.starts[i]] == '"':
+                    while y > s and text[y - 1] == "\\":
+                        y -= 1
+                if i >= 0 and self.ends[i] <= n:
+                    suffix = text[self.starts[i]]
+        return "".join(parts) + prefix + text[x:y] + suffix, y
+
+    def _token(self, pos: int) -> tuple[int, int] | None:
+        """The span of the next _RELEVANT match from pos, searched a slice at
+        a time (a match cut by a slice's end is found in the next one, which
+        starts _TOKEN_MAX before it)."""
+        text, n = self.text, len(self.text)
+        while pos < n:
+            _tick()
+            end = min(n, pos + _SCAN)
+            if m := _RELEVANT.search(text[pos:end]):
+                return pos + m.start(), pos + m.end()
+            if end == n:
+                break
+            pos = end - _TOKEN_MAX
+        return None
+
+    def __iter__(self):
+        n, pos, done = len(self.text), 0, -1
+        while (span := self._token(pos)) is not None:
+            s, e = span
+            if e <= done:  # its context was in the last window
+                pos = e
+                continue
+            a = max(0, s - _CONTEXT)
+            window, y = self.window(a, s, min(n, a + _REGION))
+            yield window
+            if window is None or y >= n:
+                return
+            done = y - _CONTEXT
+            pos = max(e, done - _TOKEN_MAX)
 
 
 def check(tool_name: str, tool_input: object) -> str | None:

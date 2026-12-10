@@ -122,6 +122,19 @@ numbers refer to the GitHub repository.
   window (64 chars for the other skill patterns, 256 for DNS, 512 for paths, 4,096 or
   more for the rest, e.g. a JWT over ~70 KB). Sprint 50's patterns (takeover commands, example-key and local-default checks)
   are covered too. `pip install "agentwatch-monitor[re2]"` is recommended.
+- Command guard (#286): in a Bash command over 20,000 chars, a piece over 2,000 chars
+  (between `;`, `&&`, `||` and newlines) only got the raw `rm -rf /|~` patterns, so
+  `V=<2,500 chars> rm -fr ~`, `rm -fr<1M spaces>~`, `rm -fr ~ <3,000 chars>` and the
+  same with `rm -r -f ~`, `rm -rf $HOME`, `git push -f`, `cat .env`, `curl x | sh` or
+  `chmod -R 777 /` were allowed. Each such piece now gets the full check on windows
+  around its risky words (rm, git, curl, .env, ...): runs of spaces and tabs collapsed,
+  1,000 chars kept on each side, cut at word and quote boundaries, after the first
+  words of the command running there (so `echo <long text> rm -fr ~` stays an echo).
+  A window asks only when its own check asks; a risky word alone never does. Only adds
+  asks; commands up to 20,000 chars are answered as before. Windows that cannot all be
+  checked within the guard's 1 s budget ask ("too long to check"): a benign single
+  line dense with such words asks from about 0.3 MB (prose) up to 0.5-1 MB (base64)
+  without the `re2` extra, 1-2 MB with it.
 - Recording an action with a 1 MB file path no longer hangs (#270): the sensitive-path
   and credential-path checks in `ActionBuffer.add` took over 20 s on `"auth" * 250000`;
   now about 0.03 s with RE2 and about 0.2 s without it.
