@@ -21,6 +21,7 @@ import random
 import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import ledger_develop as develop
 import pytest
@@ -305,6 +306,19 @@ def _schemes(pattern: re.Pattern[str], text: str) -> set[tuple[int, int]]:
     return out
 
 
+def _nested(text: str) -> bool:
+    """A URL nested in the scheme (netloc `x:` + path `//...`) or in the path:
+    #280 QA scrubs or cuts that path, which develop kept."""
+    for m in ledger._URL.finditer(text):
+        try:
+            parts = urlsplit(m.group().lstrip(ledger._SCHEME_LEAD))
+        except ValueError:
+            continue
+        if parts.netloc.endswith(":") and parts.path.startswith("//") or "://" in parts.path:
+            return True
+    return False
+
+
 def test_scrub_urls_only_cuts_more(engine):
     """#280: develop's rows wherever develop found the URL; elsewhere the new
     rule only cuts URLs develop missed (scrubbing develop's output again gives
@@ -314,11 +328,13 @@ def test_scrub_urls_only_cuts_more(engine):
     texts = [*_texts(), *_commands(400)]
     for text in texts:
         new = ledger.scrub_urls(ledger.scrub_urls(text))
-        assert ledger.scrub_urls(develop.scrub_urls(text)) == new, text[:60]
+        if not _nested(text):  # nested: develop's output loses the `x:` netloc
+            assert ledger.scrub_urls(develop.scrub_urls(text)) == new, text[:60]
         assert ledger.scrub_urls(new) == new, text[:60]
     ordinary = [*_ledger_units(), *[u for u in _UNITS if "://" in u],
                 *[t for t in texts if "://" in t
-                  and _schemes(develop._URL, t) == _schemes(ledger._URL, t)]]
+                  and _schemes(develop._URL, t) == _schemes(ledger._URL, t)
+                  and not _nested(t)]]
     assert len(ordinary) >= 200
     for text in ordinary:
         assert ledger.scrub_urls(text) == develop.scrub_urls(text), text[:60]
@@ -346,6 +362,22 @@ def test_scrub_urls_letterless_run_does_not_hide_a_glued_url():
         out = ledger.scrub_urls(text)
         assert out == develop.scrub_urls(text)
         assert "SECRET" not in out and "XXXX" not in out
+
+
+def test_scrub_urls_nested_url_is_scrubbed():
+    # QA on #292: a glued outer scheme must not hide a nested URL's userinfo
+    # or webhook path (develop's \b skipped `_a`, so it scrubbed the inner one).
+    for text, shown in [
+            ("_a://https://hooks.slack.com/services/T0/B0/SECRET", "_a://https/…"),
+            ("1x://https://u:SECRET@h/", "1x://https/…"),
+            ("a://https://u:SECRET@h/?q=1", "a://https/…?…"),
+            ("ДHTTPS://u:SECRET@hhttps://hooks.slack.com/services/SECRET",
+             "Дhttps://hhttps/…"),
+            ("_Z1:///https://hooks.slack.com/services/SECRET#/",
+             "_z1:///https://hooks.slack.com/…?…"),
+            ("https://w.org/web/1/https://u:SECRET@x.com/p", "https://w.org/web/1/https://x.com/p"),
+            ("a:///b:///c:///u:SECRET@h", "a:///b:///…")]:
+        assert ledger.scrub_urls(text) == shown
 
 
 def _action(**kw) -> Action:

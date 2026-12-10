@@ -117,10 +117,14 @@ def _home_re() -> re.Pattern[str] | None:
     return re.compile(r"(?:" + "|".join(sorted(alts)) + r")(?![\w.-])", flags)
 
 
-def _scrub_url(m: re.Match[str]) -> str:
+def _scrub_url(m: re.Match[str], inner: bool = False) -> str:
     """A URL without userinfo, query or fragment (each cut to ``…``); a Slack
     or Discord webhook also loses its path (the path is the secret). A run's
-    chars before its first letter (``1https://``) stay as they are."""
+    chars before its first letter (``1https://``) stay as they are. A netloc
+    ending in `:` followed by a `//` path is a URL nested in the scheme
+    (``a://https://u:p@h/x``): its path is cut too (#280 QA). URLs in the
+    path are scrubbed the same way, one level deep (*inner*); deeper, the
+    path is cut, so this stays linear."""
     url = m.group()
     scheme = url.split("://", 1)[0]
     lead = scheme[:len(scheme) - len(scheme.lstrip(_SCHEME_LEAD))]
@@ -134,6 +138,10 @@ def _scrub_url(m: re.Match[str]) -> str:
     if ":" in host:  # IPv6
         host = f"[{host}]"
     path = parts.path
+    if parts.netloc.endswith(":") and path.startswith("//"):
+        path = "/…"
+    elif "://" in path:
+        path = "/…" if inner else _URL.sub(lambda m2: _scrub_url(m2, True), path)
     if _WEBHOOK_HOST.fullmatch(host) or (
             _DISCORD_HOST.fullmatch(host) and _DISCORD_PATH.match(path)):
         path = "/…" if path else ""
