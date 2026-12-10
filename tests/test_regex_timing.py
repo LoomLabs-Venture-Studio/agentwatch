@@ -529,7 +529,8 @@ _LEDGER_SEARCH = {"_DRIVE", "_DELETE_TOOL"}
 _LEDGER_SUB = {"_URL", "home"}  # .sub over a whole command
 _LEDGER_SHAPES = ["a.", "a-", "ab+", "a:/", "http://a", "http://a?", "/q:", "/", "C:", "C:\\",
                   "~", "$HOME", "${HOME", "hooks.slack.", "discord", "/api/v1", "/home/u",
-                  "/home/uu", "c:\\users\\k", "İ", "\u212a"]
+                  "/home/uu", "c:\\users\\k", "İ", "\u212a",
+                  "1", "a1", "_a", "1a.", "a" * 40 + ":/", "é1a://", "a:", "+-.://"]  # #280
 
 
 def _ledger_patterns(home: str = "/home/u"):

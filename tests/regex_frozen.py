@@ -295,7 +295,9 @@ LEDGER_PATTERNS = {
     '_HOST_END': ('[/?#\\s]', 0),
     '_DELETE_TOOL': ('delete|remove', 2),
 }
-LEDGER_REWRITTEN = {"guard._OPT_C"}
+# _URL: #280, a scheme run of any length, glued to `_`, a digit or a
+# non-ASCII letter (develop missed those and left the query in the row).
+LEDGER_REWRITTEN = {"guard._OPT_C", "_URL"}
 LEDGER_DYNAMIC = {"_home_re"}
 
 # Sprint 49 Wave B3: every regex config_scan compiles or calls inline, as on

@@ -61,10 +61,15 @@ NOT_DESTRUCTIVE = frozenset({SECRET_READ, "guard: too_long", "guard: unchecked"}
 # Sprint 49: every regex here reads command text or paths from a log. Each is
 # a compile_linear pattern, or plain `re` listed in LEDGER_EXEMPT
 # (tests/test_regex_no_raw_patterns.py) with the reason it is linear there.
-# scheme://... up to whitespace, a quote or <>; linear (one character class).
-# Plain `re`: a URL has no length limit, and a fallback window could cut a
-# long signed URL, leaving its query in the row.
-_URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s'\"<>`]+")
+# scheme://... up to whitespace, a quote or <>. The scheme is a whole run of
+# scheme chars (any length), glued to `_`, a digit or a non-ASCII letter or
+# not (#280); _scrub_url keeps a leading non-letter part as text. Linear: the
+# lookbehind allows one start per run, and a run not followed by `://` fails
+# after one pass (`:` is not in the class). Plain `re`: a URL has no length
+# limit, and a fallback window could cut a long signed URL, leaving its query
+# in the row.
+_URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z0-9+.-]+://[^\s'\"<>`]+")
+_SCHEME_LEAD = "0123456789+.-"  # a run's chars before its scheme's first letter
 _WEBHOOK_HOST = compile_linear(r"hooks\.slack\.com", re.IGNORECASE)
 _DISCORD_HOST = compile_linear(r"(?:(?:ptb|canary)\.)?discord(?:app)?\.com", re.IGNORECASE)
 _DISCORD_PATH = compile_linear(r"/api/(?:v\d+/)?webhooks", re.IGNORECASE)
@@ -112,14 +117,21 @@ def _home_re() -> re.Pattern[str] | None:
 
 def _scrub_url(m: re.Match[str]) -> str:
     """A URL without userinfo, query or fragment (each cut to ``…``); a Slack
-    or Discord webhook also loses its path (the path is the secret)."""
+    or Discord webhook also loses its path (the path is the secret). A run's
+    chars before its first letter (``1https://``) stay as they are; a run
+    without a letter is no URL scheme and stays whole."""
     url = m.group()
+    scheme = url.split("://", 1)[0]
+    lead = scheme[:len(scheme) - len(scheme.lstrip(_SCHEME_LEAD))]
+    if lead == scheme:
+        return url
+    url = url[len(lead):]
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
         port = f":{parts.port}" if parts.port is not None else ""
     except ValueError:
-        return url.split("://", 1)[0] + "://…"
+        return lead + url.split("://", 1)[0] + "://…"
     if ":" in host:  # IPv6
         host = f"[{host}]"
     path = parts.path
@@ -127,7 +139,7 @@ def _scrub_url(m: re.Match[str]) -> str:
             _DISCORD_HOST.fullmatch(host) and _DISCORD_PATH.match(path)):
         path = "/…" if path else ""
     tail = "?…" if parts.query or parts.fragment or url.rstrip("?#") != url else ""
-    return f"{parts.scheme}://{host}{port}{path}{tail}"
+    return f"{lead}{parts.scheme}://{host}{port}{path}{tail}"
 
 
 def scrub_urls(text: str) -> str:

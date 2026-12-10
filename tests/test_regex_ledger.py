@@ -280,15 +280,61 @@ def test_command_effects_match_develop(engine):
 def test_display_and_paths_match_develop(engine, home, monkeypatch):
     monkeypatch.setattr(ledger, "_home", lambda: home)
     monkeypatch.setattr(develop, "_home", lambda: home)
+    # #280 changed URL scrubbing on purpose (test_scrub_urls_only_cuts_more);
+    # everything around it is still develop's, byte for byte.
+    monkeypatch.setattr(develop, "scrub_urls", ledger.scrub_urls)
     old_re, new_re = develop._home_re(), ledger._home_re()
     texts = _texts() + [home + "\\a b", home + "/x?y", "rm " + home + "/q"]
     projects = [None, "/work/proj", "C:\\Work\\Proj", home]
     for text in texts:
         assert ledger.show(text, new_re) == develop.show(text, old_re), text[:60]
         assert ledger._show_path(text, new_re) == develop._show_path(text, old_re), text[:60]
-        assert ledger.scrub_urls(text) == develop.scrub_urls(text)
         for project in projects:
             assert ledger.outside(text, project) == develop.outside(text, project), text[:60]
+
+
+def _schemes(pattern: re.Pattern[str], text: str) -> set[tuple[int, int]]:
+    """(scheme start, `://` position) of every URL *pattern* finds; a run's
+    lead before its first letter is not the scheme (ledger._scrub_url)."""
+    out = set()
+    for m in pattern.finditer(text):
+        colon = text.index("://", m.start())
+        lead = len(m.group()) - len(m.group().lstrip(ledger._SCHEME_LEAD))
+        if m.start() + lead < colon:
+            out.add((m.start() + lead, colon))
+    return out
+
+
+def test_scrub_urls_only_cuts_more(engine):
+    """#280: develop's rows wherever develop found the URL; elsewhere the new
+    rule only cuts URLs develop missed (scrubbing develop's output again gives
+    the new output scrubbed again) and is stable. "Again" on both sides: an
+    unparsable URL keeps its scheme's case (develop's `scheme://…`), which a
+    second pass lowercases."""
+    texts = [*_texts(), *_commands(400)]
+    for text in texts:
+        new = ledger.scrub_urls(ledger.scrub_urls(text))
+        assert ledger.scrub_urls(develop.scrub_urls(text)) == new, text[:60]
+        assert ledger.scrub_urls(new) == new, text[:60]
+    ordinary = [*_ledger_units(), *[u for u in _UNITS if "://" in u],
+                *[t for t in texts if "://" in t
+                  and _schemes(develop._URL, t) == _schemes(ledger._URL, t)]]
+    assert len(ordinary) >= 200
+    for text in ordinary:
+        assert ledger.scrub_urls(text) == develop.scrub_urls(text), text[:60]
+
+
+def test_scrub_urls_glued_schemes_lose_their_query():
+    missed = [("curl _https://h/x?sig=1", "curl _https://h/x?…"),
+              ("curl 1https://h/x?sig=1", "curl 1https://h/x?…"),
+              ("curl 日本https://h/x#sig", "curl 日本https://h/x?…"),
+              ("a" * 35 + "://host/p?secret=1", "a" * 35 + "://host/p?…")]
+    for text, shown in missed:
+        assert ledger.scrub_urls(text) == shown
+        assert develop.scrub_urls(text) == text  # develop left the query
+    for text, shown in [("-1.git+ssh://u:p@h/r?x", "-1.git+ssh://h/r?…"),
+                        ("123://h?s=1", "123://h?s=1")]:  # no letter: not a scheme
+        assert ledger.scrub_urls(text) == develop.scrub_urls(text) == shown
 
 
 def _action(**kw) -> Action:
@@ -312,6 +358,7 @@ def test_build_matches_develop(engine, monkeypatch):
     """Whole rows (guard reasons included) for the test_ledger commands and a
     sample of the fuzzed ones, with a cwd in the log and without."""
     monkeypatch.setattr(guard, "_BUDGET_S", 600.0)  # time never decides
+    monkeypatch.setattr(develop, "scrub_urls", ledger.scrub_urls)  # #280, tested on its own
     commands = [*_ledger_units(), *[s for s in corpus_strings() if len(s) < 300][:150],
                 *fuzz_texts(60)]
     actions = []

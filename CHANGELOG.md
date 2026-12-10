@@ -94,6 +94,9 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `ledger` now cuts the query and fragment of a URL whose scheme is glued to `_`, a digit or
+  a non-ASCII letter (`_https://h/x?sig=1`, `1https://…`) or is longer than 31 characters;
+  those rows kept the query (#280). Rows for other URLs are unchanged.
 - Security scanners no longer backtrack for seconds on one hostile line (Sprint 49,
   Wave A). Their patterns (secret and PII scanners, injection, privilege, network,
   supply-chain and credential detectors, `parser/security_patterns.py`) go through
