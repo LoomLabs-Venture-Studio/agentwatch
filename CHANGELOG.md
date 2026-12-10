@@ -97,6 +97,12 @@ numbers refer to the GitHub repository.
 - `ledger` now cuts the query and fragment of a URL whose scheme is glued to `_`, a digit or
   a non-ASCII letter (`_https://h/x?sig=1`, `1https://…`) or is longer than 31 characters;
   those rows kept the query (#280). Rows for other URLs are unchanged.
+- `config-scan` skill-script checks (#281): one 1 s CPU budget per file now covers the
+  trigger scan, the line checks and the shell check (which keeps 0.25 s of it), instead
+  of about 1.25 s; a finding from the shell check after the line checks stopped is
+  reported at `(file)` ("line not located") instead of line 1 with line 1 quoted; hidden
+  characters in markdown are counted without listing every match (a 2 MB file of U+200B
+  used about 314 MB). Findings on files checked in full are unchanged.
 - Security scanners no longer backtrack for seconds on one hostile line (Sprint 49,
   Wave A). Their patterns (secret and PII scanners, injection, privilege, network,
   supply-chain and credential detectors, `parser/security_patterns.py`) go through
