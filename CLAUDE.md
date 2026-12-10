@@ -377,7 +377,14 @@ src/agentwatch/
                        each side of each _RELEVANT token, cut at word/quote
                        boundaries after the running command's first words;
                        a window asks only if its check asks; uncuttable or
-                       out of clock -> too_long (#286, _Windows);
+                       out of clock -> too_long (#286, _Windows); last, a
+                       quote-aware split (_QuotedSplit: quotes, $( ),
+                       backticks, ${ }, escapes, comments, heredoc bodies;
+                       unclosed -> rest is one piece; also of #285's
+                       joined copy) adds the pieces the old split cut
+                       inside quotes: every reading (<= 2,000 chars) or
+                       windows, never the raw patterns (#295: `bash -c
+                       'cd /tmp; rm -fr ~'` after a long prefix);
                        any non-shlex parse error -> ask (`unchecked`, #225);
                        an unclear `#` (open (( / extglob across lines)
                        -> ask; any shell name (bash5, ksh93, ...) (#228);
@@ -1248,8 +1255,10 @@ Do NOT create, modify, or expose env vars without documenting in PR and getting 
   piece; a piece over 2 MiB asks. #285/#284 (#289): continuations joined
   for long commands; a command over 2 MiB asks unread. #286: long pieces
   get the full check on windows around risky words (token-dense benign
-  pieces over ~0.3-1 MB, RE2 up to 2 MB, ask too_long: 1 s budget). Open: #290,
-  #287. CI (#282): 3 jobs, see Build Commands.
+  pieces over ~0.3-1 MB, RE2 up to 2 MB, ask too_long: 1 s budget). #295:
+  quote-aware split of long commands, its joined pieces checked last (a
+  JSON/prose body with `;` inside quotes is now one long piece: too_long
+  from ~0.2-0.8 MB). Open: #290, #287. CI (#282): 3 jobs, see Build Commands.
 - **Sprint 50 security false alarms** (#255-#272, 2026-11-25..12-03).
   Verdict: risk-class signals alone (`SECURITY_RISK_ONLY_SIGNALS`, plus a
   lowered `exfil_pattern` via `is_risk_only`, health/score.py) cap at "at

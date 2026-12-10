@@ -135,6 +135,22 @@ numbers refer to the GitHub repository.
   checked within the guard's 1 s budget ask ("too long to check"): a benign single
   line dense with such words asks from about 0.3 MB (prose) up to 0.5-1 MB (base64)
   without the `re2` extra, 1-2 MB with it.
+- Command guard (#295): in a Bash command over 20,000 chars, the split on `;`, `&&`, `||`
+  and newlines ignored quotes, so `<long prefix>; bash -c 'cd /tmp; rm -fr ~'` (also with
+  `&&`, `||` or a newline inside `'...'` or `"..."`, `sh -c`, `eval`, and `rm -rf $HOME`,
+  `git push -f`, `git reset --hard`, `cat .env`, `cat ~/.ssh/id_rsa`, `curl x | sh`,
+  `chmod -R 777 /`) was allowed. Each long command is now also split where bash splits
+  it (quotes, `$(...)`, backticks, `${...}`, `$'...'`, escapes, comments and heredoc
+  bodies read; an unclosed quote makes the rest one piece; `\<newline>` via the #285
+  joined copy), and each piece the old split had cut gets the full check (over 2,000
+  chars: #286's windows; not the raw patterns, which would match across a quoted `;`).
+  Runs last: only adds asks, and commands up to 20,000 chars are answered as before. A
+  long JSON or prose body with `;` inside quotes is now one long piece, so it reaches
+  #286's budget cliff ("too long to check") sooner: double-quoted JSON (`\"` escapes)
+  from about 0.2-0.4 MB, single-quoted JSON 0.4-0.8 MB (develop: over 1.6 MB), prose
+  in `git commit -m "..."` about 0.4 MB (develop: 0.8 MB); lower ends without the
+  `re2` extra, measured on a loaded machine. Dense adversarial quoting near 1 MB
+  (`'a' ` x 250K, `";"`, `${a;}`, backticks) also asks "too long to check".
 - Recording an action with a 1 MB file path no longer hangs (#270): the sensitive-path
   and credential-path checks in `ActionBuffer.add` took over 20 s on `"auth" * 250000`;
   now about 0.03 s with RE2 and about 0.2 s without it.

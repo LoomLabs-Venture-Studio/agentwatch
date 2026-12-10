@@ -81,7 +81,11 @@ or a quoted heredoc, only asks more: the command as written was checked too,
 of it: blank runs collapsed, _CONTEXT chars each side of each _RELEVANT token,
 cut at word and quote boundaries, after the first words of the command running
 there (#286, _Windows); a window that cannot be cut, or windows that do not fit
-the clock, ask. A command over _COMMAND_MAX (2 MiB) asks unread (#284).
+the clock, ask. Last, each long command is split again where bash splits it
+(quotes, substitutions, escapes, comments and heredoc bodies read, _QuotedSplit),
+and each piece that split joins gets the same checks (#295: `bash -c 'cd /tmp;
+rm -fr ~'` after a long prefix). A command over _COMMAND_MAX (2 MiB) asks unread
+(#284).
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -186,6 +190,9 @@ _continued: dict[str, int] = {}
 # #286: the long pieces (over _SMALL chars, of commands over MAX_PARSE, also
 # joined ones) with their depth, whose windows _near_risky checks last.
 _windowed: dict[str, int] = {}
+# #295: the long commands _check_long saw (with their depth), split again where
+# their quoting says (_QuotedSplit) by _quoted_pieces, last of all.
+_quoted: dict[str, int] = {}
 # #286 windows: the text kept on each side of a _RELEVANT token (blank runs
 # collapsed), one window's length (tokens within it share it), and the most of
 # a command's first words (or of a long word's head) kept when the window
@@ -1647,20 +1654,21 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     follows a `)` or is glued to an operator) the new one with `)<<<` split and
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
-    global _deadline, _long, _pieces, _continued, _windowed
+    global _deadline, _long, _pieces, _continued, _windowed, _quoted
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
         return REASONS["too_long"]
     budget = _BUDGET_S if budget_s is None else budget_s
     _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
-    _windowed = {}
+    _windowed, _quoted = {}, {}
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
         # pieces of long commands with their `\<newline>` continuations joined.
         # #286: then windows of long pieces, only for a command over MAX_PARSE
-        # (up to it, answers are develop's).
+        # (up to it, answers are develop's); #295: in that pass, last, the pieces
+        # of a quote-aware split.
         return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
                 or (_near_risky() if len(command) > MAX_PARSE else None))
     except _TimeUpError:
@@ -1669,6 +1677,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
         return REASONS["unchecked"]
     finally:
         _deadline, _long, _pieces, _continued, _windowed = None, {}, {}, {}, {}
+        _quoted = {}
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:
@@ -1792,6 +1801,7 @@ def _check_long(command: str, depth: int) -> str | None:
             return reason
     if "\\\n" in command:
         _continued.setdefault(command, depth)  # joined: _continued_pieces, after every reading
+    _quoted.setdefault(command, depth)  # #295: split by its quoting, last (_near_risky)
     return None
 
 
@@ -1816,6 +1826,7 @@ def _continued_pieces(begin: int = 0) -> str | None:
         if "()" in joined and _FORK_BOMB.search(joined):
             return REASONS["fork_bomb"]
         _tick()
+        _quoted.setdefault(joined, depth)  # #295: its quote-aware split, last
         known = set(_long_pieces(command) or ())
         for piece in dict.fromkeys(_SPLIT.split(joined)):
             if piece in known:
@@ -1845,10 +1856,12 @@ def _near_risky() -> str | None:
     so any reason develop gave is still the one given. A window that cannot be
     cut, or windows that do not all fit the clock, ask ("too_long").
     A window's check can add long pieces or commands (xargs input): they get
-    _whole_pieces, _continued_pieces and windows too."""
+    _whole_pieces, _continued_pieces and windows too. #295: when all of that
+    allowed, the long commands' quote-aware pieces (_quoted_pieces), whose
+    long pieces are windowed here in turn."""
     seen: set[str] = set()
     items: list[tuple[str, int]] = []
-    i, n_long, n_cont = 0, len(_long), len(_continued)
+    i, n_long, n_cont, n_quoted = 0, len(_long), len(_continued), 0
     while True:
         _tick()
         if i == len(items) and len(_windowed) > i:
@@ -1873,8 +1886,50 @@ def _near_risky() -> str | None:
             if reason := _continued_pieces(begin):
                 return reason
             n_long = len(_long)  # _continued_pieces ran _whole_pieces on those
+        elif len(_quoted) > n_quoted:  # #295: only once everything above allowed
+            begin, n_quoted = n_quoted, len(_quoted)
+            if reason := _quoted_pieces(begin):
+                return reason
+            n_quoted = len(_quoted)  # _quoted_pieces split those added meanwhile
         else:
             return None
+
+
+def _quoted_pieces(begin: int = 0) -> str | None:
+    r"""#295: the split of a long command on `;`, `&&`, `||` and newlines
+    ignores quotes, so `bash -c 'cd /tmp; rm -fr ~'` after a long prefix became
+    `bash -c 'cd /tmp` and ` rm -fr ~'`: neither parses, the raw patterns miss
+    `-fr`, and #286's windows only see long pieces. Each long command is split
+    again where bash would split it (_QuotedSplit); each new piece is checked
+    with every reading up to _SMALL chars (when it holds a _RELEVANT token),
+    else by its windows (_near_risky). Not the raw patterns: develop ran them on
+    each old piece, so on a joined one they could only add matches across a
+    quoted separator (`echo '... dd if=x; of=/dev/null'`), false asks. Pieces
+    the old split also gave are skipped. Runs last in _near_risky, after every
+    other check allowed, so any reason develop gave is still the one given. A
+    check here can add long commands (xargs input): they are split too.
+    *begin*: the first of _quoted not split yet."""
+    items, i = list(_quoted.items()), begin
+    while i < len(items):
+        command, depth = items[i]
+        i += 1
+        _tick()
+        if not any(c in command for c in _OPENERS):
+            continue  # nothing can join two pieces of the old split
+        known = set(_long_pieces(command) or ())
+        for piece in dict.fromkeys(_QuotedSplit(command).pieces()):
+            if piece in known:
+                continue
+            _tick()
+            if len(piece) > _SMALL:
+                if len(piece) > _WHOLE_MAX:
+                    return REASONS["too_long"]
+                _windowed.setdefault(piece, depth)  # no raw patterns: `dd if=x; of=/dev` in quotes
+            elif _RELEVANT.search(piece) and (reason := _readings(piece, depth, False)):
+                return reason
+        if len(_quoted) > len(items):
+            items = list(_quoted.items())
+    return None
 
 
 def _escapes(text: str, p: int) -> int:
@@ -2094,6 +2149,360 @@ class _Windows:
                 return
             done = y - _CONTEXT
             pos = max(e, done - _TOKEN_MAX)
+
+
+# #295: where a quoted or nested region starts (_QuotedSplit); a command
+# without any of these is not split again (an escaped `\;` alone is left as is).
+_OPENERS = ("'", '"', "`", "$")
+_BREAKS = " \t\n;&|()<>"  # before a `#` that starts a comment
+
+
+class _OpenError(Exception):
+    """A quote, substitution or `${` never closed (or nested past _MAX_NEST)."""
+
+
+class _QuotedSplit:
+    r"""#295: a long command's pieces where bash splits it: at `;`, `&&`, `||`
+    and newlines outside quotes, substitutions, `${...}`, escapes (`\;`),
+    comments and heredoc bodies. `\<newline>` is left to _continued_pieces,
+    which adds the joined copy to _quoted.
+
+    One pass over the command with _Scan's rules (comments at a word start,
+    `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
+    `$"..."`, `$(...)` with nested parens and heredocs, heredoc bodies skipped,
+    an unquoted one read for substitutions), without building any text: it
+    records the outermost regions that hold a separator (adjacent ones merged
+    when no separator lies between them). Each region becomes one piece, from
+    the separator before it to the one after it; every other piece is one of
+    the old split's. A region never closed runs to the end: the rest is one
+    piece. Not read like bash: `case` patterns' `)` inside `$(...)` (closes the
+    substitution early), and `#` inside `((`/extglob groups (a comment).
+
+    Linear: plain runs are skipped with _BRACE_RUN / _DQ_RUN, a quoted region
+    with one find, `#`, `<<`, parens and newlines are found with str.find from
+    the current offset (each kept until passed, so each char is searched once
+    per kind), backslash runs a chunk at a time (_escapes), heredoc bodies one
+    find per line. The clock is read every 256 steps."""
+
+    def __init__(self, text: str) -> None:
+        self.s, self.n = text, len(text)
+        self.regions: list[list[int]] = []
+        self.steps = self.nest = 0
+        self.next: dict[str, tuple[int, int]] = {}  # key -> (searched from, found at)
+
+    def pieces(self) -> list[str]:
+        """The pieces holding a region, in order."""
+        try:
+            self._code(0, top=True)
+        except _OpenError:
+            pass  # _code recorded the region that did not close, up to the end
+        s, out, lo, regions = self.s, [], 0, self.regions
+        for k, (a, b) in enumerate(regions):
+            _tick()
+            start = lo
+            for sep in (";", "\n", "&&", "||"):
+                if (p := s.rfind(sep, lo, a)) >= 0:
+                    start = max(start, p + len(sep))
+            nxt = regions[k + 1][0] if k + 1 < len(regions) else self.n
+            m = _SPLIT.search(s, b, nxt)
+            lo = m.start() if m else self.n
+            out.append(s[start:lo])
+        return out
+
+    def _step(self) -> None:
+        self.steps += 1
+        if not self.steps & 255:
+            _tick()
+
+    def _escape(self, i: int) -> int:
+        """After the escape at text[i] (a backslash); a run via _escapes."""
+        return _escapes(self.s, i) if self.s.startswith("\\", i + 1) else i + 2
+
+    def _run(self, i: int, c: str) -> int:
+        """The length of the run of *c* starting at text[i], 4,096 chars a step."""
+        s, run = self.s, 0
+        while True:
+            chunk = s[i + run:i + run + 4096]
+            t = len(chunk) - len(chunk.lstrip(c))
+            run += t
+            if t < len(chunk) or not chunk:
+                return run
+            self._step()
+
+    def _enter(self) -> None:
+        self.nest += 1
+        if self.nest > _MAX_NEST:
+            raise _OpenError
+
+    def _add(self, a: int, b: int) -> None:
+        """An outermost region text[a:b]: kept when it holds a separator."""
+        s, regions = self.s, self.regions
+        if _SPLIT.search(s, a, b) is None:
+            return
+        if regions and _SPLIT.search(s, regions[-1][1], a) is None:
+            regions[-1][1] = b  # no separator between: one piece
+        else:
+            regions.append([a, b])
+
+    def _find(self, key: str, i: int) -> int:
+        """The next *key* at or after i (len(text) if none), kept until passed.
+        Searched again only from a lower i (a heredoc body read after its
+        end was found)."""
+        start, p = self.next.get(key, (0, -1))
+        if p < i or i < start:
+            p = self.s.find(key, i)
+            p = self.n if p < 0 else p
+            self.next[key] = (i, p)
+        return p
+
+    def _comment(self, i: int) -> bool:
+        r"""The `#` at i starts a comment: it starts a word (also after
+        `\<newline>` continuations, which bash removes first)."""
+        s, j = self.s, i
+        while j >= 2 and s[j - 1] == "\n":
+            k = j - 1  # the newline: a continuation when an odd backslash run ends there
+            run = 0
+            while True:
+                chunk = s[max(0, k - run - 4096):k - run]
+                t = len(chunk) - len(chunk.rstrip("\\"))
+                run += t
+                if t < len(chunk) or not chunk:
+                    break
+                self._step()
+            if not run % 2:
+                break
+            j = k - 1
+        return j == 0 or s[j - 1] in _BREAKS
+
+    def _code(self, i: int, top: bool) -> int:
+        """Shell code from i: the whole command (top: records regions), or a
+        `$(` body up to its `)` (returns the index after it)."""
+        s, n = self.s, self.n
+        pending: list[tuple[str, bool, bool]] = []  # heredocs: (delimiter, <<-, quoted)
+        parens = 0
+        arith = not top and s.startswith("(", i)  # $((: `#` is not a comment
+        while i < n:
+            self._step()
+            k = min(self._find("#", i), self._find("<<", i))
+            if pending:
+                k = min(k, self._find("\n", i))
+            if not top:
+                k = min(k, self._find("(", i), self._find(")", i))
+            if m := _BRACE_RUN.match(s, i, k):  # stops at \ ' " ` $ { } (and at k)
+                i = m.end()
+                if i >= n:
+                    break
+            c, a = s[i], i
+            try:
+                if c == "(":
+                    run = self._run(i, "(")
+                    parens += run
+                    i += run
+                elif c == ")":
+                    run = self._run(i, ")")
+                    if run > parens:  # the last one needed closes the substitution
+                        self.nest -= 1
+                        return i + parens + 1
+                    parens -= run
+                    i += run
+                elif c == "#":
+                    if not arith and self._comment(i):
+                        p = s.find("\n", i)
+                        i = n if p < 0 else p
+                    else:
+                        i += 1
+                elif c == "<":  # `<<` (the only `<` found)
+                    i = i + 3 if s.startswith("<<<", i) else self._heredoc_op(i, pending)
+                elif c == "\n":
+                    i = self._bodies(i + 1, pending, top)
+                elif c == "\\":
+                    i = min(self._escape(i), n)
+                    if top and s[i - 1] in ";&|":  # `\;` (not `\<newline>`: _continued_pieces)
+                        self._add(i - 2, i)
+                elif c == "'":
+                    q = s.find("'", i + 1)
+                    if q < 0:
+                        raise _OpenError
+                    i = q + 1
+                    if top:
+                        self._add(a, i)
+                elif c == '"':
+                    i = self._dq(i + 1)
+                    if top:
+                        self._add(a, i)
+                elif c == "`":
+                    i = self._backtick(i)
+                    if top:
+                        self._add(a, i)
+                elif c == "$":
+                    i = self._dollar(i, False)
+                    if top and i - a > 1:
+                        self._add(a, i)
+                else:  # { }
+                    i += self._run(i, c)
+            except _OpenError:
+                if top:
+                    self._add(a, n)
+                raise
+        if not top:
+            raise _OpenError
+        return n
+
+    def _dq(self, i: int, end: int | None = None, record: bool = False) -> int:
+        """Inside double quotes from i, to after the closing quote; with *end*,
+        an unquoted heredoc body text[i:end] (no closing quote). *record*: a
+        top-level body, whose substitutions are regions."""
+        self._enter()
+        s, stop = self.s, self.n if end is None else end
+        while i < stop:
+            self._step()
+            if m := _DQ_RUN.match(s, i, stop):  # stops at \ " $ `
+                i = m.end()
+                continue
+            c, a = s[i], i
+            if c == '"':
+                i += 1
+                if end is None:
+                    self.nest -= 1
+                    return i
+                continue
+            try:
+                if c == "\\":
+                    i = self._escape(i)
+                elif c == "$":
+                    i = self._dollar(i, True)
+                else:
+                    i = self._backtick(i)
+            except _OpenError:
+                if record:
+                    self._add(a, self.n)
+                raise
+            if record and i - a > 1:
+                self._add(a, i)
+        if end is None:
+            raise _OpenError
+        self.nest -= 1
+        return stop
+
+    def _dollar(self, i: int, quoted: bool) -> int:
+        s = self.s
+        nxt = s[i + 1:i + 2]
+        if nxt == "(":
+            self._enter()
+            return self._code(i + 2, top=False)
+        if nxt == "{":
+            return self._brace(i + 2, quoted)
+        if nxt == "'" and not quoted:  # $'...'
+            if not (m := _ANSI.match(s, i + 2)):
+                raise _OpenError
+            return m.end()
+        if nxt == '"' and not quoted:  # $"..."
+            return self._dq(i + 2)
+        return i + 1
+
+    def _backtick(self, i: int) -> int:
+        if not (m := _BACKTICK.match(self.s, i + 1)):
+            raise _OpenError
+        return m.end()
+
+    def _brace(self, i: int, quoted: bool) -> int:
+        """`${...}` from i, to after its `}` (as _Scan.brace)."""
+        self._enter()
+        s, n, depth = self.s, self.n, 0
+        while i < n:
+            self._step()
+            if m := _BRACE_RUN.match(s, i):
+                i = m.end()
+                continue
+            c = s[i]
+            if c == "\\":
+                i = self._escape(i)
+            elif c == "'" and not quoted:
+                q = s.find("'", i + 1)
+                if q < 0:
+                    raise _OpenError
+                i = q + 1
+            elif c == '"':
+                i = self._dq(i + 1)
+            elif c == "$":
+                i = self._dollar(i, quoted)
+            elif c == "`":
+                i = self._backtick(i)
+            elif c == "{":
+                run = self._run(i, c)
+                depth += run
+                i += run
+            elif c == "}":
+                run = self._run(i, c)
+                if run > depth:  # the last one needed closes it
+                    self.nest -= 1
+                    return i + depth + 1
+                depth -= run
+                i += run
+            else:  # `'` in double quotes
+                i += 1
+        raise _OpenError
+
+    def _heredoc_op(self, i: int, pending: list[tuple[str, bool, bool]]) -> int:
+        """`<<WORD` / `<<-WORD` (as _Scan.heredoc_op): its body starts after
+        the next newline."""
+        s, n = self.s, self.n
+        j = i + 2
+        strip = s.startswith("-", j)
+        j += strip
+        while j < n and s[j] in " \t":
+            self._step()
+            j += 1
+        delim, quoted = [], False
+        while j < n and s[j] not in _WORD_END:
+            self._step()
+            if m := _CODE_RUN.match(s, j):
+                delim.append(m.group())
+                j = m.end()
+                continue
+            c = s[j]
+            if c in "'\"":
+                close = s.find(c, j + 1)
+                if close < 0:
+                    raise _OpenError
+                delim.append(s[j + 1:close])
+                quoted, j = True, close + 1
+            elif c == "\\":
+                delim.append(s[j + 1:j + 2])
+                quoted, j = True, j + 2
+            else:  # $ ` # as text
+                delim.append(c)
+                j += 1
+        if delim:
+            pending.append(("".join(delim), strip, quoted))
+        return j
+
+    def _bodies(self, i: int, pending: list[tuple[str, bool, bool]], top: bool) -> int:
+        """Skip the pending heredoc bodies starting at i (as _Scan.heredoc_bodies;
+        a body inside `$(` may end at `DELIM)`). A top-level unquoted body is
+        read as double-quoted text for its substitutions."""
+        s, n = self.s, self.n
+        for delim, strip, quoted in pending:
+            start, stop = i, n
+            while i < n:
+                self._step()
+                nl = s.find("\n", i)
+                line_end = n if nl < 0 else nl
+                line = s[i:line_end]
+                bare = line.lstrip("\t") if strip else line
+                if bare == delim:
+                    stop, i = i, (n if nl < 0 else nl + 1)
+                    break
+                if not top and bare.startswith(delim) and \
+                        bare[len(delim):].lstrip(" \t").startswith(")"):  # EOF)
+                    stop, i = i, i + len(line) - len(bare) + len(delim)
+                    break
+                i = line_end + 1
+            i = min(i, n)
+            if top and not quoted:
+                self._dq(start, stop, record=True)
+        pending.clear()
+        return i
 
 
 def check(tool_name: str, tool_input: object) -> str | None:
