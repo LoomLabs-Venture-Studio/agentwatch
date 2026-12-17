@@ -94,6 +94,13 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `skill_install` no longer fires on prose. The rule (`skill.*install`, `molthub.*install`,
+  `clawdhub.*install`, `moltbot.*add.*skill`, `clawdbot.*add.*skill` over the raw command)
+  now also needs an install command read as shell words (quoted text and data heredocs left
+  out): the program, or a runner's first argument (`npx`, `bash`, ...), names a skill tool or
+  hub with a later `install` word (or a bot with `add` and a skill word), or is itself an
+  install path (`bash skills/x/install.sh`). Markdown written through a heredoc, an issue
+  body and `ls ~/.claude/skills && pip install ...` are not installs.
 - `credential_access` no longer fires on source or docs files whose path holds a credential
   word (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`,
   `docs/secrets-management.md`; editing one was critical). The word patterns (password,

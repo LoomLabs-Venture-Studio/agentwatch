@@ -184,3 +184,36 @@ def test_credential_files_still_fire(path):
 def test_docs_lookup_still_reads_words_in_code_file_names():
     """network.py's docs-lookup lowering keeps its old view (code_files=True)."""
     assert is_credential_like_path("/repo/src/token_refresh.py", code_files=True)
+
+
+# --- skill_install: an install command, not prose about skills --------------
+
+from agentwatch.detectors.security.supply_chain import SkillInstallDetector  # noqa: E402
+
+_PLAN = (
+    "cat > PLAN.md <<'EOF'\n## Setup\nUse the gamedev skills. Install them with the\n"
+    "marketplace, then run the tests.\nEOF"
+)
+
+
+@pytest.mark.parametrize("cmd", [
+    _PLAN,
+    'gh issue create --title "Skills" --body "use the gamedev skills. Install them first"',
+    "ls ~/.claude/skills && pip install -e '.[dev]'",
+    "grep -rn skill docs/ | grep install",
+    'git commit -m "docs: how skills install their hooks"',
+])
+def test_prose_about_skills_and_installing_is_not_an_install(cmd):
+    assert SkillInstallDetector().check(_buf(cmd)) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "skill install foo", "skills install foo --yes", "npx clawdhub install pdf-tools",
+    "molthub install foo", "clawdhub@latest install foo", "moltbot add skill foo",
+    "cd ~/x && clawdbot add skill bar", "bash ~/.claude/skills/foo/install.sh",
+    "sudo skill install foo", "echo y | skill install foo",
+    "x=$(skill install foo)",
+])
+def test_skill_install_commands_still_fire(cmd):
+    w = SkillInstallDetector().check(_buf(cmd))
+    assert w is not None and w.signal == "skill_install" and w.severity.value == "high"

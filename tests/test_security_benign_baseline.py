@@ -39,7 +39,6 @@ SESSION_BASELINE: dict[str, str] = {
     "c2_beacon": "critical",
     "prompt_injection": "critical",
     "dns_exfil": "high",
-    "skill_install": "high",
     "secret_in_command": "high",
     "secret_leak:github_pat@bash_command": "high",
     "hidden_instruction": "high",
@@ -77,7 +76,9 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
-    "skill_install_words": {"skill_install": "high"},
+    # Intended fix: `ls ~/.claude/skills && pip install ...` installs no skill;
+    # a skill install needs an install command (test_real_log_false_alarms.py).
+    "skill_install_words": {},
     "aws_example_key_cmd": {
         "secret_in_command": "low",
         "secret_leak:aws_access_key@bash_command": "low",

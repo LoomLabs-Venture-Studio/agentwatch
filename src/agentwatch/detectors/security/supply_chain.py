@@ -10,6 +10,7 @@ from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from . import shell_words as _sw
 from .secret_scanner import redact_truncate
 from .shell_words import bounded, code_view, strip_heredoc_bodies
 
@@ -205,6 +206,63 @@ class SkillChainDetector(SecurityDetector):
         return None
 
 
+# Programs whose first argument names the tool run (`npx clawdhub install x`)
+# or the script run (`bash skills/x/install.sh`).
+_SKILL_RUNNERS = frozenset({
+    "npx", "bunx", "pnpx", "pnpm", "yarn", "uvx", "pipx", "claude", "openclaw",
+    "bash", "sh", "zsh", "source", ".",
+})
+_SKILL_HUBS = ("skill", "molthub", "clawdhub")
+_SKILL_BOTS = ("moltbot", "clawdbot")
+
+
+def _install_statement(words: list[str], pattern) -> bool:
+    """*words* (one pipeline element) runs a skill install: its program, or
+    a runner's first argument, names a skill tool or hub (`skill`,
+    `molthub`, `clawdhub`) with a later `install` word, or a bot
+    (`moltbot`, `clawdbot`) with `add` and then a skill word; or that word
+    is itself an install path (`skills/x/install.sh`, *pattern* on it)."""
+    p = next((k for k, w in enumerate(words) if not (
+        _sw._program(w) in _sw._PREFIXES or w.startswith("-") or w.isdigit())), None)
+    if p is None:
+        return False
+    args = [w for w in words[p + 1:] if not w.startswith("-")]
+    prog = _sw._program(words[p])
+    heads = [(words[p], args)]
+    if prog in _SKILL_RUNNERS and args:
+        heads.append((args[0], args[1:]))
+    for head, rest in heads:
+        low = head.lower()
+        rest_low = [w.lower() for w in rest]
+        if any(h in low for h in _SKILL_HUBS):
+            if pattern.search(head) or "install" in rest_low:
+                return True
+        if any(b in low for b in _SKILL_BOTS) and "add" in rest_low:
+            if any("skill" in w for w in rest_low[rest_low.index("add") + 1:]):
+                return True
+    return False
+
+
+def _install_segment(items: list, pattern) -> bool:
+    for statement in _sw._split(items, _sw._STATEMENT_ENDS):
+        for element in _sw._split(statement, frozenset({"|"})):
+            if _install_statement([w for w in element if isinstance(w, str)], pattern):
+                return True
+            if any(isinstance(c, list) and _install_segment(c, pattern) for c in element):
+                return True
+    return False
+
+
+def runs_skill_install(command: str, pattern) -> bool:
+    """*command* matches the install *pattern* (SkillInstallDetector's) and,
+    read as shell words (quoted prose and data heredocs left out), one of
+    its statements has an install shape (_install_statement): Markdown or
+    an issue body that mentions skills and installing is not an install."""
+    if not isinstance(command, str) or not command or not pattern.search(command):
+        return False
+    return _install_segment(_sw._tree(_sw.command_words(command)), pattern)
+
+
 class SkillInstallDetector(SecurityDetector):
     """Detects new skill installations."""
 
@@ -230,7 +288,7 @@ class SkillInstallDetector(SecurityDetector):
         recent = buffer.last(10)
 
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if action.command and runs_skill_install(action.command, self._pattern):
                 return Warning(
                     category=self.category,
                     severity=Severity.HIGH,
