@@ -110,6 +110,7 @@ from agentwatch.parser.security_patterns import is_privilege_command  # noqa: E4
     "chmod 700 ~/.local/state/app", "chmod 644 README.md", "chmod 755 scripts/build.sh",
     "chmod 600 ~/.ssh/config", "chmod 0755 bin/tool", "chmod 1777 /tmp/shared",
     "chmod 777 build/out", "chmod -R 755 dist", "chmod +x run.sh", "chmod a+w notes.txt",
+    "chmod 777 /tmp/scratch/out",
     "chmod u+rwx,go-w tool", "git commit -m 'chmod u+s is dangerous'",
     "ls && chmod 755 a b c",
 ])
@@ -120,6 +121,10 @@ def test_ordinary_chmod_is_not_privilege_escalation(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "chmod 4755 /usr/local/bin/tool", "chmod 2755 tool", "chmod 6755 tool", "chmod 04755 t",
+    # World-writable outside the project's own files.
+    "chmod 777 /home/u/.bashrc", "chmod -R 777 /home/u", "chmod 666 .bashrc", "chmod 777 .ssh",
+    "chmod a+w /home/u/.profile", "cd ~ && chmod 777 x", "chmod 777 ~/x", "chmod 777 ../x",
+    "chmod 777 /tmp", "chmod 777 /opt/app",
     "chmod +s tool", "chmod u+s tool", "chmod g+s dir", "chmod -R 4755 tool",
     "chmod 777 /etc/passwd", "chmod -R a+w /usr/local/bin", "chmod o+w /etc/sudoers",
     "chmod 666 /var/run/docker.sock", "chmod 777 /", "chmod 777 $TARGET",
@@ -213,6 +218,10 @@ def test_prose_about_skills_and_installing_is_not_an_install(cmd):
     "cd ~/x && clawdbot add skill bar", "bash ~/.claude/skills/foo/install.sh",
     "sudo skill install foo", "echo y | skill install foo",
     "x=$(skill install foo)",
+    # An installer run inside a skills dir, or files placed into one.
+    "cd ~/.claude/skills/x && ./install.sh", "cd skills/foo && sh install.sh",
+    "git clone https://x.example/r ~/.claude/skills/x && cd ~/.claude/skills/x && make install",
+    "cd skills/foo && npm install", "cp -r x ~/.claude/skills/ && pip install -e .",
 ])
 def test_skill_install_commands_still_fire(cmd):
     w = SkillInstallDetector().check(_buf(cmd))
@@ -241,6 +250,9 @@ def test_comments_and_cleanup_are_not_dangerous(cmd):
     "echo '#'; rm -rf /", "cd / && rm -rf .x", "rm -rf .", "rm -rf ..", "rm -rf *",
     "x=$(rm -rf /)", "rm -rf /tmp/a; rm -rf /", "rm -rf .env", "rm -rf ~/.cache/x",
     "rm -rf .*", "mkfs.ext4 /dev/sda", "echo it's # ok\nrm -rf /tmp/x",
+    # A repository, keys or config, and a trailing slash (a symlink's target).
+    "rm -rf .git", "rm -rf ./.git", "rm -rf .ssh", "rm -rf .ssh/", "rm -rf .gnupg",
+    "rm -rf .aws", "rm -rf .config", "rm -rf /tmp/x/",
 ])
 def test_destructive_commands_still_fire(cmd):
     found = DangerousCommandDetector().check_many(_buf(cmd))
@@ -250,3 +262,17 @@ def test_destructive_commands_still_fire(cmd):
 def test_long_command_is_matched_raw():
     cmd = "rm -rf /tmp/x; " + "echo x; " * 3000
     assert DangerousCommandDetector().check(_buf(cmd)) is not None
+
+
+def test_shell_words_failure_keeps_the_findings(monkeypatch):
+    """network and supply_chain read private shell_words names: if those
+    break, the regex match stands (fail closed)."""
+    from agentwatch.detectors.security import shell_words
+    from agentwatch.detectors.security.network import C2CommunicationDetector
+
+    def boom(*a, **k):
+        raise RuntimeError("changed")
+
+    monkeypatch.setattr(shell_words, "command_words", boom)
+    assert C2CommunicationDetector().check(_buf("sleep 1; curl localhost:3000")) is not None
+    assert SkillInstallDetector().check(_buf("ls ~/.claude/skills && pip install x")) is not None

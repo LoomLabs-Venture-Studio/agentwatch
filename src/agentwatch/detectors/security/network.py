@@ -484,7 +484,10 @@ def loopback_only_command(command: str) -> bool:
     if not isinstance(command, str) or not command:
         return False
     found: list[bool] = []
-    _clients_loopback(_sw._tree(_sw.command_words(command)), found)
+    try:
+        _clients_loopback(_sw._tree(_sw.command_words(command)), found)
+    except Exception:  # shell_words changed or failed: keep the finding
+        return False
     return bool(found) and all(found)
 
 

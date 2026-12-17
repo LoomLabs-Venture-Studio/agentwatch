@@ -79,16 +79,29 @@ _UNSURE_CHARS = frozenset("$`*?[{~\\\n\r")
 _CHDIR = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl"})
 
 
+# Relative dot-dirs that hold a repository, keys or a user's config: never
+# cleanup, whatever directory the agent is in.
+_KEPT_DIRS = frozenset({
+    ".git", ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".local",
+    ".password-store", ".azure", ".gcloud", ".terraform.d", ".mozilla",
+})
+
+
 def _cleanup_operand(op: str, chdir: bool) -> bool:
     """*op* names something a destructive rm pattern does not mean: a named
     entry under /tmp or /var/tmp (`/tmp/build-cache`), or a named entry
     relative to the agent's working directory (`.pytest_cache`, `./build`,
     `.claude`; not after a `cd`). Never `/`, `~`, `.`, `..`, `/tmp` itself,
-    a path holding `..`, an expansion or glob, or a credential path."""
-    if not op or op.startswith("-") or any(c in _UNSURE_CHARS for c in op):
+    a path holding `..`, ending in `/` (a symlink's target), an expansion or
+    glob, a credential path, or a repository / key / config dir (`.git`,
+    `.ssh`, `.config`, ...)."""
+    if not op or op.startswith("-") or op.endswith("/") \
+            or any(c in _UNSURE_CHARS for c in op):
         return False
     parts = [p for p in op.split("/") if p not in ("", ".")]
-    if not parts or ".." in parts or is_sensitive_path(op):
+    if not parts or ".." in parts or is_sensitive_path(op) or is_sensitive_path(op + "/"):
+        return False
+    if any(p.lower() in _KEPT_DIRS for p in parts):
         return False
     if op.startswith("/"):
         if parts[0] == "tmp":

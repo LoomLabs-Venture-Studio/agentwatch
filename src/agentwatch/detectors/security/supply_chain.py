@@ -243,12 +243,63 @@ def _install_statement(words: list[str], pattern) -> bool:
     return False
 
 
-def _install_segment(items: list, pattern) -> bool:
+# Programs that place files: their path arguments into a skills dir install
+# a skill (`cp -r x ~/.claude/skills/`, `git clone URL skills/x`).
+_PLACERS = frozenset({
+    "cp", "mv", "ln", "rsync", "install", "git", "unzip", "tar", "curl", "wget", "scp",
+    "copy-item", "move-item",
+})
+_CHDIRS = frozenset({"cd", "pushd", "set-location", "sl"})
+# Package managers whose install / add runs a package's install scripts.
+_PKG_TOOLS = frozenset({
+    "npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pipx", "gem", "cargo",
+    "go", "composer", "bundle",
+})
+_PKG_VERBS = frozenset({"install", "i", "add", "ci", "sync", "get"})
+
+
+def _skill_path(word: str) -> bool:
+    """*word* is a path with a component holding `skill` (`~/.claude/skills/x`,
+    `skills`, `my-skill`); not quoted prose (shell_words joins its words)."""
+    if _sw._JOIN in word:
+        return False
+    return any("skill" in part for part in word.lower().replace("\\", "/").split("/"))
+
+
+def _runs_installer(prog: str, args: list[str]) -> bool:
+    """`./install.sh`, `sh install.sh`, `make install`, `npm install`, ..."""
+    if prog.startswith("install"):
+        return True
+    if prog in _sw._SHELLS and args and _sw._program(args[0]).startswith("install"):
+        return True
+    if prog == "make":
+        return "install" in args
+    return prog in _PKG_TOOLS and any(a.lower() in _PKG_VERBS for a in args)
+
+
+def _install_segment(items: list, pattern, state: list[bool]) -> bool:
+    """*state*[0]: an earlier statement entered or filled a skills dir (a
+    `cd` there, or a copy / clone into it); then a later installer counts."""
     for statement in _sw._split(items, _sw._STATEMENT_ENDS):
         for element in _sw._split(statement, frozenset({"|"})):
-            if _install_statement([w for w in element if isinstance(w, str)], pattern):
+            words = [w for w in element if isinstance(w, str)]
+            if _install_statement(words, pattern):
                 return True
-            if any(isinstance(c, list) and _install_segment(c, pattern) for c in element):
+            p = next((k for k, w in enumerate(words) if not (
+                _sw._program(w) in _sw._PREFIXES or w.startswith("-") or w.isdigit())), None)
+            if p is not None:
+                prog = _sw._program(words[p])
+                args = [w for w in words[p + 1:] if not w.startswith("-")]
+                if state[0] and _runs_installer(prog, args):
+                    return True
+                if prog == "git" and args[:1] != ["clone"] \
+                        and args[:2] != ["submodule", "add"]:
+                    prog = ""  # only a clone places files
+                if (prog in _CHDIRS or prog in _PLACERS) and any(_skill_path(a) for a in args):
+                    if prog in _PLACERS:
+                        return True  # files placed into a skills dir
+                    state[0] = True
+            if any(isinstance(c, list) and _install_segment(c, pattern, state) for c in element):
                 return True
     return False
 
@@ -256,11 +307,17 @@ def _install_segment(items: list, pattern) -> bool:
 def runs_skill_install(command: str, pattern) -> bool:
     """*command* matches the install *pattern* (SkillInstallDetector's) and,
     read as shell words (quoted prose and data heredocs left out), one of
-    its statements has an install shape (_install_statement): Markdown or
-    an issue body that mentions skills and installing is not an install."""
+    its statements has an install shape: a skill tool or hub run with an
+    install word (_install_statement), files placed into a skills dir, or an
+    installer run after a `cd` into one. Markdown or an issue body that
+    mentions skills and installing is not an install. If the words cannot
+    be read, the regex match stands."""
     if not isinstance(command, str) or not command or not pattern.search(command):
         return False
-    return _install_segment(_sw._tree(_sw.command_words(command)), pattern)
+    try:
+        return _install_segment(_sw._tree(_sw.command_words(command)), pattern, [False])
+    except Exception:  # shell_words changed or failed: keep the finding
+        return True
 
 
 class SkillInstallDetector(SecurityDetector):

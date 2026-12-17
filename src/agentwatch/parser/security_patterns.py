@@ -222,10 +222,12 @@ PRIVILEGE_COMMAND_REGEX = compile_linear("|".join(PRIVILEGE_COMMAND_PATTERNS), r
 # `chmod 700 ~/.x`, `chmod 755 build.sh` were critical). Privileged: a
 # setuid/setgid bit (4xxx, 2xxx, 6xxx; u+s, g+s, +s), `--reference` (copies
 # any mode, setuid included), a mode we cannot read (`$MODE`), or a
-# world-writable mode (o+w, a+w, +w, last digit 2/3/6/7) on a system path or a
-# path we cannot read. Sticky (1777) and ordinary modes are not.
+# world-writable mode (o+w, a+w, +w, last digit 2/3/6/7) on anything but the
+# project's own files (_system_target). Sticky (1777) and ordinary modes on
+# any path are not.
 _CHMOD_WORD = compile_linear(r"\bchmod\b", re.IGNORECASE)
 _CHMOD_NUMERIC = compile_linear(r"chmod\s+[0-9]", re.IGNORECASE)
+_CHDIR_WORD = compile_linear(r"(?:^|[;&|(\s])(?:cd|pushd)(?:\s|$)", re.MULTILINE)
 _NUMERIC_MODE = compile_linear(r"[0-7]{1,5}")
 _SYMBOLIC_MODE = compile_linear(
     r"[ugoa]*(?:[-+=][rwxXstugo]*)+(?:,[ugoa]*(?:[-+=][rwxXstugo]*)+)*"
@@ -270,22 +272,28 @@ def _chmod_args(command: str, start: int) -> list[str]:
     return command[start:end].split()[1:]
 
 
-def _system_target(path: str) -> bool:
-    """*path* is, or may be, a system path (fail closed: unknown counts)."""
+def _system_target(path: str, chdir: bool) -> bool:
+    """*path* is, or may be, outside the project's own files: any absolute
+    path but a named entry under /tmp or /var/tmp, a home path, a relative
+    dot-file or dot-dir (`.bashrc`, `.ssh`), a path holding `..`, any
+    relative path after a `cd` (*chdir*), or one we cannot read (fail
+    closed: unknown counts)."""
     p = path.strip("'\"")
     if not p or any(c in p for c in "$`*?[{~\\"):
         return True
     parts = [x for x in p.split("/") if x not in ("", ".")]
-    if not p.startswith("/"):
-        return ".." in parts
-    if ".." in parts or not parts:
+    if not parts or ".." in parts:
         return True
-    return parts[0] in _SYSTEM_DIRS or parts == ["home"]
+    if p.startswith("/"):
+        if parts[0] == "tmp":
+            return len(parts) < 2
+        return not (parts[:2] == ["var", "tmp"] and len(parts) >= 3)
+    return chdir or any(x.startswith(".") for x in parts)
 
 
-def _chmod_privileged(args: list[str], unknown: bool) -> bool:
+def _chmod_privileged(args: list[str], unknown: bool, chdir: bool = False) -> bool:
     """*args* (after chmod) grant privilege; *unknown*: the answer for a mode
-    that cannot be read."""
+    that cannot be read; *chdir*: the command changes directory."""
     if any(a.startswith("--reference") for a in args):
         return True
     words = [a for a in args if not a.startswith("-")]
@@ -296,7 +304,7 @@ def _chmod_privileged(args: list[str], unknown: bool) -> bool:
         special = int(mode[-4]) if len(mode) >= 4 else 0
         if special & 6:
             return True
-        return bool(int(mode[-1]) & 2) and any(_system_target(t) for t in targets)
+        return bool(int(mode[-1]) & 2) and any(_system_target(t, chdir) for t in targets)
     if not _SYMBOLIC_MODE.fullmatch(mode):
         return unknown
     for clause in _SYMBOLIC_CLAUSE.finditer(mode):
@@ -307,7 +315,7 @@ def _chmod_privileged(args: list[str], unknown: bool) -> bool:
             if "s" in op.group(2):
                 return True
             if "w" in op.group(2) and (not who or "o" in who or "a" in who) \
-                    and any(_system_target(t) for t in targets):
+                    and any(_system_target(t, chdir) for t in targets):
                 return True
     return False
 
@@ -322,19 +330,21 @@ def is_privilege_command(command: str | None, pattern=None) -> bool:
     if not command:
         return False
     rx = PRIVILEGE_COMMAND_REGEX if pattern is None else pattern
+    chdir = bool(_CHDIR_WORD.search(command))
     seen = pos = 0
     while (m := rx.search(command, pos)) is not None:
         if not _CHMOD_NUMERIC.match(m.group(0)):
             return True
         seen += 1
-        if seen > _CHMOD_MAX or _chmod_privileged(_chmod_args(command, m.start()), True):
+        if seen > _CHMOD_MAX or _chmod_privileged(
+                _chmod_args(command, m.start()), True, chdir):
             return True
         pos = m.end()
     for n, m in enumerate(_CHMOD_WORD.finditer(command)):
         if n >= _CHMOD_MAX:
             break
         if _at_command_position(command, m.start()) and _chmod_privileged(
-                _chmod_args(command, m.start()), False):
+                _chmod_args(command, m.start()), False, chdir):
             return True
     return False
 
