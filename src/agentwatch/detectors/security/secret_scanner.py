@@ -294,19 +294,48 @@ _p(r"\bbearer\s+['\"]?(?P<secret>[a-z0-9_\-.=~+/]{20,})", "bearer_header")
 #   or a path (PWD=/home/...).
 # Its masked form never shows a tail (_NO_TAIL_LABELS).
 _KV_VALUE_CHAR = r"[^\s'\"`]"
-_p(
-    r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
-    r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?"
-    r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
-    # The look-aheads that scan the value are bounded: unbounded, every key in
-    # a long run ("token:token:...") scanned to its end (quadratic).
+# The value rule above, as look-aheads in front of _SECRET_VALUE. The ones
+# that scan the value are bounded: unbounded, every key in a long run
+# ("token:token:...") scanned to its end (quadratic).
+_KV_VALUE_CHECK = (
     rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{_KV_VALUE_CHAR}{{0,64}}?\*{{3}})"
     rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{_KV_VALUE_CHAR}))"
     rf"(?={_KV_VALUE_CHAR}{{8}})"
     rf"(?={_KV_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~]"
     rf"|(?={_KV_VALUE_CHAR}{{0,64}}?\d)(?={_KV_VALUE_CHAR}{{0,64}}?[a-z]))"
-    + _SECRET_VALUE,
+)
+_KV_SEP = r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
+_p(
+    r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
+    r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?"
+    + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
     "key_value_secret",
+)
+# Keys the rule above misses (#261), same value rule and label: a key word
+# glued to the name before it (MYSQLPASSWORD, xpassword, GITHUBTOKEN), and
+# PASS as a key word (DB_PASS, DBPASS, SSHPASS, pass). The match starts at the
+# key word, never at the name's start: only the value is masked, and a scan
+# from every name start would rescan long identifiers. Each branch starts
+# with its key word and looks behind it after (fixed width), so `re` tries
+# only where one begins. PASS is never the end of an English word (bypass,
+# compass, encompass, surpass, trespass, overpass, underpass).
+_GLUED_KEY = "|".join(
+    rf"{w}(?<=[a-z0-9].{{{len(w)}}})" for w in ("password", "passwd", "pwd", "secret", "token")
+)
+_PASS_KEY = "pass" + "".join(
+    rf"(?<!{w}.{{4}})" for w in ("by", "com", "sur", "tres", "over", "under")
+)
+_p(
+    rf"(?:{_GLUED_KEY}|{_PASS_KEY})(?:[_-]key)?" + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
+    "key_value_secret",
+)
+# --password VALUE (the "=" form is above). The value is judged like a bare
+# key=value one, since "--password TEXT" (help output) and prose ("pass
+# --password when asked") would otherwise be secrets; never a next flag
+# (--password --verbose). --password-file / --password-stdin have no space.
+_p(
+    r"--passw(?:or)?d[^\S\n]++['\"]?(?!-)" + _KV_VALUE_CHECK + _SECRET_VALUE,
+    "cli_password_flag",
 )
 # Labels whose masked value never reveals its last chars, however long: a
 # password-like value has no "which key to rotate" hint worth leaking. Every
@@ -1757,6 +1786,12 @@ def _pattern_for_secret_type(secret_type: str) -> PatternLike | None:
     return None
 
 
+def _patterns_for_secret_type(secret_type: str) -> list[PatternLike]:
+    """Every compiled regex with this label (key_value_secret and
+    cli_password_flag have more than one)."""
+    return [pattern for pattern, label in _SECRET_PATTERNS if label == secret_type]
+
+
 def _build_active_session_map() -> dict[str, int]:
     """Return {log_filename: pid} for currently running agents."""
     from agentwatch.discovery import find_running_agents
@@ -1775,8 +1810,8 @@ def _check_source_file(
 
     Returns (found, line_number) — line_number is 1-indexed if found.
     """
-    pattern = _pattern_for_secret_type(secret_type)
-    if pattern is None:
+    patterns = _patterns_for_secret_type(secret_type)
+    if not patterns:
         return False, None
 
     try:
@@ -1788,20 +1823,17 @@ def _check_source_file(
         return False, None
 
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if pattern.search(line):
+        if any(pattern.search(line) for pattern in patterns):
             return True, lineno
     return False, None
 
 
 def _check_env_vars(secret_type: str) -> list[str]:
     """Return names of env vars whose values match the secret pattern."""
-    pattern = _pattern_for_secret_type(secret_type)
-    if pattern is None:
-        return []
-
+    patterns = _patterns_for_secret_type(secret_type)
     matches: list[str] = []
     for var_name, var_value in os.environ.items():
-        if pattern.search(var_value):
+        if any(pattern.search(var_value) for pattern in patterns):
             matches.append(var_name)
     return matches
 
