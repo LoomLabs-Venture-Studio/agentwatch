@@ -94,6 +94,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `check --security` no longer passes a failing health check: health's part of the exit
+  code is the health score plain `check` gives (the `Health:` line), not the Combined score,
+  so adding `--security` can only make the exit code stricter. A SPINNING 49% session exited
+  0 with `--security` (round-2 sweep M2). `check --security --json` adds `health_score`,
+  `health_status`, `security_score`, `security_verdict` (floored, as the exit code uses it)
+  and `combined_score` (= `overall_score`, unchanged), null on an empty scan (M3).
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,

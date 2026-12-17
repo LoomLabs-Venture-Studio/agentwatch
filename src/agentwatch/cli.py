@@ -427,8 +427,8 @@ def print_health_report(
         score_line("Health:", report)
     else:
         score_line("Health:", health_report)
-        # The health and security categories weighed together: the score the
-        # exit code's health part uses, so it is shown, labelled as such.
+        # The health and security categories weighed together (JSON
+        # `overall_score`); informational: the exit code uses Health.
         score_line("Combined:", report)
     click.echo()
 
@@ -626,8 +626,9 @@ def check(
 
     \b
     Exit codes: 0 = healthy or degraded, 1 = warning, 2 = critical.
-    With --security, the exit code is the worse of that and the security
-    result: 1 = at risk (score 50-99), 2 = compromised (score below 50).
+    With --security, the exit code is the worse of that (from the same
+    health score as plain `check`) and the security result:
+    1 = at risk (score 50-99), 2 = compromised (score below 50).
     Security findings listed in an ignore.toml suppression file are shown
     but not scored (--no-suppress counts them).
     3 = no log found, or nothing in it to check.
@@ -672,6 +673,10 @@ def check(
     # Calculate scores (Tier-1 only -- LLM assessment below is advisory
     # enrichment applied to warning.details after scoring, never before)
     report = calculate_health(warnings, include_security=security)
+    # The health score plain `check` gives (health categories only): the
+    # exit code's health part, with or without --security.
+    health = calculate_health(warnings) if security else report
+    security_score = calculate_security_score(warnings) if security else None
     # Informational, like the TUI's efficiency bar: not part of the exit code.
     efficiency = calculate_efficiency(warnings, buffer)
 
@@ -685,13 +690,15 @@ def check(
         _export_siem_log(
             siem_log, all_warnings, buffer, report_type="health", score=report.overall_score,
             hidden=hidden,
-            security_status=(_security_tier(calculate_security_score(warnings), floor)
+            security_status=(_security_tier(security_score, floor)
                              if security else None),
         )
 
     if json_output:
         output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment)
         output["ledger_summary"] = ledger_summary
+        if security:
+            output.update(_score_fields(health, security_score, floor, report))
         if supp is not None:
             output["warnings"] = _finding_dicts(all_warnings, hidden)
             output["suppressions"] = _suppressions_json(supp, outcome)
@@ -703,10 +710,10 @@ def check(
             stats=buffer.stats,
             efficiency=efficiency,
             note=note,
-            security_score=calculate_security_score(warnings) if security else None,
+            security_score=security_score,
             show_ids=security,
             security_floor=floor,
-            health_report=calculate_health(warnings) if security else None,
+            health_report=health if security else None,
         )
 
         # Extra security output
@@ -726,12 +733,35 @@ def check(
     # < 40 = level_3 (critical/stuck) -> exit 2
     # < 60 = level_2 (warning/spinning) -> exit 1
     # >= 60 = level_0/level_1 (healthy/productive or degraded/struggling) -> exit 0
-    exit_code = 2 if report.overall_score < 40 else 1 if report.overall_score < 60 else 0
+    # Health's part is the health score alone, never the Combined one, so
+    # adding --security can only make the exit code stricter.
+    exit_code = _health_exit_code(health.overall_score)
     if security:
         # The averaged health score can hide a CRITICAL finding, so the
         # security tier also decides the exit code (the worse one wins).
-        exit_code = max(exit_code, _security_exit_code(calculate_security_score(warnings), floor))
+        exit_code = max(exit_code, _security_exit_code(security_score, floor))
     sys.exit(exit_code)
+
+
+def _health_exit_code(score: int) -> int:
+    """`check`'s exit code for a health score: 2 below 40, 1 below 60, else 0."""
+    return 2 if score < 40 else 1 if score < 60 else 0
+
+
+def _score_fields(health, security_score: int | None, floor: int, combined) -> dict:
+    """`check --security --json`'s score keys: the health score (as plain
+    `check`), the security score and its verdict (floored, as the exit code
+    uses it) and the Combined score (= `overall_score`). Null when empty."""
+    if health is None:
+        return dict.fromkeys(("health_score", "health_status", "security_score",
+                              "security_verdict", "combined_score"))
+    return {
+        "health_score": health.overall_score,
+        "health_status": health.status,
+        "security_score": security_score,
+        "security_verdict": _security_tier(security_score, floor),
+        "combined_score": combined.overall_score,
+    }
 
 
 def _kept(actions, into: list):
@@ -962,6 +992,7 @@ def _check_no_data_json(security: bool, no_suppress: bool):
         output.update(overall_score=None, status=None, categories={}, efficiency=None,
                       ledger_summary=None, error=message)
         if security:
+            output.update(_score_fields(None, None, 0, None))
             output["suppressions"] = _empty_suppressions_json(no_suppress)
         return output
     return payload
