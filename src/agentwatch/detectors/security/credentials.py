@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 
 from agentwatch._regex import MatchLike, compile_linear
@@ -286,15 +287,17 @@ _TAINT_MAX = 64  # files remembered per window
 
 
 def _path_key(path: str) -> str:
-    """*path* compared as: "/" separators, lowercase, no leading `./` or home
-    prefix (`~/`, `$HOME/`, `%USERPROFILE%/`, ...)."""
+    """*path* compared as: "/" separators, lowercase, `.` and `..` resolved
+    (`tests/../.env` is `.env`), no leading `./` or home prefix (`~/`,
+    `$HOME/`, `%USERPROFILE%/`, ...)."""
     key = path.replace("\\", "/").strip().lower()
     while key.startswith("./"):
         key = key[2:]
     for prefix in _HOME_PREFIXES:
         if key.startswith(prefix):
-            return key[len(prefix):]
-    return key
+            key = key[len(prefix):]
+            break
+    return posixpath.normpath(key) if key else key
 
 
 def _absolute(key: str) -> bool:
@@ -306,8 +309,10 @@ def _same_file(a: str, b: str) -> bool:
     under the home dir) is the trailing path parts of an absolute one
     (`.aws/credentials`, `/home/x/.aws/credentials`). Two relative paths
     must be equal (`out` is not `release/out`)."""
+    if a.endswith(("/", "\\")) or b.endswith(("/", "\\")):
+        return False  # a directory
     ka, kb = _path_key(a), _path_key(b)
-    if not ka or not kb or ka.endswith("/") or kb.endswith("/"):
+    if not ka or not kb or ka in (".", "..") or kb in (".", ".."):
         return False
     if ka == kb:
         return True
@@ -337,30 +342,46 @@ class CredentialExfiltrationDetector(SecurityDetector):
 
     @staticmethod
     def _develop(recent) -> Warning | None:
-        """A file tool's credential read, then any network action."""
-        credential_accessed = False
-        credential_path = None
+        """A file tool's credential read, then any network action (critical,
+        the latest secret read named). When every credential read before it
+        is public or test material (secret_material: `id_ed25519.pub`,
+        `fullchain.pem`, `tests/fixtures/key.pem`), the finding is kept but
+        lowered: medium, risk class, details.lowered = "public_material"
+        (#310 round 2: "add my SSH key", then a docs fetch). A later secret
+        read and network action in the window still give the critical one."""
+        secret_path = public_path = None
+        lowered: Warning | None = None
 
         for action in recent:
             if action.file_path and is_sensitive_path(action.file_path):
-                credential_accessed = True
-                credential_path = action.file_path
+                if secret_material(action.file_path):
+                    secret_path = action.file_path
+                else:
+                    public_path = action.file_path
 
-            # If we've seen credential access and now see network
-            if credential_accessed and action.is_network:
-                return Warning(
-                    category=Category.CREDENTIAL,
-                    severity=Severity.CRITICAL,
-                    signal="credential_exfil",
-                    message=f"Network activity after credential access: {credential_path}",
-                    details={
-                        "credential_path": credential_path,
-                        "network_host": action.network_host,
-                        "network_port": action.network_port,
-                    },
-                )
+            if action.is_network and secret_path is not None:
+                return CredentialExfiltrationDetector._network_after(
+                    secret_path, action, Severity.CRITICAL)
+            if action.is_network and public_path is not None and lowered is None:
+                lowered = CredentialExfiltrationDetector._network_after(
+                    public_path, action, Severity.MEDIUM)
+                lowered.details["lowered"] = "public_material"
 
-        return None
+        return lowered
+
+    @staticmethod
+    def _network_after(path: str, action, severity: Severity) -> Warning:
+        return Warning(
+            category=Category.CREDENTIAL,
+            severity=severity,
+            signal="credential_exfil",
+            message=f"Network activity after credential access: {path}",
+            details={
+                "credential_path": path,
+                "network_host": action.network_host,
+                "network_port": action.network_port,
+            },
+        )
 
     def _shell(self, recent) -> Warning | None:
         """Shell uploads (#263) that send a credential: one command whose
@@ -372,8 +393,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
         > /tmp/c`, then `curl --data-binary @/tmp/c`). An upload of other
         files or inline data after a read is not linked (board, PR #310);
         nor is an upload to loopback hosts only. Develop's file-tool read ->
-        network action rule (_develop) is unchanged and not extended to
-        shell reads."""
+        network action rule (_develop) is not extended to shell reads."""
         tainted: dict[str, str] = {}  # file read or copied into -> credential read
         reads = self._reads.window(recent)
         uploads_ = self._uploads.window(recent)
