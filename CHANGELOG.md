@@ -269,6 +269,11 @@ numbers refer to the GitHub repository.
   `guard`, `notify` and `budget`, and its CI section gives the real `check --security`
   exit rule: a critical destructive or access finding on its own (`sudo rm -rf`) exits 1,
   not 2, as the old text said.
+- `check` crashed (`ValueError: Unknown color 'orange'`, exit 1) on any session whose
+  health score was 40-59, in every theme: the third band's colour is `orange`, which
+  Textual knows and click does not. With `--security` a compromised session then exited
+  1 instead of 2. Theme colours now go through `themes.click_color()` on every CLI path
+  (`orange` -> 256-colour 208, unknown names -> no colour); the TUI keeps its own names.
 
 
 ## [0.2.2] - 2026-11-12

@@ -43,6 +43,7 @@ from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
+    click_color,
     get_theme,
     list_themes,
     security_label_from_score,
@@ -352,7 +353,7 @@ def print_health_report(
             f"  Security:  {theme.emoji_for(tier_status)} "
             + click.style(
                 f"{security_label_from_score(tier_score)} ({security_score}%)",
-                fg=theme.color_for(tier_status),
+                fg=click_color(theme.color_for(tier_status)),
                 bold=True,
             )
         )
@@ -361,7 +362,7 @@ def print_health_report(
             f"  {label:10} {rep.emoji} "
             + click.style(
                 f"{rep.status.upper()} ({rep.overall_score}%)",
-                fg=theme.color_for(rep.status),
+                fg=click_color(theme.color_for(rep.status)),
                 bold=True,
             )
         )
@@ -798,7 +799,7 @@ def _print_suppressions(supp, outcome) -> None:
     for f in supp.ignored_files:
         click.echo(click.style(
             f"  {f['source'].title()} suppression file ignored: {f['reason']}.",
-            fg=theme.color_1))
+            fg=click_color(theme.color_1)))
     if hidden:
         by = {"user": 0, "project": 0}
         for entry in hidden.values():
@@ -812,12 +813,12 @@ def _print_suppressions(supp, outcome) -> None:
                     f"     [{w.signal}] id {finding_id(w)} ({entry.source}): "
                     f"{_suppression_reason(entry)}", dim=True))
     if floor:
-        click.echo(click.style(_floor_line(outcome), fg=theme.color_1))
+        click.echo(click.style(_floor_line(outcome), fg=click_color(theme.color_1)))
     for e in supp.expired:
         what = f"id {e.id}" if e.id else f"signal {one_line(e.signal, 64)}"
         click.echo(click.style(
             f"  Expired suppression ({e.source}, {what}, expired {e.expires.isoformat()}): "
-            "no longer applied", fg=theme.color_1))
+            "no longer applied", fg=click_color(theme.color_1)))
     if hidden or supp.expired or supp.ignored_files:
         click.echo()
 
@@ -828,7 +829,7 @@ def _print_blast_radius(summary: dict | None) -> None:
 
     line = blast_radius_line(summary) if summary else None
     if line:
-        click.echo(click.style(line, fg=get_theme().color_1))
+        click.echo(click.style(line, fg=click_color(get_theme().color_1)))
         click.echo()
 
 
@@ -862,7 +863,7 @@ def _print_posture_advisory(log: Path) -> None:
     why = ", ".join(r for r in p.reasons if r.startswith("-") or r.startswith("settings"))
     click.echo(click.style(
         "  Advisory: this session's agent runs with approvals skipped and no sandbox"
-        + (f" ({why})" if why else "") + ". Not scored.", fg=get_theme().color_1))
+        + (f" ({why})" if why else "") + ". Not scored.", fg=click_color(get_theme().color_1)))
     click.echo()
 
 
@@ -1146,7 +1147,7 @@ def _context_cell(agent: AgentProcess, width: int) -> str:
     if tone is None:
         return cell
     theme = get_theme()
-    return click.style(cell, fg=theme.color_3 if tone == "bad" else theme.color_1,
+    return click.style(cell, fg=click_color(theme.color_3 if tone == "bad" else theme.color_1),
                        bold=True if tone == "bad" else None)
 
 
@@ -1166,7 +1167,8 @@ def _posture_cell(agent: AgentProcess) -> str:
     p = posture_of(agent)
     text = label(p, ascii_safe(" · ", " / "))
     theme = get_theme()
-    color = {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p))
+    color = click_color(
+        {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p)))
     return click.style(text, fg=color, bold=tone(p) == "bad") if color else text
 
 
@@ -1950,7 +1952,7 @@ def security_scan(
         theme = get_theme()
         tier_status = security_status_from_score(_TIER_SCORE[tier])
         emoji = theme.emoji_for(tier_status)
-        color = theme.color_for(tier_status)
+        color = click_color(theme.color_for(tier_status))
         label = security_label_from_score(_TIER_SCORE[tier])
         click.echo(
             click.style(f"  {emoji} {label} ({security_score}%)", fg=color, bold=True)
