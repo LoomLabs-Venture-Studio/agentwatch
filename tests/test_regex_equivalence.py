@@ -27,6 +27,9 @@ Intended differences (documented in the PR):
   TINY_BOUND, `.*` between literals) are only guaranteed matches up to their
   bound: the fallback is compared on texts up to 4 * bound chars for them
   (one window, plain `re`). RE2 is compared on everything.
+* Secret patterns added after the freeze (_ADDED_SECRET_PATTERNS, #261) sit
+  after the frozen ones; they have no frozen copy, so old_patterns() keeps
+  them in both runs and only the frozen prefix is compared.
 
 Sizes (tests/regex_sizes.py): the full-size CI job (AGENTWATCH_FULL_SIZE=1)
 compares every generated line, every fixture-log line and 2,000 sampled lines
@@ -61,6 +64,18 @@ from agentwatch import _regex
 from agentwatch.detectors.registry import create_registry
 from agentwatch.detectors.security import pii, secret_scanner
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
+
+# Labels of the secret patterns appended after the frozen ones (#261: glued
+# and PASS keys, --password VALUE), in order.
+_ADDED_SECRET_PATTERNS = ["key_value_secret", "cli_password_flag"]
+
+
+def _added_secret_patterns():
+    """The secret patterns after the frozen ones (each run keeps them)."""
+    added = secret_scanner._SECRET_PATTERNS[len(frozen.SECRET_PATTERNS):]
+    assert [label for _, label in added] == _ADDED_SECRET_PATTERNS
+    return added
+
 
 # Patterns whose source changed in Sprint 49: compared on "matches?" only
 # (beacon) or on spans without groups (phone).
@@ -101,7 +116,8 @@ def _new_pairs(registry=None):
     """(name, old re.Pattern, new pattern) for every frozen pattern."""
     pairs = []
     for i, ((pat, flags, label), (new, nlabel)) in enumerate(zip(
-        frozen.SECRET_PATTERNS, secret_scanner._SECRET_PATTERNS, strict=True
+        frozen.SECRET_PATTERNS,
+        secret_scanner._SECRET_PATTERNS[:len(frozen.SECRET_PATTERNS)], strict=True
     )):
         assert label == nlabel
         pairs.append((f"secret:{i}:{label}", re.compile(pat, flags), new))
@@ -141,6 +157,7 @@ def old_patterns(registry=None):
         setattr(obj, name, value)
 
     old_secret = [(re.compile(p, f), label) for p, f, label in frozen.SECRET_PATTERNS]
+    old_secret += _added_secret_patterns()
     old_pii = [(re.compile(p, f), label) for p, f, label in frozen.PII_PATTERNS]
     lists = [
         (secret_scanner._SECRET_PATTERNS, old_secret),
@@ -275,6 +292,7 @@ def test_every_frozen_pattern_is_compared():
     reg = create_registry(mode="security")
     names = [n for n, _, _ in _new_pairs(reg)]
     assert len(names) == len(set(map(str, names)))
+    _added_secret_patterns()  # every unfrozen secret pattern is a listed addition
     # 49 secret + 5 PII + 18 module + 5 inline + 18 detector attributes + 13 list
     assert len(names) >= 100
 
