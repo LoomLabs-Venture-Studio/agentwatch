@@ -66,8 +66,9 @@ READERS = frozenset({
 _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk"})
 _PATTERN_OPTIONS = frozenset({"-e", "--regexp", "-f", "--file", "--expression"})
 # Copiers: every operand but the last is read (`cp .env.example .env` reads
-# only the template).
-COPIERS = frozenset({"cp", "copy", "copy-item"})
+# only the template; `scp ~/.ssh/id_rsa host:` reads the key, as the guard's
+# own readers list has it).
+COPIERS = frozenset({"cp", "copy", "copy-item", "scp"})
 
 # Words that can start a credential path (lowercased). A word without any of
 # them is never matched (cheap prefilter; every pattern below needs one).
@@ -290,13 +291,27 @@ def _double_quoted(text: str, i: int) -> tuple[str, list[str], int]:
 _NEST_MAX = 3  # substitutions inside substitutions read as code, at most
 
 
+# Joins the words of a quoted string holding spaces into one word (`type "C:\\
+# Users\\Jane Doe\\.aws\\credentials"` stays one path): its whitespace and
+# every char _SPLIT cuts on (operators, quotes, `$`, ...) become _JOIN.
+_JOIN = "\x00"
+_JOIN_WORD = str.maketrans({c: _JOIN for c in " \t\v\f\r\"'`$(){},=;|&<>"})
+
+
 def _quoted(body: str, run_quoted: bool, empty: str) -> str:
     """A quoted string's replacement in _code_text: unquoted when it holds
-    no whitespace; else empty, or (*run_quoted*: a shell may run it) its
-    text as a statement of its own."""
+    no whitespace; when a shell may run it (*run_quoted*), its text as a
+    statement of its own; else one word (its whitespace turned into _JOIN)
+    when it is one line of at most WORD_MAX chars (a path with a space; as
+    one word it is never a program and holds no operator), or *empty*
+    (prose, a program)."""
     if not _has_space(body):
         return body
-    return f" ; {body} ; " if run_quoted else empty
+    if run_quoted:
+        return f" ; {body} ; "
+    if len(body) <= WORD_MAX and "\n" not in body:
+        return body.translate(_JOIN_WORD)
+    return empty
 
 
 def _code_text(text: str, depth: int = 0, run_quoted: bool = False) -> str:
@@ -396,10 +411,10 @@ def _credential_word(word: str, budget: _Budget) -> str | None:
         if not form:
             continue
         if is_sensitive_path(form):
-            return form
+            return form.replace(_JOIN, " ")
         norm = _norm_path(form)
         if norm.rsplit("/", 1)[-1].lower() not in _BARE_DIRS and _is_docs_credential_file(norm):
-            return form
+            return form.replace(_JOIN, " ")
     return None
 
 
@@ -414,13 +429,13 @@ def _read_operands(statement: Sequence[str]) -> Iterator[str]:
         operands: list[str] = []
         started = skip_next = False
         for w in statement:
-            if skip_next:
-                skip_next = False
-                continue
-            if w == ">":
+            # `>`, `>>`: the target follows the last `>`. `<`: a source is
+            # read below; after `<<<` the word is text, not a file.
+            if w == ">" or w == "<":
                 skip_next = True
                 continue
-            if w == "<":
+            if skip_next:
+                skip_next = False
                 continue
             if not started:
                 started = _program(w) == program
@@ -435,7 +450,9 @@ def _read_operands(statement: Sequence[str]) -> Iterator[str]:
                 del operands[first]
         yield from operands
     for i, w in enumerate(statement[:-1]):
-        if w == "<" and statement[i + 1] not in ("<", ">"):
+        # A lone `<`: not `<<` (heredoc), `<<<` (here-string: text, not a
+        # file) or `<>`.
+        if w == "<" and statement[i + 1] not in ("<", ">") and (i == 0 or statement[i - 1] != "<"):
             yield statement[i + 1]
 
 
@@ -463,11 +480,13 @@ def credential_paths_named(command: str) -> list[str]:
     words = command_words(command)
     skip_next = False
     for w in words:
+        if w in _TLS_FILE_OPTIONS or w == ">":  # `>>`: the target follows the last `>`
+            skip_next = True
+            continue
         if skip_next:
             skip_next = False
             continue
-        if w in _TLS_FILE_OPTIONS or w == ">":
-            skip_next = True
+        if _JOIN in w:  # quoted text holding spaces: prose, not a path sent
             continue
         if (path := _credential_word(w, budget)) is not None:
             found.setdefault(path)

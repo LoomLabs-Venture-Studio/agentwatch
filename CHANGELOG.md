@@ -102,11 +102,13 @@ numbers refer to the GitHub repository.
     a new `command_credential_access` check. Commands are read as exact words
     (`detectors/security/shell_words.py`, no regex): the program after wrappers (`sudo`,
     `xargs`, ...) must read files (`cat`, `less`, `head`, `grep`, `source`, `type`,
-    `Get-Content`, `cp` sources, a `<` redirect, ...), and the path must match
+    `Get-Content`, `cp`/`scp` sources, a `<` redirect, ...; a `>`/`>>` target is not a read),
+    and the path must match
     `is_sensitive_path` or the exact credential names of the docs-lookup check (`.env*` except
     `.env.example` / `.sample` / `.template`). Quoted prose (commit messages, `python -c`
     programs) and data heredoc bodies (`cat > f <<'EOF'`) are not read as commands; text a shell
-    runs (`bash -c '...'`, `ssh host '...'`, a heredoc fed to `bash`) is.
+    runs (`bash -c '...'`, `ssh host '...'`, a heredoc fed to `bash`) is. A quoted one-line
+    path with spaces stays one path (`type "C:\Users\Jane Doe\.aws\credentials"`).
   - Download-and-run outside skills (`curl ... | sh`, `wget -qO- ... | bash`, `bash <(curl
     ...)`, `sh -c "$(curl ...)"`, `iex (iwr ...)`, `irm ... | iex`) is now `remote_script`
     (high, risk class: at risk alone, never compromised). The verdict is the command guard's
