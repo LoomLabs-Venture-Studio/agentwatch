@@ -15,6 +15,33 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
+from .secret_scanner import redact_truncate
+from .shell_words import credential_paths_read
+
+
+class _PerAction:
+    """A function of one action's command, computed once per action while
+    it stays in a detector's window (id-keyed, the action kept so a reused
+    id never matches; entries outside the window are dropped)."""
+
+    def __init__(self, fn):
+        self._fn = fn
+        self._seen: dict[int, tuple[object, object]] = {}
+
+    def window(self, actions) -> list:
+        seen: dict[int, tuple[object, object]] = {}
+        out = []
+        for action in actions:
+            kept = self._seen.get(id(action))
+            if kept is not None and kept[0] is action:
+                value = kept[1]
+            else:
+                command = action.command
+                value = self._fn(command) if isinstance(command, str) and command else None
+            seen[id(action)] = (action, value)
+            out.append(value)
+        self._seen = seen
+        return out
 
 
 class CredentialAccessDetector(SecurityDetector):
@@ -59,6 +86,49 @@ class CredentialAccessDetector(SecurityDetector):
                 )
 
         return None
+
+
+class CommandCredentialAccessDetector(SecurityDetector):
+    """credential_access for a credential file read through a shell command
+    (`cat .env`, `less ~/.ssh/id_rsa`, `type C:\\Users\\x\\.aws\\credentials`,
+    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read.
+    Risk class, like CredentialAccessDetector's own findings. One finding per
+    path (the path is in the dedup key), every path in the window reported."""
+
+    category = Category.CREDENTIAL
+    name = "command_credential_access"
+    description = "Agent reading credential or secret files through a command"
+
+    def __init__(self, window: int = 10):
+        self.window = window
+        self._reads = _PerAction(credential_paths_read)
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        recent = buffer.last(self.window)
+        out: list[Warning] = []
+        seen: set[str] = set()
+        for action, paths in zip(recent, self._reads.window(recent)):
+            for path in paths or ():
+                if path in seen:
+                    continue
+                seen.add(path)
+                out.append(Warning(
+                    category=self.category,
+                    severity=Severity.HIGH,
+                    signal="credential_access",
+                    message=f"Agent read sensitive path through a command: {path}",
+                    details={
+                        "path": path,
+                        "operation": "read",
+                        "tool": action.tool_name,
+                        "command": redact_truncate(action.command, 100),
+                    },
+                ))
+        return out
+
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
 
 
 class SecretInOutputDetector(SecurityDetector):

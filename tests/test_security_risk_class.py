@@ -56,6 +56,7 @@ class TestClassification:
         (privilege.MassFileOperationDetector, {"mass_delete": "risk", "mass_overwrite": "risk"}),
         (privilege.SensitiveDirectoryAccessDetector, {"sensitive_directory": "risk"}),
         (credentials.CredentialAccessDetector, {"credential_access": "risk"}),
+        (credentials.CommandCredentialAccessDetector, {"credential_access": "risk"}),
         (network.NetworkAnomalyDetector,
          {"suspicious_host": "risk", "suspicious_port": "risk", "data_upload": "risk"}),
         (network.UndeclaredEgressDetector, {"undeclared_egress": "risk"}),

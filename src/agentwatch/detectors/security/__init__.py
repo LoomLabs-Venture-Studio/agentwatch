@@ -1,6 +1,7 @@
 """Security-focused detectors for AI agent monitoring."""
 
 from .credentials import (
+    CommandCredentialAccessDetector,
     CredentialAccessDetector,
     CredentialExfiltrationDetector,
     SecretInOutputDetector,
@@ -35,6 +36,7 @@ from .supply_chain import (
 __all__ = [
     # Credential detectors
     "CredentialAccessDetector",
+    "CommandCredentialAccessDetector",
     "SecretInOutputDetector",
     "CredentialExfiltrationDetector",
     "SecretLeakScanner",
@@ -67,6 +69,7 @@ def get_all_security_detectors():
     return [
         # Credentials
         CredentialAccessDetector(),
+        CommandCredentialAccessDetector(),
         SecretInOutputDetector(),
         CredentialExfiltrationDetector(),
         SecretLeakScanner(),
