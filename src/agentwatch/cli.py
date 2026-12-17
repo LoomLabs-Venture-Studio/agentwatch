@@ -602,8 +602,8 @@ def check(
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _check_no_data_json if json_output else None, note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run checks over the whole session
@@ -619,8 +619,8 @@ def check(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _check_no_data_json if json_output else None, note)
     ledger_summary = _ledger_summary(log, actions)  # informational: never scored
 
     # Suppressed security findings stay in the output but are not scored.
@@ -892,6 +892,35 @@ def _check_json(report, efficiency, warnings, buffer, note, goal_alignment=None)
     output["efficiency"] = efficiency.to_dict()
     output["goal_alignment"] = goal_alignment.to_dict() if goal_alignment else None
     output["waste"] = _waste(warnings, buffer.stats)
+    return output
+
+
+def _no_data(message: str, json_payload=None, note: str | None = None) -> NoReturn:
+    """Nothing to scan: *message* on stderr, exit 3. With --json,
+    *json_payload*(message, note) is printed too, so a `jq` pipeline gets a
+    JSON object rather than empty input."""
+    click.echo(message, err=True)
+    if json_payload is not None:
+        click.echo(json.dumps(json_payload(message, note), indent=2))
+    sys.exit(EXIT_NO_DATA)
+
+
+def _check_no_data_json(message: str, note: str | None) -> dict:
+    """`check --json` keys for an empty scan. Scores are null, not the
+    100 an empty scan would compute, and `error` says why (the wording
+    `visual` already uses)."""
+    buffer = ActionBuffer()
+    output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
+                         buffer, note)
+    output.update(overall_score=None, status=None, categories={}, efficiency=None,
+                  ledger_summary=None, error=message)
+    return output
+
+
+def _security_no_data_json(message: str, note: str | None) -> dict:
+    """`security-scan --json` keys for an empty scan; see _check_no_data_json."""
+    output = _security_json([], ActionBuffer(), note)
+    output.update(security_score=None, status=None, error=message)
     return output
 
 
@@ -1919,8 +1948,8 @@ def security_scan(
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _security_no_data_json if json_output else None, note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
@@ -1935,8 +1964,8 @@ def security_scan(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _security_no_data_json if json_output else None, note)
 
     # Suppressed findings stay in the output but are not scored.
     supp, outcome = _suppress_step(log, actions, all_warnings, no_suppress)

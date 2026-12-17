@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `check --json` and `security-scan --json` (and agentguard's `check`/`scan`) print a JSON
+  object when there is nothing to scan (no log found, or a log with no actions), instead of
+  empty stdout: the same keys as a real scan, with `overall_score`/`security_score` and
+  `status` null (not the 100 an empty scan computes) and `error` giving the reason. The exit
+  code stays 3 and the message is still on stderr.
 - `--siem-log` is checked before anything runs, in `check`, `security-scan`, `watch` and
   `watch-all` (and agentguard's aliases): without the `siem` extra they stop with the
   `pip install "agentwatch-monitor[siem]"` message and exit 1; a file that can't be written

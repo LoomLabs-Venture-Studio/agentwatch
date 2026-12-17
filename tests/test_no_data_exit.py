@@ -6,6 +6,7 @@ warning / at-risk result, so a CI gate couldn't tell them apart.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -69,11 +70,56 @@ def test_check_security_empty_log_exits_3(empty_log):
     assert r.exit_code == EXIT_NO_DATA, r.output
 
 
-@pytest.mark.parametrize("command", ["check", "security-scan", "tools"])
-def test_json_empty_log_exits_3_and_prints_nothing(empty_log, command):
-    r = CliRunner().invoke(cli, [command, "--log", str(empty_log), "--json"])
+def test_tools_json_empty_log_exits_3_and_prints_nothing(empty_log):
+    r = CliRunner().invoke(cli, ["tools", "--log", str(empty_log), "--json"])
     assert r.exit_code == EXIT_NO_DATA
     assert r.stdout == ""  # the message is on stderr; no JSON was ever printed
+
+
+def _strict_json(text: str) -> dict:
+    """json.loads that refuses NaN/Infinity (not valid JSON)."""
+    def refuse(name):
+        raise ValueError(f"non-JSON constant {name}")
+
+    return json.loads(text, parse_constant=refuse)
+
+
+def _scan_keys(command: list[str]) -> set[str]:
+    """Top-level JSON keys of a real (non-empty) scan."""
+    r = CliRunner().invoke(cli, [*command, "--log", str(CLEAN), "--json"])
+    assert r.exit_code in (0, 1, 2), r.output
+    return set(_strict_json(r.stdout))
+
+
+# check --security --json adds `suppressions` on a real scan; not for nothing.
+_JSON_COMMANDS = [["check"], ["check", "--security"], ["security-scan"]]
+
+
+@pytest.mark.parametrize("command", _JSON_COMMANDS, ids=" ".join)
+def test_json_empty_log_prints_json_and_exits_3(empty_log, command):
+    r = CliRunner().invoke(cli, [*command, "--log", str(empty_log), "--json"])
+    assert r.exit_code == EXIT_NO_DATA
+    out = _strict_json(r.stdout)
+    assert out["error"] == "No actions found in log file"
+    assert "No actions found in log file" in r.stderr
+    assert out["warnings"] == [] and out["status"] is None
+    score = "security_score" if command == ["security-scan"] else "overall_score"
+    assert out[score] is None  # not the 100 an empty scan would compute
+    assert set(out) == (_scan_keys(command) - {"suppressions"}) | {"error"}
+
+
+@pytest.mark.parametrize("command", _JSON_COMMANDS, ids=" ".join)
+def test_json_no_log_prints_json_and_exits_3(empty_home, command):
+    r = CliRunner().invoke(cli, [*command, "--json"])
+    assert r.exit_code == EXIT_NO_DATA, r.output
+    out = _strict_json(r.stdout)
+    assert out["error"].startswith("No log files found")
+
+
+def test_agentguard_scan_json_empty_log_prints_json(empty_log):
+    r = CliRunner().invoke(_build_guard_cli(), ["scan", "--log", str(empty_log), "--json"])
+    assert r.exit_code == EXIT_NO_DATA
+    assert _strict_json(r.stdout)["security_score"] is None
 
 
 def test_subagents_json_no_log_exits_3(empty_home):

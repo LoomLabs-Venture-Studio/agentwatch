@@ -335,4 +335,6 @@ file that can't be written (checked before the scan starts).
   run: agentwatch check --security --log agent-session.jsonl
 ```
 
-Add `--json` to get a machine-readable report alongside the exit code.
+Add `--json` to get a machine-readable report alongside the exit code. When
+there's nothing to scan, `check --json` and `security-scan --json` still print
+a JSON object: the scores and `status` are `null` and `error` says why.
