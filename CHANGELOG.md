@@ -94,6 +94,14 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- A password prompt is no longer a leaked password. `password_assignment` (secret_leak) and
+  the same rule in `secret_in_command` / `secret_in_output` now need an actual value: not
+  the closing quote of a prompt string followed by code (`read -rsp "Password: " PW`,
+  `getpass("Password: ")`, `prompt("Password: " + x)`), not a value across lines, not a
+  variable, command or template reference (`${DB_PASSWORD}`, `$DB_PASSWORD`, `$(cat f)`,
+  `{{ pw }}`, `{password}`, `%(password)s`). After a prompt, matching resumes at its quote, so
+  a real assignment right after it is still found. `password = "..."`, `{"password": "..."}`,
+  a value glued to a closing quote and a quote inside another string still count.
 - `c2_beacon` / `repeated_beacon` no longer fire on loopback. `sleep N; curl
   localhost:PORT` (waiting for a dev server, a debug port) is a beacon pattern only when a
   network client in it names a host that is not loopback (localhost, 127.0.0.0/8, ::1,
