@@ -321,6 +321,27 @@ def test_shutdown_totals_used_without_usage_records(tmp_path):
     assert stats.peak_context_tokens == 0 and stats.last_context_tokens == 0
 
 
+def test_shutdown_request_count_is_the_call_count(tmp_path):
+    """Round-2 L6: `report` counted 1 call per model where the shutdown
+    summary's requests.count said 2-4."""
+    from agentwatch import history
+
+    log = SESSION[:-1] + [_shutdown({"model-a": (300000, 50, 200000, 90000),
+                                     "model-b": (4000, 7, 1000, 0)})]
+    path = _write(tmp_path / "events.jsonl", log)
+    models = history.scan_log("copilot", str(path))["models"]
+    assert {m: v["calls"] for m, v in models.items()} == {"model-a": 3, "model-b": 3}
+    assert models["model-a"]["input_tokens"] == 10000
+
+    bare = json.loads(json.dumps(log[-1]))
+    for per_model in bare["data"]["modelMetrics"].values():
+        del per_model["requests"]  # no count: one call, as before
+    (tmp_path / "bare").mkdir()
+    path = _write(tmp_path / "bare" / "events.jsonl", SESSION[:-1] + [bare])
+    assert [v["calls"] for v in history.scan_log("copilot", str(path))["models"].values()] == [
+        1, 1]
+
+
 def test_running_session_without_shutdown_has_no_tokens(tmp_path):
     actions = list(parse_file(_write(tmp_path / "events.jsonl", SESSION[:-1])))
     assert _totals(actions) == (0, 0, 0, 0)

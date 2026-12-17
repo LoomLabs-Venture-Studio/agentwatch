@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -209,6 +210,11 @@ def test_plugin_and_marketplace_manifests():
     for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         assert "agentwatch hook" in hooks[event][0]["hooks"][0]["command"]
     assert (plugin_dir / "skills" / "agentwatch-scrub" / "SKILL.md").is_file()
+    # The plugin ships with the package: same version (round-2 L7).
+    project = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
+    assert manifest["version"] == project["version"]
+    for feature in ("guard", "Loop breaker", "Spend caps", "alerts", "PATH", "scrub"):
+        assert feature in manifest["description"]
 
 
 def _repeat_error(tmp_path: Path, error: str, n: int = 8, command: str = "pytest",

@@ -2264,8 +2264,8 @@ def stats(
 
         ids = sorted({p.stem for p in find_session_logs(session_id)})
         if not ids:
-            click.echo(f"No session matching {session_id} found.", err=True)
-            sys.exit(1)
+            _stats_no_data(f"No session matching {session_id} found.",
+                           json_output or fmt == "json")
         if len(ids) > 1:
             shown = ", ".join(ids[:5]) + (", ..." if len(ids) > 5 else "")
             raise click.UsageError(
@@ -2277,16 +2277,13 @@ def stats(
 
     if report.message_count == 0:
         if session_id:
-            click.echo(f"Session {session_id} has no messages to count.", err=True)
+            message = f"Session {session_id} has no messages to count."
         elif all_projects:
-            click.echo("No Claude Code session logs found.", err=True)
+            message = "No Claude Code session logs found."
         else:
-            click.echo(
-                "No Claude Code session logs found for this project.\n"
-                "Run from a project directory or use --all for all projects.",
-                err=True,
-            )
-        sys.exit(1)
+            message = ("No Claude Code session logs found for this project.\n"
+                       "Run from a project directory or use --all for all projects.")
+        _stats_no_data(message, json_output or fmt == "json", report)
 
     if json_output or fmt == "json":
         click.echo(json.dumps(report.to_dict(), indent=2))
@@ -2302,6 +2299,19 @@ def stats(
             _print_trivial_list(report, show_prompts=prompts)
     else:
         _print_stats_report(report)
+
+
+def _stats_no_data(message: str, as_json: bool, report=None) -> NoReturn:
+    """Nothing to count: *message* on stderr, exit 1. As JSON, the usual keys
+    (all zero, model null) plus `error`, so a `jq` pipeline gets an object."""
+    click.echo(message, err=True)
+    if as_json:
+        from agentwatch.cc_stats import StatsReport
+
+        output = (report or StatsReport()).to_dict()
+        output.update(model=None, error=message.splitlines()[0])
+        click.echo(json.dumps(output, indent=2))
+    sys.exit(1)
 
 
 def _make_bar(fraction: float, width: int = 40) -> str:
@@ -2986,14 +2996,17 @@ def history():
               help="Only logs written in the last N days")
 @click.option("--include-active", is_flag=True,
               help="Also logs written in the last 60 s (sessions still running)")
-def history_sync(days: float | None, include_active: bool):
-    """Record every agent's sessions (only new or changed logs are read)."""
+@click.option("--full", is_flag=True,
+              help="Re-read every log, changed or not (pruned ones stay out)")
+def history_sync(days: float | None, include_active: bool, full: bool):
+    """Record every agent's sessions (only new or changed logs are read,
+    unless --full)."""
     import time
 
     from agentwatch.history import sync
 
     t = time.perf_counter()
-    counts = sync(_history_db(), days=days, include_active=include_active)
+    counts = sync(_history_db(), days=days, include_active=include_active, full=full)
     click.echo(_sync_line(counts, time.perf_counter() - t))
 
 
@@ -3117,11 +3130,19 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
     if fmt == "csv" and json_output:
         raise click.UsageError("--json and --format csv conflict; pick one")
     fmt = "json" if json_output else fmt
+
+    def no_data(message: str, log_name: str | None) -> NoReturn:
+        def payload(message: str, note: str | None) -> dict:
+            data = build([], log_name or "", with_calls)
+            if log_name is None:
+                data["session"]["log"] = None
+            return {**data, "error": message}
+        _no_data(message, payload if fmt == "json" else None)
+
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            no_data("No log files found. Specify a path with --log", None)
         click.echo(f"Using log: {log}", err=True)
         if note:
             click.echo(note, err=True)
@@ -3131,8 +3152,7 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
     if not actions:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        no_data("No actions found in log file", log.name)
     data = build(actions, log.name, with_calls)
     if fmt == "json":
         click.echo(json.dumps(data, indent=2))
@@ -3181,11 +3201,17 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
 
     from agentwatch import ledger as ledger_mod
 
+    def no_data(message: str) -> NoReturn:
+        """jsonl: one line {"schema", "error"} (never a row: it has no "kind")."""
+        click.echo(message, err=True)
+        if fmt == "jsonl":
+            click.echo(json.dumps({"schema": ledger_mod.SCHEMA, "error": message}))
+        sys.exit(EXIT_NO_DATA)
+
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            no_data("No log files found. Specify a path with --log")
         click.echo(f"Using log: {log}", err=True)
         if note:
             click.echo(note, err=True)
@@ -3195,8 +3221,7 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
     if not actions:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        no_data("No actions found in log file")
     agent = _agent_name(log)
     where = ledger_mod.session_cwd(log, actions, agent)
     source = "the log" if where else None
@@ -3235,13 +3260,15 @@ def subagents(log: Path | None, show_all: bool, active_only: bool, json_output: 
     Exit codes: 0 = done (also when the session has no subagents),
     3 = no log found.
     """
-    from agentwatch.subagents import build, render, session_of
+    from agentwatch.subagents import SCHEMA, build, render, session_of
 
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     (lambda message, note: {"schema": SCHEMA, "session": None, "total": 0,
+                                             "active": 0, "subagents": [], "error": message})
+                     if json_output else None)
         if note:
             click.echo(note, err=True)
     data = build(session_of(log), show_all, active_only)

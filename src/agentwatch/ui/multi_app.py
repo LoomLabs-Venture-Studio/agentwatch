@@ -565,6 +565,10 @@ class MultiAgentWatchApp(App):
             )
         else:
             item = AgentItem(log_path)
+        # --all-logs: no process, so the agent is named from the log path (table,
+        # alerts, SIEM); item.agent_type stays None (no process behind it).
+        adapter = None if proc else adapter_for(log_path)
+        agent_name = adapter.name if adapter else None
         state = self._new_agent_state(
             buffer=ActionBuffer(max_size=2000),
             registry=create_registry(mode="all" if self.security_mode else "health"),
@@ -572,11 +576,10 @@ class MultiAgentWatchApp(App):
             pid=item.pid,
             team_id=item.team_id,
             log_path=log_path,
-            agent_type=item.agent_type,
+            agent_type=item.agent_type or agent_name,
         )
-        if not proc:  # --all-logs: name the agent for the table only (alerts keep None)
-            adapter = adapter_for(log_path)
-            state["agent_name"] = adapter.name if adapter else None
+        if not proc:
+            state["agent_name"] = agent_name
             item.project_name = _project_of(adapter, log_path) if adapter else None
             if state["agent_name"] == "claude-code" and log_path.parent.name == "subagents":
                 item.depth = 1  # <session>/subagents/agent-<id>.jsonl, under <session>.jsonl
@@ -1847,7 +1850,8 @@ class MultiAgentWatchApp(App):
         buffer = agent_data["buffer"]
         stats = buffer.stats
         self.alerter.observe(
-            str(item.log_path), agent_data.get("label") or item.agent_type,
+            str(item.log_path),
+            agent_data.get("label") or item.agent_type or agent_data.get("agent_name"),
             item.project_name or item.log_path.name,
             warnings, report, actions=stats.action_count, cost=stats.estimated_cost,
             # A subagent transcript finishing is not the user's wait.

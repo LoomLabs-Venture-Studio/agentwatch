@@ -281,11 +281,13 @@ the assistant's replies.
 | `history prune --older-than 90d` | Delete sessions last active more than 90 days ago (at least `1d`) |
 | `history path` | Print where the history file is |
 
-`history sync` takes `--days N` (only logs written in the last N days) and
+`history sync` takes `--days N` (only logs written in the last N days),
 `--include-active` (also logs written in the last minute, from sessions still
-running). A pruned session stays out of the history while its log is unchanged;
-if the assistant writes to that log again, the session counts as active and is
-recorded again.
+running) and `--full` (read every log again, even unchanged ones, for example
+after an agentwatch update that fixed a parser; `--days` and `--include-active`
+still apply). A pruned session stays out of the history while its log is
+unchanged, also with `--full`; if the assistant writes to that log again, the
+session counts as active and is recorded again.
 
 ## Secrets and privacy
 
@@ -386,8 +388,12 @@ the
 shows how to install it. The plugin runs the `agentwatch` command, so
 AgentWatch must be on your PATH; when it isn't, the plugin says so in Claude
 Code once a day (where `sh` is available: macOS, Linux, Git Bash on Windows). `guard` and `notify` (except `off`) also say whether the
-plugin looks installed, or "could not confirm" when they can't tell, and warn
-when `agentwatch` is not on your PATH.
+plugin looks installed for Claude Code started in the current folder (a user
+install, or a project or local install for this folder), "hooks disabled" when
+`disableAllHooks` is set in your user settings or this folder's
+`.claude/settings.json` / `settings.local.json`, or "could not confirm" when
+they can't tell (for example an install for another project, or a settings
+file they can't read), and warn when `agentwatch` is not on your PATH.
 
 ### guard
 
