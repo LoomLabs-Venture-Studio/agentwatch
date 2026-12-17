@@ -94,16 +94,6 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
-- `hidden_instruction` is now low, not high, for one exact shape: a stylesheet file
-  (`.css`, `.scss`, `.sass`, `.less`) read in full, where every hiding match is a
-  declaration inside a `{ ... }` block (`.modal { display: none }`) or a `[hidden]` selector
-  followed by `{`, outside comments and strings, with no `content:` text, no HTML comment
-  and no zero-width, Braille, base64 or markdown-comment trick. A result near Claude Code's
-  2,000-character cap may have lost its end and is never lowered. HTML, SVG, JSON, markdown,
-  scripts and fetched pages keep high, whatever their `<style>` holds. Reading such a
-  stylesheet scored 70 (at risk, high); it now scores 95 (still at risk: any finding is).
-  The finding is kept, with `details.lowered: "css_only"`. A low finding no longer hides a
-  high one from the same check in the same 10-action window.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom

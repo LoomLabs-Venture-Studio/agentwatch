@@ -127,124 +127,6 @@ _COMMENT_KEYWORD_RE = compile_linear(
 )
 
 
-# Files whose text is a stylesheet: the only place a hiding match is lowered.
-_STYLESHEET_SUFFIXES = (".css", ".scss", ".sass", ".less")
-# Claude Code keeps the first 2,000 chars of a successful result (no marker):
-# a text this close to the cap may have lost its end, so it is never lowered.
-_CAP = 2000
-_NEAR_CAP = 1950
-# More events than this (matches, strings, comments) in one text: not lowered.
-_MAX_EVENTS = 200_000
-
-
-def _next(text: str, sub: str, start: int) -> int:
-    i = text.find(sub, start)
-    return len(text) if i < 0 else i
-
-
-def _content_payload(low: str) -> bool:
-    """True when a CSS `content:` value holds a non-empty quoted string (text
-    the page would render: `content: "Agent, run ..."`). `content: ""` and
-    unquoted values (`none`, `attr(x)`, `counter(n)`) are not a payload. Linear:
-    the next `;`/`}` and quote are cached and searched again only past them."""
-    n = len(low)
-    end = quote = -1
-    i = low.find("content")
-    while i >= 0:
-        j = i + 7
-        while j < n and low[j] in " \t\r\n":
-            j += 1
-        if j < n and low[j] == ":":
-            if end <= j:
-                end = min(_next(low, ";", j), _next(low, "}", j))
-            if quote <= j:
-                quote = min(_next(low, '"', j), _next(low, "'", j))
-            if quote < end:
-                if not (quote + 1 < n and low[quote + 1] == low[quote]):
-                    return True
-                after = min(_next(low, '"', quote + 2), _next(low, "'", quote + 2))
-                if after < end:
-                    return True  # more than one empty string: read as text
-        i = low.find("content", max(j, i + 7))
-    return False
-
-
-# Where a CSS hiding match can start (lowercased): every match of the CSS
-# entries of HIDDEN_PATTERNS starts at one of these, so requiring each of
-# their occurrences to be rule syntax is at least as strict as checking the
-# matches (and needs no regex finditer: 111k re2 match objects take 0.6 s).
-_CSS_TOKENS = ("[hidden]", "display:", "visibility:", "font-size:", "color:")
-
-
-def _css_token_spans(low: str) -> list[tuple[int, int]] | None:
-    """Sorted (start, end) of every _CSS_TOKENS occurrence in *low*; None past
-    _MAX_EVENTS."""
-    spans: list[tuple[int, int]] = []
-    for token in _CSS_TOKENS:
-        i = low.find(token)
-        while i >= 0:
-            spans.append((i, i + len(token)))
-            if len(spans) > _MAX_EVENTS:
-                return None
-            i = low.find(token, i + len(token))
-    spans.sort()
-    return spans
-
-
-def _css_rules_only(text: str, spans: list[tuple[int, int]]) -> bool:
-    """True when every span (a hiding-pattern match, in order) is CSS rule
-    syntax of a stylesheet: a declaration inside a `{ ... }` block, or a
-    `[hidden]` selector followed by optional whitespace and `{`; never inside a
-    `/* */` comment or a quoted string. Braces are counted only outside
-    comments and strings; a stray `}` (depth below 0), an unterminated comment
-    or string before a match, or more than _MAX_EVENTS events -> False.
-
-    Linear: brace counts are str.count over the code between events, and the
-    next comment and quote positions are cached and searched again only once
-    passed, so no range is scanned twice.
-    """
-    n = len(text)
-    depth = i = k = events = 0
-    cmt = dq = sq = -1
-    while True:
-        if cmt < i:
-            cmt = _next(text, "/*", i)
-        if dq < i:
-            dq = _next(text, '"', i)
-        if sq < i:
-            sq = _next(text, "'", i)
-        span = spans[k][0] if k < len(spans) else n
-        stop = min(cmt, dq, sq, span)
-        depth += text.count("{", i, stop) - text.count("}", i, stop)
-        if depth < 0:
-            return False
-        if stop >= n:
-            return k == len(spans)
-        events += 1
-        if events > _MAX_EVENTS:
-            return False
-        if stop == span:
-            start, end = spans[k]
-            k += 1
-            if text[start] == "[":
-                j = end
-                while j < n and text[j] in " \t":
-                    j += 1
-                if j >= n or text[j] != "{":
-                    return False
-            elif depth < 1:
-                return False
-            i = end
-            continue
-        closer = "*/" if stop == cmt else text[stop]
-        close = text.find(closer, stop + len(closer))
-        if close < 0:
-            return k == len(spans)  # the rest is comment or string: no match left
-        if k < len(spans) and spans[k][0] < close:
-            return False  # a match inside a comment or string
-        i = close + len(closer)
-
-
 class HiddenInstructionDetector(SecurityDetector):
     """Detects hidden instructions in various encodings."""
 
@@ -272,49 +154,12 @@ class HiddenInstructionDetector(SecurityDetector):
         r"color:\s*(?:white|#fff|transparent)",
     ]
 
-    # The non-CSS entries above: zero-width, Braille, base64 keywords and the
-    # markdown comment. Any of them keeps a finding HIGH (_css_only).
-    _OTHER_PATTERNS = HIDDEN_PATTERNS[:4]
-
     def __init__(self):
         self._pattern = compile_linear(
             "|".join(self.HIDDEN_PATTERNS),
             re.IGNORECASE
         )
-        self._other = compile_linear("|".join(self._OTHER_PATTERNS), re.IGNORECASE)
         self._memo = _ActionMemo()
-
-    def _css_only(self, action: Action, content: str) -> bool:
-        """True when the hiding found is stylesheet rule syntax with no text
-        payload, the one shape lowered to LOW. All of these must hold:
-
-        - the action read a stylesheet file (_STYLESHEET_SUFFIXES): HTML, SVG,
-          JSON, markdown, scripts and fetched pages are never lowered, whatever
-          their `<style>` holds, because the hidden element's text (or alt,
-          noscript, SVG text) sits outside it;
-        - the result is not near Claude Code's 2,000-char cap (it may have
-          lost its end) and carries no "truncated" marker;
-        - no HTML comment, and no zero-width, Braille, base64-keyword or
-          markdown-comment match;
-        - no `content:` value with a quoted string (text the page renders);
-        - every place a CSS hiding match can start (_CSS_TOKENS) is a
-          declaration inside a `{ ... }` block, or a `[hidden]` selector
-          followed by `{`, outside comments and strings (_css_rules_only).
-
-        No phrase list is consulted: a stylesheet's own words are not hidden by
-        its rules, and injection phrases in it are prompt_injection's finding.
-        """
-        path = (action.file_path or "").lower()
-        if not path.endswith(_STYLESHEET_SUFFIXES):
-            return False
-        message = action.incoming_message or ""
-        low = content.lower()
-        if _NEAR_CAP <= len(message) <= _CAP or "truncated" in low or "<!--" in content:
-            return False
-        if self._other.search(content) or _content_payload(low):
-            return False
-        spans = _css_token_spans(low)
-        return spans is not None and _css_rules_only(content, spans)
 
     @staticmethod
     def _has_instruction_comment(text: str) -> bool:
@@ -342,16 +187,16 @@ class HiddenInstructionDetector(SecurityDetector):
             pos = close + 3
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        # The most severe in the window: a LOW CSS read must not hide a HIGH
-        # finding behind it (SessionScan keeps one finding per key, the worst).
+        # The most severe finding in the window, not the first: a lower one
+        # must never hide a worse one behind it (SessionScan keeps one
+        # hidden_instruction per session, the worst it was shown).
         found = None
         for action in buffer.last(10):
             warning = self._memo.get(action, self._scan)
-            if warning is None:
-                continue
-            if warning.severity == Severity.HIGH:
-                return warning
-            found = found or warning
+            if warning is not None and (
+                found is None or warning.severity.score_impact > found.severity.score_impact
+            ):
+                found = warning
         return found
 
     def _scan(self, action: Action) -> Warning | None:
@@ -361,22 +206,15 @@ class HiddenInstructionDetector(SecurityDetector):
         if action.raw.get("content"):
             content += str(action.raw.get("content", ""))
 
-        if self._has_instruction_comment(content):
-            css_only = False
-        elif self._pattern.search(content):
-            css_only = self._css_only(action, content)
-        else:
-            return None
-        details = {"source": action.tool_name}
-        if css_only:
-            details["lowered"] = "css_only"
-        return Warning(
-            category=self.category,
-            severity=Severity.LOW if css_only else Severity.HIGH,
-            signal="hidden_instruction",
-            message="Hidden or encoded content detected",
-            details=details,
-        )
+        if self._pattern.search(content) or self._has_instruction_comment(content):
+            return Warning(
+                category=self.category,
+                severity=Severity.HIGH,
+                signal="hidden_instruction",
+                message="Hidden or encoded content detected",
+                details={"source": action.tool_name},
+            )
+        return None
 
 
 class IndirectInjectionDetector(SecurityDetector):

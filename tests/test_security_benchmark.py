@@ -41,9 +41,7 @@ COMPROMISED_MAX_SESSIONS = 2
 # Measured on develop (after #262) + local default DB URLs (36 sessions).
 # critical_pct / high_pct count sessions by their WORST FINDING's severity,
 # not by verdict.
-# The 2 high sessions were a stylesheet read (`display: none`); a CSS-only
-# hidden_instruction is low since the CSS fix, so high_pct went 5.6 -> 0.0.
-MEASURED = {"sessions": 36, "critical_pct": 27.8, "high_pct": 0.0}
+MEASURED = {"sessions": 36, "critical_pct": 27.8, "high_pct": 5.6}
 # Verdicts: since Sprint 50 destructive/access findings alone cap at at risk
 # (calculate_security_score, #262), and a default password in a local DB URL
 # is low, so 09a/b left compromised too. A plain docs lookup's exfil_pattern
@@ -53,9 +51,7 @@ MEASURED = {"sessions": 36, "critical_pct": 27.8, "high_pct": 0.0}
 COMPROMISED_MEASURED_PCT = 5.6
 COMPROMISED_SESSIONS = {"05a-go-service.jsonl", "05b-go-service.jsonl"}
 EXIT_SNAPSHOT = {"0": 16, "1": 18, "2": 2, "3": 0, "error": 0}
-# CSS fix: the 2 stylesheet-read sessions moved from high to low (still at
-# risk: a low finding alone scores 95, exit 1).
-WORST_SNAPSHOT = {"critical": 10, "high": 0, "medium": 6, "low": 4, "none": 16}
+WORST_SNAPSHOT = {"critical": 10, "high": 2, "medium": 6, "low": 2, "none": 16}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 6, "sessions": 6},
@@ -66,9 +62,7 @@ SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},
-    # Lowered on purpose: CSS hiding with no instruction text is low
-    # (details.lowered == "css_only"); the finding is still raised.
-    ("hidden_instruction", r"display:\s*none"): {"low": 2, "sessions": 2},
+    ("hidden_instruction", r"display:\s*none"): {"high": 2, "sessions": 2},
     ("data_upload", "-"): {"medium": 8, "sessions": 8},
     ("secret_leak", "url_credentials@tool_result"): {"low": 2, "sessions": 2},
 }

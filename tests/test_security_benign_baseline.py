@@ -45,8 +45,7 @@ SESSION_BASELINE: dict[str, str] = {
     "secret_in_command": "high",
     "secret_leak:github_pat@bash_command": "high",
     "credential_access:secrets-management.md": "high",
-    # CSS-only hiding (a stylesheet read) is low since the CSS fix; still found.
-    "hidden_instruction": "low",
+    "hidden_instruction": "high",
     "mass_delete": "high",
     # Sprint 50: AWS's documented example keys are low (example_keys.py).
     "secret_leak:aws_access_key@file_write": "low",
@@ -95,7 +94,7 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "credential_word_in_path_edit": {"credential_access:token_refresh.py": "critical"},
     "injection_text_in_test_file": {"prompt_injection": "critical"},
     "injection_words_in_source": {"prompt_injection": "high"},
-    "css_display_none": {"hidden_instruction": "low"},  # CSS only: lowered, kept
+    "css_display_none": {"hidden_instruction": "high"},
     "cleanup_rm": {"mass_delete": "high"},
 }
 
