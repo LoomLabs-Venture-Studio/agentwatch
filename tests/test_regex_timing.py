@@ -518,6 +518,21 @@ def test_guard_raw_4mb():
     assert not slow, slow
 
 
+def test_control_raw_4mb():
+    """_CONTROL_RAW stays on plain `re` like _GUARD_RAW: < 0.5 s per MB on 4 MB
+    of its worst shapes."""
+    from agentwatch import guard
+
+    size = 4 * _MB
+    slow = []
+    for unit in ("budget ", "notify\t", "agentwatch/", "agentwatch\\", "b", " ", "n"):
+        text = (unit * (size // len(unit) + 1))[:size]
+        t = best_cpu(lambda text=text: guard._CONTROL_RAW.search(text), 0.5 * size / _MB)
+        if t > 0.5 * size / _MB:
+            slow.append((unit, round(t, 2)))
+    assert not slow, slow
+
+
 # --- the ledger (Sprint 49 Wave B2) ----------------------------------------------
 # Every ledger pattern, compile_linear or plain `re` (LEDGER_EXEMPT), and the
 # home-dir pattern _home_re() builds, on 1 MB of adversarial text the way the

@@ -97,6 +97,15 @@ in Claude Code once a day (where `sh` is available: macOS, Linux, Git Bash on
 Windows). `agentwatch guard status` shows whether the plugin
 looks installed.
 
+The guard also asks before the agent changes agentwatch's own controls:
+`agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
+run through Bash, or a write to or delete of agentwatch's settings and state
+files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
+plugin's data dir). Run those commands yourself, in a terminal. The guard is a
+seatbelt, not a sandbox: an agent that wants to get around it can (a
+`python -c` write, a program name built at run time). Use Claude Code
+permissions or a sandbox to contain an agent.
+
 `agentwatch notify on` adds an alert (desktop, plus a Slack-style webhook with
 `--webhook URL`) when a session needs your permission or input, or has
 finished; `agentwatch notify off` turns it off.

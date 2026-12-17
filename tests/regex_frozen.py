@@ -274,6 +274,15 @@ GUARD_PATTERNS = {
 
 GUARD_REWRITTEN = {"_DIRECTIVE", "_OPT_I", "_OPT_N", "_OPT_S", "_OPT_C"}
 
+# Guard patterns added after develop @ 55621d4 (not develop's, so not in the
+# differential's pattern pairs): held exactly as written here.
+GUARD_ADDED = {
+    # The self-tamper fix: _GUARD_RAW's sibling for the other controls (plain
+    # `re`, GUARD_EXEMPT).
+    '_CONTROL_RAW': ('budget\\s+(?:off|set)\\b|notify\\s+o(?:n|ff)\\b'
+                     '|agentwatch[/\\\\]+coach\\b', 2),
+}
+
 # Sprint 49 Wave B2: every regex the ledger compiles or calls inline, as on
 # develop @ 55a1792 (tests/ledger_develop.py is that ledger.py, verbatim),
 # keyed by the constant that holds it now (inline calls hoisted; the two

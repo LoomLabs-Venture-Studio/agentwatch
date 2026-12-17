@@ -472,7 +472,9 @@ def _guard(payload: dict) -> str | None:
     from agentwatch.guard import check
 
     name = payload["tool_name"]
-    reason = check(name, payload.get("tool_input")) if isinstance(name, str) else None
+    cwd = payload.get("cwd")
+    reason = check(name, payload.get("tool_input"),
+                   cwd if isinstance(cwd, str) else None) if isinstance(name, str) else None
     if reason is None:
         return None
     return json.dumps({"hookSpecificOutput": {
