@@ -405,6 +405,9 @@ def test_headless_line_names_the_session():
     ("/c/rollout-2026-10-09T10-00-00-0199aa11-2222-7333-8444-555566667777.jsonl", "0199aa11"),
     ("/h/.local/share/opencode/opencode.db#ses_abc123", "ses_abc123"),
     ("/x/chat-history.md", "chat-history"),
+    # a subagent row: its own agent id, not the parent session's UUID (#314 QA)
+    ("/p/-w/19fb9a39-1875-4dbb-a28e-cc9d19f6c451/subagents/agent-a200dee10417eb7ac.jsonl",
+     "agent-a200dee1"),
 ])
 def test_short_id(session, want):
     assert alerts.short_id(session) == want

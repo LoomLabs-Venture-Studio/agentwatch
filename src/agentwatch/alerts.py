@@ -235,8 +235,14 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def short_id(session: str) -> str:
     """A short id for a session key (its log path, or `<db>#<session id>`):
-    the first 8 hex of the last UUID in it (Claude Code, Codex, Copilot), else
-    its file stem or the part after `#`, cleaned and cut to 16 characters."""
+    a Claude Code subagent's own agent id (`.../subagents/agent-<id>.jsonl`:
+    `agent-` + its first 8, never its parent session's UUID in the path),
+    else the first 8 hex of the last UUID in it (Claude Code, Codex,
+    Copilot), else its file stem or the part after `#`, cleaned and cut to
+    16 characters."""
+    stem = re.split(r"[/\\]", session)[-1].rsplit(".", 1)[0]
+    if stem.startswith("agent-") and len(stem) > 6:
+        return one_line(stem[:14], 16)
     found = _UUID.findall(session)
     if found:
         return found[-1][:8].lower()

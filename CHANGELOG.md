@@ -104,8 +104,8 @@ numbers refer to the GitHub repository.
   summary lines use `:` instead of `—`. A warning's own message text is printed as the
   detector wrote it (round-2 sweep L10).
 - `watch-all --headless` lines name their session by a short id after the project
-  (`Claude Code · proj (7c76a1b2) [loop] ...`: the first 8 hex of the session's UUID, else
-  its file stem or OpenCode session id), so several sessions in one project can be told
+  (`Claude Code · proj (7c76a1b2) [loop] ...`: the first 8 hex of the session's UUID; a
+  subagent row its own `agent-<first 8>`; else its file stem or OpenCode session id), so several sessions in one project can be told
   apart, and a warning that escalates (same finding, higher severity, e.g. prompt_injection
   MEDIUM then CRITICAL) is printed once more (sweep D).
 - `visual`: each running agent's card shows its security verdict and score, and
