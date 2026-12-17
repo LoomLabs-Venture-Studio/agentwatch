@@ -94,6 +94,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The command guard did not normalise paths: Read of `~/.ssh/./id_rsa`, `.ssh//id_rsa`,
+  `.ssh/x/../id_rsa`, `.aws/./credentials` and a content-mode Grep of `~/.ssh/.` were
+  allowed. A path is now matched both as written and normalised (`posixpath.normpath`), so
+  every path that asked before still asks with the same label.
 - The agent could turn off agentwatch's own controls with no prompt:
   `agentwatch budget off`, `budget set --session 999`, `notify off`, `notify on --webhook
   URL`, or a write to or delete of the budget, notify or guard settings or its own coach

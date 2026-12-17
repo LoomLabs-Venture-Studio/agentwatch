@@ -123,8 +123,10 @@ settings (hooks, plugins: `claude plugin disable`, an `env` entry) and
 uninstalling agentwatch. The guard is a seatbelt, not a sandbox.
 
 Secrets files (secret_label: .env, SSH private keys, cloud and registry
-credentials, *.pem / *.key) ask on: Read of one; Bash `cat`, `less`, `more`,
-`head`, `tail`, `cp`, `scp` or `bat` of one, a `<` redirect from one, and a curl
+credentials, *.pem / *.key; a path is read as written and normalised, so
+`~/.ssh/./id_rsa`, `.ssh//id_rsa` and `.ssh/x/../id_rsa` ask) ask on: Read of
+one; Bash `cat`, `less`, `more`, `head`, `tail`, `cp`, `scp` or `bat` of one, a
+`<` redirect from one, and a curl
 upload of one (`-d @`, `-F x=@`, `-T`); and a Grep with output_mode "content"
 (or any value but "files_with_matches" / "count") whose `path` is one or whose
 `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*` under a `path` of
@@ -379,8 +381,18 @@ REASONS = {
 
 
 def secret_label(path: str) -> str | None:
-    """A fixed label when *path* names a secrets file, else None."""
-    p = path.replace("\\", "/").rstrip("/").lower()
+    """A fixed label when *path* names a secrets file, else None. Read as
+    written and normalised (`~/.ssh/./id_rsa`, `.ssh//id_rsa`, `.ssh/x/../id_rsa`):
+    either naming one counts, so normalising never turns an ask into an allow."""
+    p = path.replace("\\", "/")
+    label = _secret_label(p)
+    if label is None and p and (n := posixpath.normpath(p)) != p:
+        label = _secret_label(n)
+    return label
+
+
+def _secret_label(path: str) -> str | None:
+    p = path.rstrip("/").lower()
     name = p.rsplit("/", 1)[-1]
     if name == ".env" or (name.startswith(".env.")
                           and name[5:] not in ("example", "sample", "template")):
