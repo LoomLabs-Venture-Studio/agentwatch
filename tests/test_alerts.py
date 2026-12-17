@@ -859,4 +859,5 @@ async def test_headless_engine_smoke(tmp_path, monkeypatch):
                 break
     assert any("[loop]" in line for line in lines)
     assert any("[privilege_escalation]" in line for line in lines)
-    assert sent == ["agentwatch: s1.jsonl — privilege escalation"]
+    # --all-logs: the agent comes from the log path (round-2 L5)
+    assert sent == ["agentwatch: Claude Code · s1.jsonl — privilege escalation"]

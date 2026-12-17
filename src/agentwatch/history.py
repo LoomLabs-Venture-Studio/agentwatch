@@ -121,6 +121,12 @@ _MIGRATIONS: list[list[str]] = [[
         mtime_ns INTEGER NOT NULL
     )""",
 ], [
+    # Parser fixes since (Copilot CLI tokens, Gemini/Cline model, Claude Code
+    # call-started records counted twice): re-read every log once, as
+    # migration 2 did. Pruned logs have no row, so they stay out; a row whose
+    # log is gone keeps its numbers.
+    "UPDATE sessions SET size = -1",
+], [
     # A Claude Code subagent log is now stored under its parent session's id
     # (it was `agent-<id>`): re-read those rows on the next sync.
     "UPDATE sessions SET size = -1 WHERE agent = 'claude-code' AND session_id LIKE 'agent-%'",
@@ -380,7 +386,7 @@ class _Tap:
                 "cache_write_1h_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0,
                 "cache_saved_usd": 0.0,
             })
-            m["calls"] += 1
+            m["calls"] += max(a.api_calls, 1)  # a session total covers several
             m["input_tokens"] += a.tokens_in
             m["output_tokens"] += a.tokens_out
             m["cache_write_tokens"] += a.cache_creation_tokens
@@ -527,6 +533,7 @@ def sync(
     days: float | None = None,
     include_active: bool = False,
     now: float | None = None,
+    full: bool = False,
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
     """Bring the store up to date with every agent's logs on disk.
@@ -536,8 +543,9 @@ def sync(
     findings replaced (first_seen kept). Logs written in the last ACTIVE_S
     seconds wait unless *include_active*; *days* skips logs not written in
     that many days; a log `prune` removed is skipped until it changes.
-    *progress*(done, total) is called once the logs to read are known and
-    after each one is stored. Returns counts.
+    *full* re-reads every log, changed or not (after a parser fix); the
+    other rules still apply. *progress*(done, total) is called once the
+    logs to read are known and after each one is stored. Returns counts.
     """
     from agentwatch.agents import ADAPTERS
 
@@ -570,7 +578,7 @@ def sync(
                 counts["older"] += 1
             elif tomb and tomb[1] == st.st_mtime_ns and tomb[0] in (st.st_size, -1):
                 counts["pruned"] += 1
-            elif known.get(h) == (st.st_size, st.st_mtime_ns):
+            elif not full and known.get(h) == (st.st_size, st.st_mtime_ns):
                 counts["unchanged"] += 1
             elif not include_active and now - st.st_mtime < ACTIVE_S:
                 counts["active"] += 1

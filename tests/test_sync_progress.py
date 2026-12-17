@@ -25,7 +25,7 @@ def test_sync_reports_progress(env):  # noqa: F811
 
 
 def _fake_sync(total):
-    def sync(conn, days=None, include_active=False, now=None, progress=None):
+    def sync(conn, days=None, include_active=False, now=None, full=False, progress=None):
         for done in range(total + 1):
             if progress is not None:
                 progress(done, total)

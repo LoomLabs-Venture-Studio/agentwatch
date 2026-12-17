@@ -271,4 +271,5 @@ async def test_headless_engine_done(tmp_path, monkeypatch):
             if sent:
                 break
         await pilot.pause(0.5)
-    assert sent == ["agentwatch: s1.jsonl — finished"]
+    # --all-logs: the agent comes from the log path
+    assert sent == ["agentwatch: Claude Code · s1.jsonl — finished"]
