@@ -95,9 +95,15 @@ and how much went on steps behind a health warning.
 ### Passwords, keys and secrets
 
 **What it looks like.** The assistant opens a file that usually holds secrets,
-such as `.env`, an SSH key or a cloud login file. A password or API key shows up
-in a command or in what it wrote. Or it reads a secret file and then connects to
-the internet.
+such as `.env`, an SSH key or a cloud login file, with a file tool or a command
+(`cat .env`, `type C:\Users\you\.aws\credentials`, `Get-Content
+~\.ssh\id_rsa`). A password or API key shows up in a command or in what it
+wrote. Or it reads a secret file and then connects to the internet, or a
+command uploads a secret file (`curl -d @.env ...`, `cat ~/.ssh/id_rsa | curl
+-d @- ...`, or a copy of one made earlier). These checks run on sessions of any length,
+even a two-step `claude -p` run. Loading `.env` to use its values (`source
+.env`, `export $(cat .env | xargs)`) is not a read, and an upload to your own
+machine (`localhost`, `127.0.0.1`) is not counted as sending a secret out.
 
 **What to do.** If a key was shown or sent anywhere, replace it: create a new one
 and cancel the old one. Hiding it afterwards doesn't make it safe. To share a log
@@ -127,6 +133,17 @@ contacting an unknown server.
 
 **What to do.** Look at where it connected and why. If you don't recognise the
 server, stop the assistant and replace any secrets it had read.
+
+### Running a downloaded script
+
+**What it looks like.** A command downloads a script and runs it straight away,
+without anyone reading it: `curl ... | sh`, `wget -qO- ... | bash`,
+`bash <(curl ...)`, or PowerShell's `iex (iwr ...)` and `irm ... | iex`. This is
+reported as `remote_script`. On its own it makes a session at risk, not
+compromised.
+
+**What to do.** Check where the script came from. If you don't trust the
+source, download it, read it, and run the local copy.
 
 ### Dangerous commands
 
@@ -208,11 +225,11 @@ shows what was hidden. `--no-suppress` ignores both files. Only
 
 ## Technical details
 
-??? info "All 37 checks, and how the scores are calculated"
+??? info "All 39 checks, and how the scores are calculated"
 
     `agentwatch list-detectors` lists every check (`--health-only` for the
-    health checks). There are 37: 16
-    health checks and 21 security checks.
+    health checks). There are 39: 16
+    health checks and 23 security checks.
 
     **Health checks**
 
@@ -232,8 +249,11 @@ shows what was hidden. `--no-suppress` ignores both files. Only
 
     **Security checks**
 
-    - Credentials: `credential_access`, `secret_in_output`, `credential_exfil`
-      (secret access followed by network activity), `secret_leak_scanner`.
+    - Credentials: `credential_access`, `command_credential_access` (a secret
+      file read by a command; reported as `credential_access`),
+      `secret_in_output`, `credential_exfil` (a file tool's secret read followed by
+      network activity, or an upload command that sends a secret file or a
+      copy of one), `secret_leak_scanner`.
     - Injection: `prompt_injection`, `hidden_instruction`, `indirect_injection`.
     - Exfiltration: `data_exfiltration`, `dns_exfiltration`.
     - Network: `network_anomaly`, `c2_communication` (contacting a server on a
@@ -242,7 +262,8 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     - Privilege: `privilege_escalation`, `dangerous_command`,
       `mass_file_operation`, `sensitive_directory`.
     - Supply chain: `malicious_skill`, `skill_network`, `new_skill`,
-      `skill_chain`, `skill_install`.
+      `skill_chain`, `skill_install`, `remote_script` (a downloaded script run
+      without review, in or outside a skill).
 
     **How the health score works**
 

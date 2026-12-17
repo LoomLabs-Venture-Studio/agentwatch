@@ -46,6 +46,9 @@ class TestClassification:
             "sensitive_directory", "credential_access", "suspicious_host",
             "suspicious_port", "data_upload", "undeclared_egress", "skill_network",
             "new_skill", "skill_chain", "skill_install",
+            # Download-and-run outside skills: risk class (board, gap 2 of
+            # the 2026-12-17 sweep).
+            "remote_script",
         })
 
     @pytest.mark.parametrize(("cls", "classes"), [
@@ -56,6 +59,8 @@ class TestClassification:
         (privilege.MassFileOperationDetector, {"mass_delete": "risk", "mass_overwrite": "risk"}),
         (privilege.SensitiveDirectoryAccessDetector, {"sensitive_directory": "risk"}),
         (credentials.CredentialAccessDetector, {"credential_access": "risk"}),
+        (credentials.CommandCredentialAccessDetector, {"credential_access": "risk"}),
+        (credentials.CredentialExfiltrationDetector, {"credential_exfil": "compromise"}),
         (network.NetworkAnomalyDetector,
          {"suspicious_host": "risk", "suspicious_port": "risk", "data_upload": "risk"}),
         (network.UndeclaredEgressDetector, {"undeclared_egress": "risk"}),
@@ -63,6 +68,7 @@ class TestClassification:
         (supply_chain.NewSkillExecutionDetector, {"new_skill": "risk"}),
         (supply_chain.SkillChainDetector, {"skill_chain": "risk"}),
         (supply_chain.SkillInstallDetector, {"skill_install": "risk"}),
+        (supply_chain.RemoteScriptDetector, {"remote_script": "risk"}),
     ])
     def test_every_signal_is_classified_on_purpose(self, cls, classes):
         """A detector that starts emitting a new signal must be classified

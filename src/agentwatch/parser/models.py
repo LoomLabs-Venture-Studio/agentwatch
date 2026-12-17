@@ -21,6 +21,13 @@ from .security_patterns import (
 )
 
 
+def _command_reads_credentials(command: str) -> bool:
+    # Imported here: the detectors package imports this module.
+    from agentwatch.detectors.security.shell_words import credential_paths_read
+
+    return bool(credential_paths_read(command))
+
+
 class ToolType(Enum):
     """Types of tools an agent can use."""
     READ = "read"
@@ -440,6 +447,10 @@ class ActionBuffer:
         # from `security_patterns.py`, or `Action.is_network` itself for
         # network activity) rather than reimplementing new detection logic.
         if action.file_path and is_credential_like_path(action.file_path):
+            self._stats.credential_accesses += 1
+        elif isinstance(action.command, str) and _command_reads_credentials(action.command):
+            # A shell read (`cat .env`): the same rule as the
+            # command_credential_access detector.
             self._stats.credential_accesses += 1
         if action.command and is_privilege_command(action.command):
             self._stats.privilege_commands += 1

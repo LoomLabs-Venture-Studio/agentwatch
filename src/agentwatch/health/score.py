@@ -563,6 +563,7 @@ SECURITY_RISK_ONLY_SIGNALS: frozenset[str] = frozenset({
     "new_skill",  # new_skill
     "skill_chain",  # skill_chain
     "skill_install",  # skill_install
+    "remote_script",  # remote_script (download-and-run outside skills)
 })
 
 _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}

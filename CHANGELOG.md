@@ -94,6 +94,58 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
+  scored secure or at risk before:
+  - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
+    `type C:\Users\x\.aws\credentials`, `Get-Content ~\.ssh\id_rsa`,
+    `type %USERPROFILE%\.aws\credentials`) is now `credential_access` (high, risk class), from
+    a new `command_credential_access` check. Commands are read as exact words
+    (`detectors/security/shell_words.py`, no regex): the program after wrappers (`sudo`,
+    `xargs`, ...) must read files (`cat`, `less`, `head`, `grep`, `type`, `Get-Content`,
+    `cp`/`scp` sources, a `<` redirect, `$(cat ...)`, ...; a `>`/`>>` target is not a read),
+    and the path must match `is_sensitive_path`, the file tools' rule, so templates
+    (`.env.example`, `.env.local.example`, `config/.env.dist`, `.env.defaults`) count for a
+    command exactly as for Read. `${HOME}`-style names keep their path. Quoted prose (commit messages, `python -c`
+    programs) and data heredoc bodies (`cat > f <<'EOF'`) are not read as commands; text a shell
+    runs (`bash -c '...'`, `ssh host '...'`, a heredoc fed to `bash`) is. A quoted one-line
+    path with spaces stays one path (`type "C:\Users\Jane Doe\.aws\credentials"`). Loading a
+    file into the shell to use its values (`source .env`, `. .env`, `set -a; . .env`, `export
+    $(cat .env | xargs)`, `env $(cat .env) cmd`, `dotenv run --`) is not a read (board,
+    PR #310). The `credential_accesses` counter (`--json` security stats, SIEM summary, TUI)
+    counts these shell reads too.
+  - Download-and-run outside skills (`curl ... | sh`, `wget -qO- ... | bash`, `bash <(curl
+    ...)`, `sh -c "$(curl ...)"`, `iex (iwr ...)`, `irm ... | iex`) is now `remote_script`
+    (high, risk class: at risk alone, never compromised). The verdict is the command guard's
+    own pipe-to-shell answer (`guard.check_command`) and config-scan's PowerShell forms.
+  - `credential_exfil` (critical, compromise class) now also fires on a shell upload (`curl
+    -d/--data*/-F/--form*/-T/--json`, `wget --post-*`, `Invoke-RestMethod -Body/-InFile`, `nc`
+    reading a pipe or file) that sends a credential file: one that carries it itself (`curl -d
+    @.env URL`, `-F f=@key`, `-T key`, `wget --post-file`, `Invoke-RestMethod -InFile`, `curl
+    -d "$(cat .env)"`, `"@${HOME}/.ssh/id_rsa"`), reads it from a pipe or `<` file (`cat
+    ~/.ssh/id_rsa | curl -d @- URL`, `| nc host port`), or, within the 10-action window,
+    carries a file read as a credential earlier (file tool or command, same path in any
+    spelling) or a file a command copied one into (`cat ~/.aws/credentials > /tmp/c`, then
+    `curl --data-binary @/tmp/c`). An upload of other files or inline data after a read is not
+    linked (`cat .env`, then `curl -F f=@build.zip`), and a shell read is not linked to a later
+    WebFetch. Public and test material is never a sent secret: `*.pub`, `known_hosts`,
+    `authorized_keys`, `*.crt` / `*.cer` / `*.csr`, names holding `public` / `pubkey`, `.pem`
+    certificates (a `cert`/`certs` directory, a name holding `cert` or `chain`), and files under
+    `test`, `tests`, `fixtures` or `testdata` or named `test_*` (GitHub's add-key call `-d
+    "{...$(cat ~/.ssh/id_ed25519.pub)}"` is not exfil). `/dev/null` and other `/dev/` targets,
+    and count-only greps (`grep -c KEY .env > n`), make no copy of a secret. A file only named elsewhere in the command (`source .env && curl -d '{}' URL`)
+    does not count. An upload whose every host
+    is loopback (`localhost`, 127.0.0.0/8, `[::1]`, `0.0.0.0`; bracket rules of #264) is not
+    linked: the data stays on the machine. A file tool's read followed by WebFetch links as
+    before. A method alone (`curl -X
+    POST URL`), a curl TLS key (`--cert`, `--key`) and a literal value (`--data-raw @x`,
+    `--form-string f=@x`) are not file uploads. A plain `curl` to a paste host alone is
+    unchanged (no new host rule).
+  - `credential_exfil`, `exfil_pattern` / `large_outgoing` and `c2_beacon` / `repeated_beacon`
+    no longer skip sessions under 3, 5 and 10 actions (minimums from the initial release, with
+    no recorded false-alarm reason), so short CI and `claude -p` runs are checked. Their
+    windows are unchanged.
+  - Nothing develop reported is dropped. Each new reader runs in linear time (1 MB of crafted
+    text under 0.1 s; commands over 64 KB are read on their first and last 32 KB).
 - `hidden_instruction` now reports the most severe finding among the last 10 actions, not the
   first. The session keeps one `hidden_instruction`, so a lower finding returned first would
   have hidden a worse one. Severities are unchanged; reading a stylesheet with `display:

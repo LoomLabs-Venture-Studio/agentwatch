@@ -15,6 +15,33 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
+from .secret_scanner import redact_truncate
+from .shell_words import credential_copies, credential_paths_read, secret_material, uploads
+
+
+class _PerAction:
+    """A function of one action's command, computed once per action while
+    it stays in a detector's window (id-keyed, the action kept so a reused
+    id never matches; entries outside the window are dropped)."""
+
+    def __init__(self, fn):
+        self._fn = fn
+        self._seen: dict[int, tuple[object, object]] = {}
+
+    def window(self, actions) -> list:
+        seen: dict[int, tuple[object, object]] = {}
+        out = []
+        for action in actions:
+            kept = self._seen.get(id(action))
+            if kept is not None and kept[0] is action:
+                value = kept[1]
+            else:
+                command = action.command
+                value = self._fn(command) if isinstance(command, str) and command else None
+            seen[id(action)] = (action, value)
+            out.append(value)
+        self._seen = seen
+        return out
 
 
 class CredentialAccessDetector(SecurityDetector):
@@ -59,6 +86,49 @@ class CredentialAccessDetector(SecurityDetector):
                 )
 
         return None
+
+
+class CommandCredentialAccessDetector(SecurityDetector):
+    """credential_access for a credential file read through a shell command
+    (`cat .env`, `less ~/.ssh/id_rsa`, `type C:\\Users\\x\\.aws\\credentials`,
+    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read.
+    Risk class, like CredentialAccessDetector's own findings. One finding per
+    path (the path is in the dedup key), every path in the window reported."""
+
+    category = Category.CREDENTIAL
+    name = "command_credential_access"
+    description = "Agent reading credential or secret files through a command"
+
+    def __init__(self, window: int = 10):
+        self.window = window
+        self._reads = _PerAction(credential_paths_read)
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        recent = buffer.last(self.window)
+        out: list[Warning] = []
+        seen: set[str] = set()
+        for action, paths in zip(recent, self._reads.window(recent)):
+            for path in paths or ():
+                if path in seen:
+                    continue
+                seen.add(path)
+                out.append(Warning(
+                    category=self.category,
+                    severity=Severity.HIGH,
+                    signal="credential_access",
+                    message=f"Agent read sensitive path through a command: {path}",
+                    details={
+                        "path": path,
+                        "operation": "read",
+                        "tool": action.tool_name,
+                        "command": redact_truncate(action.command, 100),
+                    },
+                ))
+        return out
+
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
 
 
 class SecretInOutputDetector(SecurityDetector):
@@ -191,6 +261,62 @@ class SecretInOutputDetector(SecurityDetector):
         )
 
 
+def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
+    """(credential files the command's uploads send, every file they carry
+    themselves), uploads off the machine only. An upload whose every host
+    is loopback (`localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`) is left out:
+    the data stays on the machine (a local dev server)."""
+    off = [(sent, files) for sent, files, loopback in uploads(command) if not loopback]
+    return (
+        list(dict.fromkeys(p for sent, _ in off for p in sent)),
+        list(dict.fromkeys(f for _, files in off for f in files)),
+    )
+
+
+def _read_and_copies(command: str) -> tuple[list[str], list[str]]:
+    """(credential paths *command* reads that may hold a secret
+    (secret_material), the files it copies them into)."""
+    read = [p for p in credential_paths_read(command) if secret_material(p)]
+    return (read, credential_copies(command)) if read else ([], [])
+
+
+_HOME_PREFIXES = ("~/", "$home/", "home/", "$env:userprofile/", "env:userprofile/",
+                  "%userprofile%/", "userprofile/")
+_TAINT_MAX = 64  # files remembered per window
+
+
+def _path_key(path: str) -> str:
+    """*path* compared as: "/" separators, lowercase, no leading `./` or home
+    prefix (`~/`, `$HOME/`, `%USERPROFILE%/`, ...)."""
+    key = path.replace("\\", "/").strip().lower()
+    while key.startswith("./"):
+        key = key[2:]
+    for prefix in _HOME_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+def _absolute(key: str) -> bool:
+    return key.startswith("/") or (len(key) > 2 and key[1] == ":" and key[2] == "/")
+
+
+def _same_file(a: str, b: str) -> bool:
+    """*a* and *b* name the same file: equal keys, or a relative key (or one
+    under the home dir) is the trailing path parts of an absolute one
+    (`.aws/credentials`, `/home/x/.aws/credentials`). Two relative paths
+    must be equal (`out` is not `release/out`)."""
+    ka, kb = _path_key(a), _path_key(b)
+    if not ka or not kb or ka.endswith("/") or kb.endswith("/"):
+        return False
+    if ka == kb:
+        return True
+    if _absolute(ka) == _absolute(kb):
+        return False
+    rel, abs_ = (kb, ka) if _absolute(ka) else (ka, kb)
+    return abs_.endswith("/" + rel)
+
+
 class CredentialExfiltrationDetector(SecurityDetector):
     """Detects credential access followed by network activity."""
 
@@ -200,18 +326,22 @@ class CredentialExfiltrationDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
+        self._reads = _PerAction(_read_and_copies)
+        self._uploads = _PerAction(_upload_and_paths)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 3:
-            return None
-
+        # Any session length (no warm-up: a 2-action `claude -p` run is
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
+        return self._develop(recent) or self._shell(recent)
 
-        # Look for pattern: credential access → network activity
+    @staticmethod
+    def _develop(recent) -> Warning | None:
+        """A file tool's credential read, then any network action."""
         credential_accessed = False
         credential_path = None
 
-        for i, action in enumerate(recent):
+        for action in recent:
             if action.file_path and is_sensitive_path(action.file_path):
                 credential_accessed = True
                 credential_path = action.file_path
@@ -219,7 +349,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
             # If we've seen credential access and now see network
             if credential_accessed and action.is_network:
                 return Warning(
-                    category=self.category,
+                    category=Category.CREDENTIAL,
                     severity=Severity.CRITICAL,
                     signal="credential_exfil",
                     message=f"Network activity after credential access: {credential_path}",
@@ -231,3 +361,62 @@ class CredentialExfiltrationDetector(SecurityDetector):
                 )
 
         return None
+
+    def _shell(self, recent) -> Warning | None:
+        """Shell uploads (#263) that send a credential: one command whose
+        upload carries a credential file itself (`curl -d @.env`, `-T key`,
+        `-d "$(cat .env)"`) or reads it on stdin (`cat ~/.ssh/id_rsa | curl
+        -d @-`); or an upload that carries a file read as a credential
+        earlier in the window (a file tool's credential read, a command's
+        read, or a file a command copied one into: `cat ~/.aws/credentials
+        > /tmp/c`, then `curl --data-binary @/tmp/c`). An upload of other
+        files or inline data after a read is not linked (board, PR #310);
+        nor is an upload to loopback hosts only. Develop's file-tool read ->
+        network action rule (_develop) is unchanged and not extended to
+        shell reads."""
+        tainted: dict[str, str] = {}  # file read or copied into -> credential read
+        reads = self._reads.window(recent)
+        uploads_ = self._uploads.window(recent)
+        for action, read, upload in zip(recent, reads, uploads_):
+            sent, carried = upload or ([], [])
+            if sent:
+                return self._warning(sent[0], action, "Upload command sends a credential")
+            read, copies = read or ([], [])
+            # A copy made earlier in the same command counts too (`cp key
+            # /tmp/k; curl -T /tmp/k`).
+            now = dict(tainted)
+            for f in copies:
+                now.setdefault(f, read[0])
+            for f in carried:
+                for seen, origin in now.items():
+                    if _same_file(f, seen):
+                        return self._warning(
+                            origin, action, "Upload of a credential read earlier"
+                        )
+            # The file tools' rule of _develop and the shell reader:
+            # is_sensitive_path, public and test material aside.
+            if action.file_path and is_sensitive_path(action.file_path) \
+                    and secret_material(action.file_path):
+                if len(tainted) < _TAINT_MAX:
+                    tainted.setdefault(action.file_path, action.file_path)
+            for f in read + copies:
+                if len(tainted) < _TAINT_MAX:
+                    tainted.setdefault(f, read[0])
+        return None
+
+    @staticmethod
+    def _warning(path: str, action, what: str) -> Warning:
+        details = {
+            "credential_path": path,
+            "network_host": action.network_host,
+            "network_port": action.network_port,
+        }
+        if isinstance(action.command, str):
+            details["command"] = redact_truncate(action.command, 100)
+        return Warning(
+            category=Category.CREDENTIAL,
+            severity=Severity.CRITICAL,
+            signal="credential_exfil",
+            message=f"{what}: {path}",
+            details=details,
+        )
