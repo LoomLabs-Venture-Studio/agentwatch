@@ -617,6 +617,15 @@ class MultiAgentWatchApp(App):
         state["net_sampled"] = False
         self._track_net(state, proc)
 
+    def action_help_quit(self) -> None:
+        """Ctrl+C: Textual's own hint is markup (`Press [b]q[/b] ...`), but
+        notify here is plain text (plain_notify), so it showed the tags."""
+        keys = sorted((active.binding.priority or active.binding.system, key)
+                      for key, active in self.active_bindings.items()
+                      if active.binding.action in ("quit", "app.quit"))
+        if keys:  # our own `q` before Textual's ctrl+q (a priority binding)
+            self.notify(f"Press {keys[0][1]} to quit the app", title="Do you want to quit?")
+
     def on_mount(self) -> None:
         """Called when app starts."""
         self.title = "AgentWatch - Multi-Agent Dashboard"
@@ -1734,6 +1743,7 @@ class MultiAgentWatchApp(App):
         screen.text("d-graphs", Text("\n").join(self._graph_rows(data, report, width, "  ")))
         health = screen.query_one("#d-health")
         health.score, health.status = report.overall_score, report.status
+        health.empty = not stats.action_count
         if data.get("_last_eff_report") is not None:
             screen.query_one("#d-efficiency").update_efficiency(data["_last_eff_report"])
         if data.get("_rot") is not None:

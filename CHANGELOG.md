@@ -94,6 +94,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `watch` / `watch-all`: Ctrl+C's hint reads `Press q to quit the app` (it showed Textual's
+  markup as literal `[b]q[/b]`, because toasts here are plain text), and a log with no agent
+  actions (`watch --log notes.txt`) shows `no agent actions found` instead of a 100%
+  PRODUCTIVE health bar (round-2 sweep L6, L7).
 - The first `report` / `history sync` no longer sits silent for up to a minute: when stderr
   is a terminal and more than 20 logs are to be read, a one-line `reading N logs... (k/N)`
   on stderr, updated at most every 0.5 s and cleared at the end (never with `report --json`

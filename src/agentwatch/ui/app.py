@@ -55,6 +55,9 @@ class HealthBar(Static):
 
     score = reactive(100)
     status = reactive("")
+    # No actions scored (yet): a 100% PRODUCTIVE bar for a file that is not
+    # an agent log (`watch --log notes.txt`) read as a healthy session.
+    empty = reactive(True)
 
     def __init__(self, **kwargs):
         super().__init__(markup=False, **kwargs)
@@ -62,6 +65,8 @@ class HealthBar(Static):
         self.status = get_theme().level_0
 
     def render(self) -> str:
+        if self.empty:
+            return f"  {OVERALL_LABEL}: no agent actions found"
         # Create a simple ASCII progress bar
         filled = int(self.score / 5)  # 20 chars total
         bar = "█" * filled + "░" * (20 - filled)
