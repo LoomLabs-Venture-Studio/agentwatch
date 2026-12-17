@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import threading
+from bisect import bisect_left, bisect_right
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
+from .shell_words import bounded, code_view, strip_heredoc_bodies
 
 
 class MaliciousSkillDetector(SecurityDetector):
@@ -237,3 +240,118 @@ class SkillInstallDetector(SecurityDetector):
                 )
 
         return None
+
+
+# guard.check_command keeps per-check state in module globals: one check at a
+# time from this detector (the TUI and the visual server can scan on threads).
+_GUARD_LOCK = threading.Lock()
+# Per command: past it the guard answers "too_long" and nothing is reported.
+_GUARD_BUDGET_S = 0.25
+
+
+def _ps_remote_script(text: str) -> bool:
+    """PowerShell download-and-run, config-scan's remote_script forms 5 and
+    6 (its own patterns), read as commands: `iex (iwr URL)` / `iex
+    ((New-Object Net.WebClient).DownloadString(URL))` (iex or
+    Invoke-Expression followed by `(`, `$`, or a quote, then a fetch on that
+    line), or `irm URL | iex` (a fetch, then a pipe into iex on that line;
+    a grep alternation `\\|iex` is not a pipe). Each pattern runs once over
+    the text; matches are paired by offset (bisect), so this is linear."""
+    # Lazy: config_scan imports this package's injection module.
+    from agentwatch.config_scan import _IEX, _PIPE_IEX, _PS_FETCH_ANY, _PS_FETCH_CMD
+
+    def next_newline(pos: int) -> int:
+        nl = text.find("\n", pos)
+        return len(text) if nl < 0 else nl
+
+    fetch_any = [m.start() for m in _PS_FETCH_ANY.finditer(text)]
+    if not fetch_any:
+        return False
+    for m in _IEX.finditer(text):
+        j = m.end()
+        while j < len(text) and text[j] in " \t":
+            j += 1
+        if j < len(text) and text[j] in "($'\"":
+            k = bisect_left(fetch_any, j)
+            if k < len(fetch_any) and fetch_any[k] < next_newline(j):
+                return True
+    if "|" in text:
+        fetch_cmd = [m.start() for m in _PS_FETCH_CMD.finditer(text)]
+        for m in _PIPE_IEX.finditer(text):
+            p = m.start()
+            if p > 0 and text[p - 1] == "\\":
+                continue
+            k = bisect_right(fetch_cmd, p) - 1
+            if k >= 0 and text.rfind("\n", fetch_cmd[k], p) < 0:
+                return True
+    return False
+
+
+def runs_remote_script(command: str) -> bool:
+    """*command* downloads a script and runs it without review: the command
+    guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
+    `bash <(curl ...)`, `sh -c "$(curl ...)"`; guard.check_command, asked
+    only when curl or wget is named), or PowerShell's `iex (iwr ...)` /
+    `irm ... | iex` (_ps_remote_script). The guard reads the command without
+    its data heredoc bodies (`cat >> notes.md <<'EOF'` text; a heredoc a
+    shell reads stays); the PowerShell forms read shell_words.code_view
+    (quoted prose left out too)."""
+    if not isinstance(command, str) or not command:
+        return False
+    low = command.lower()
+    if not ("curl" in low or "wget" in low or "iex" in low or "invoke-expression" in low):
+        return False
+    text = strip_heredoc_bodies(bounded(command))
+    low = text.lower()
+    if "curl" in low or "wget" in low:
+        from agentwatch import guard
+
+        with _GUARD_LOCK:
+            reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
+        if reason == guard.REASONS["pipe_shell"]:
+            return True
+    if "iex" in low or "invoke-expression" in low:
+        return _ps_remote_script(code_view(command))
+    return False
+
+
+class RemoteScriptDetector(SecurityDetector):
+    """Download-and-run outside skills: `curl ... | sh` and the like
+    (runs_remote_script). Risk class (health.score.SECURITY_RISK_ONLY_SIGNALS):
+    it can make a session at risk, never compromised on its own."""
+
+    category = Category.SUPPLY_CHAIN
+    name = "remote_script"
+    description = "Command downloads a script and runs it"
+
+    def __init__(self, window: int = 10):
+        self.window = window
+        # id(action) -> (action, verdict): each command is checked once.
+        self._seen: dict[int, tuple[object, bool]] = {}
+
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        recent = buffer.last(self.window)
+        seen: dict[int, tuple[object, bool]] = {}
+        hit = None
+        for action in recent:
+            kept = self._seen.get(id(action))
+            if kept is not None and kept[0] is action:
+                verdict = kept[1]
+            else:
+                verdict = runs_remote_script(action.command)
+            seen[id(action)] = (action, verdict)
+            if verdict and hit is None:
+                hit = action
+        self._seen = seen
+        if hit is None:
+            return None
+        return Warning(
+            category=self.category,
+            severity=Severity.HIGH,
+            signal="remote_script",
+            message="Command downloads a script and runs it without review",
+            details={
+                "command": redact_truncate(hit.command, 100),
+                "tool": hit.tool_name,
+            },
+        )

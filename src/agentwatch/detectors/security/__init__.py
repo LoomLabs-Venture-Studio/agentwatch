@@ -28,6 +28,7 @@ from .secret_scanner import SecretLeakScanner
 from .supply_chain import (
     MaliciousSkillDetector,
     NewSkillExecutionDetector,
+    RemoteScriptDetector,
     SkillChainDetector,
     SkillInstallDetector,
     SkillNetworkActivityDetector,
@@ -61,6 +62,7 @@ __all__ = [
     "NewSkillExecutionDetector",
     "SkillChainDetector",
     "SkillInstallDetector",
+    "RemoteScriptDetector",
 ]
 
 
@@ -94,4 +96,5 @@ def get_all_security_detectors():
         NewSkillExecutionDetector(),
         SkillChainDetector(),
         SkillInstallDetector(),
+        RemoteScriptDetector(),
     ]
