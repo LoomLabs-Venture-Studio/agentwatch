@@ -68,3 +68,17 @@ def test_real_detector_unchanged():
     buffer.add(_action(".modal { display: none; }", 0))
     warning = HiddenInstructionDetector().check(buffer)
     assert warning is not None and warning.severity == Severity.HIGH
+
+
+def test_ten_one_megabyte_results_cost_what_develop_does():
+    """A HIGH ends the walk, so a window of 1 MB results is scanned no more
+    than before (the CPU clock; each result alone is linear)."""
+    import time
+
+    big = "a" * 1_000_000 + "display:none"
+    buffer = ActionBuffer()
+    for i in range(10):
+        buffer.add(_action(big, i))
+    start = time.process_time()
+    assert HiddenInstructionDetector().check(buffer).severity == Severity.HIGH
+    assert time.process_time() - start < 0.5
