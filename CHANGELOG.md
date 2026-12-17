@@ -112,6 +112,10 @@ numbers refer to the GitHub repository.
   `/api/agents` rows add `security` (`score`, `verdict`, `findings`), from the same scan and
   ignore.toml suppression step as `check --security` (verdict floored like its exit code),
   cached per (log, size, mtime) like health. The health score is unchanged (sweep D).
+  The security scan runs on a background thread fed the health pass's parsed actions, so
+  `/api/agents` costs what it did before (5 logs of 3-6 MB: 1.1 s cold, under 0.01 s warm;
+  security lands about 5 s later). Until then a row has the last verdict, or nulls, with
+  `security.pending: true`; the card shows the last verdict with `…`.
 - `report` counts a Claude Code subagent log in the session that started it, its cost kept
   there (`Sessions` said 39 for 1 session + 38 subagents, `stats --all` 32). History now
   stores a subagent log under its parent session's id (was `agent-<id>`); schema 5 marks
