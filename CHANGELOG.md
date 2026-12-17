@@ -244,6 +244,15 @@ numbers refer to the GitHub repository.
   the JSONC comment strip for an unparseable JSON file (`"\` repeated: 246 s
   on 100 KB). Each now runs in linear time, under 0.15 s on 100 KB, with the
   same findings; tests check them against the old regexes.
+- The coach hook's command guard now asks before Claude Code's Grep tool prints lines of a
+  secrets file, with the same reason as a Read of it. This applies to `output_mode:
+  "content"`, or any mode other than `files_with_matches` or `count`, when the Grep's `path`
+  is a secrets file or its `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*`
+  under `~/.ssh`). A Grep with `path: .env` and `output_mode: content` used to go through.
+  `files_with_matches` (Grep's default) and `count` print only file names or counts and are
+  still allowed, as is a directory search whose glob names no secrets file. Bash readers
+  other than `cat`, `less`, `more`, `head`, `tail`, `cp`, `scp` and `bat` (`grep KEY .env`,
+  `base64 .env`, `python -c "open('.env')"`) are still not caught; guard.py lists them.
 
 
 ## [0.2.2] - 2026-11-12
