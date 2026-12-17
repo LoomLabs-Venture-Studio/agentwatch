@@ -906,16 +906,23 @@ class MultiAgentWatchApp(App):
 
     def _update_teams(self, reports: dict[Path, "HealthReport"]) -> None:
         """Team health from member reports, grouped in one O(N) pass via the
-        precomputed pid -> team_id map (self._team_by_pid)."""
-        reports_by_team: dict[int, dict[int, "HealthReport"]] = {}
+        precomputed pid -> team_id map (self._team_by_pid). Members are keyed
+        by log path: a subagent row shares its session's pid. The root is the
+        team pid's own session (not a subagent row)."""
+        reports_by_team: dict[int, dict[Path, "HealthReport"]] = {}
+        roots: dict[int, Path] = {}
         for path, report in reports.items():
-            pid = self.agents[path].get("pid")
+            data = self.agents[path]
+            pid = data.get("pid")
             team_id = self._team_by_pid.get(pid) if pid is not None else None
             if team_id in self.teams:
-                reports_by_team.setdefault(team_id, {})[pid] = report
+                reports_by_team.setdefault(team_id, {})[path] = report
+                if pid == team_id and "parent_log" not in data:
+                    roots.setdefault(team_id, path)
         for team_id, members in reports_by_team.items():
             team = self.teams[team_id]
-            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name)
+            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name,
+                                                root_key=roots.get(team_id, team_id))
             self._team_scores[team_id] = team_report.overall_score
 
     # -- sessions table ---------------------------------------------------

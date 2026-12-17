@@ -430,7 +430,7 @@ class TeamHealthReport:
     team_id: int
     team_name: str
     overall_score: int  # 0-100 weighted average of members
-    member_scores: dict[int, int]  # pid -> score
+    member_scores: dict  # member key (pid, or watch-all's log path) -> score
     member_count: int
     subagent_count: int
     cross_agent_warnings: list["Warning"]  # team-level patterns
@@ -445,7 +445,7 @@ class TeamHealthReport:
             "team_name": self.team_name,
             "overall_score": self.overall_score,
             "status": self.status,
-            "member_scores": self.member_scores,
+            "member_scores": {str(k): v for k, v in self.member_scores.items()},
             "member_count": self.member_count,
             "subagent_count": self.subagent_count,
             "cross_agent_warnings": [w.to_dict() for w in self.cross_agent_warnings],
@@ -453,16 +453,24 @@ class TeamHealthReport:
 
 
 def calculate_team_health(
-    member_reports: dict[int, HealthReport],
+    member_reports: dict,
     root_pid: int,
     team_name: str = "",
+    root_key=None,
 ) -> TeamHealthReport:
     """Calculate aggregate health for a team of agents.
 
     The root agent's score is weighted more heavily (50%), while
     sub-agents split the remaining 50% equally.  If multiple sub-agents
     are struggling, a cross-agent warning is emitted.
+
+    *member_reports* is keyed by member: by pid, or by anything else that
+    tells members apart (watch-all keys by log path, because Claude Code
+    subagent logs share their session's pid); *root_key* is the root's key
+    (default *root_pid*).
     """
+    if root_key is None:
+        root_key = root_pid
     from agentwatch.detectors.base import Category, Severity
     from agentwatch.detectors.base import Warning as Warn
 
@@ -477,13 +485,13 @@ def calculate_team_health(
             cross_agent_warnings=[],
         )
 
-    member_scores: dict[int, int] = {
-        pid: r.overall_score for pid, r in member_reports.items()
+    member_scores = {
+        key: r.overall_score for key, r in member_reports.items()
     }
-    subagent_pids = [pid for pid in member_reports if pid != root_pid]
+    subagent_pids = [key for key in member_reports if key != root_key]
 
     # Weighted average: root gets 50%, subagents split 50%
-    root_score = member_scores.get(root_pid, 100)
+    root_score = member_scores.get(root_key, 100)
     if subagent_pids:
         sub_avg = sum(member_scores[p] for p in subagent_pids) / len(subagent_pids)
         overall = int(root_score * 0.5 + sub_avg * 0.5)

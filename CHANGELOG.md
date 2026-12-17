@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `watch-all`'s team score blends every member again. Members were keyed by pid, and a
+  Claude Code session's subagent rows share its pid, so each overwrote the one before and
+  the team showed the last subagent's score (lead 82%, subagents 94/96%: team 96% instead
+  of 88%). Members are now keyed by log path; the root is the team pid's own session
+  (`calculate_team_health(root_key=)`) (round-2 sweep M4).
 - `check --security` no longer passes a failing health check: health's part of the exit
   code is the health score plain `check` gives (the `Health:` line), not the Combined score,
   so adding `--security` can only make the exit code stricter. A SPINNING 49% session exited
