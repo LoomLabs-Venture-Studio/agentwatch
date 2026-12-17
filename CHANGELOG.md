@@ -130,6 +130,13 @@ numbers refer to the GitHub repository.
   background subagents. Calls with no path or command (SendMessage, MCP tools) are now keyed
   on their input like `LoopDetector`, so 12 messages to different agents are not one call
   repeated 12x. The evidence now reads `... in last N tool calls`.
+- Copilot CLI 1.0.90 sessions (no per-call `session.usage_record`) now count tokens from
+  their `session.shutdown` totals, one usage entry per model (fresh input split from cache
+  read and write as for usage records). They showed 0 tokens. On the 5 real sessions
+  checked, totals match each session's own shutdown summary. Shutdown totals are never
+  used when usage records exist, a session still running shows no tokens until it shuts
+  down, and the totals do not count as one call's context (no false peak context).
+  Cost stays unknown. `history` re-reads an affected log only when it changes.
 - Copilot CLI token usage is read from 1.0.103's per-call `session.usage_record` events
   (model, fresh input, output, cache read and cache write; `maxPromptTokens` as the context
   window). They were ignored, so `check` showed `0% ctx, 0% cache hit` and `report` showed
