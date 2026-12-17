@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `loop` no longer fires on different edits to one file. An edit's loop key (Edit, MultiEdit,
+  Write and the other parsers' edit tools) now holds a hash of what it writes, so 6 different
+  successful Edits to one file are work, and only the same edit repeated is a loop. The coach
+  hook's loop breaker uses the same key, so it no longer denies the next, different Edit to
+  that file. An edit whose parser keeps no input is keyed on tool + path, as before.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,

@@ -168,3 +168,49 @@ class TestLoopKeyUsesCommand:
             buf.add(_make_action(("system", "queue-operation", "text_output")[i % 3],
                                  offset_seconds=i))
         assert LoopDetector(threshold=4, window=10).check(buf) is None
+
+
+def _edit(path: str, old: str, new: str, i: int, tool: str = "Edit") -> Action:
+    action = _make_action(tool, ToolType.EDIT, file_path=path, offset_seconds=i)
+    action.raw = {"type": "tool_use", "name": tool,
+                  "input": {"file_path": path, "old_string": old, "new_string": new}}
+    return action
+
+
+class TestLoopKeyUsesEditContent:
+    """A file edit's key holds what it writes: different edits to one file
+    are work, the same edit repeated is a loop."""
+
+    def test_six_different_edits_to_one_file_are_not_a_loop(self):
+        buf = ActionBuffer()
+        for i in range(4):
+            buf.add(_bash(f"git log -{i}", i))
+        for i in range(6):
+            buf.add(_edit("/p/app.py", f"x = {i}", f"x = {i + 1}", 10 + i))
+        assert LoopDetector(threshold=4, window=10).check(buf) is None
+
+    def test_same_edit_six_times_is_a_high_loop(self):
+        buf = ActionBuffer()
+        for i in range(4):
+            buf.add(_bash(f"git log -{i}", i))
+        for i in range(6):
+            buf.add(_edit("/p/app.py", "x = 1", "x = 2", 10 + i))
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["tool"] == "Edit" and warning.details["path"] == "/p/app.py"
+
+    def test_write_of_same_content_six_times_is_a_loop(self):
+        buf = ActionBuffer()
+        for i in range(10):
+            action = _make_action("Write", ToolType.WRITE, file_path="/p/a.md", offset_seconds=i)
+            action.raw = {"type": "tool_use", "name": "Write",
+                          "input": {"file_path": "/p/a.md", "content": "same"}}
+            buf.add(action)
+        assert LoopDetector(threshold=4, window=10).check(buf) is not None
+
+    def test_edit_without_kept_input_keys_on_path_as_before(self):
+        """A parser that keeps no input: tool + path, as before."""
+        buf = ActionBuffer()
+        for i in range(10):
+            buf.add(_make_action("edit", ToolType.EDIT, file_path="/p/a.py", offset_seconds=i))
+        assert LoopDetector(threshold=4, window=10).check(buf) is not None

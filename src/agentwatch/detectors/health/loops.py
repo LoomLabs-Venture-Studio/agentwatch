@@ -11,18 +11,47 @@ from agentwatch.parser.models import ActionBuffer, is_tool_call
 
 from ..base import Category, Detector, Severity, Warning
 from ..security.secret_scanner import redact_secrets, redact_truncate
+from .fake_green import _args as _tool_args
 
 # Cap for details["last_command"]. Every display slices to <= 100 chars; 200
 # keeps extra context for SIEM consumers and the live dedup key.
 _LAST_COMMAND_MAX_CHARS = 200
 
 
+# The input fields that hold what an edit writes, across parsers (fake_green's
+# _args finds the input). Only these are hashed, never the whole input: the
+# coach hook's PreToolUse tool_input must give the same key as the transcript.
+_EDIT_CONTENT_KEYS = (
+    "old_string", "new_string", "old_str", "new_str", "oldString", "newString",
+    "old_text", "new_text", "content", "file_text", "edits", "new_source", "diff",
+    "patch", "input",
+)
+
+
+def _edit_hash(a) -> str | None:
+    """A short hash of what a file edit writes, or None when the parser kept
+    none of it (then the key stays tool + path, as before)."""
+    args = _tool_args(a)
+    content = {k: args[k] for k in _EDIT_CONTENT_KEYS if args.get(k) is not None}
+    if not content:
+        return None
+    dump = json.dumps(content, sort_keys=True, default=str)
+    return hashlib.sha1(dump.encode()).hexdigest()[:8]
+
+
 def _loop_key(a) -> str:
     """Identify an action for loop counting: tool + file path, else command.
 
-    With neither (MCP tools, WebSearch, ...), a short hash of the tool input:
-    31 javascript_tool calls with 19 different scripts are not a loop.
+    A file edit's key also holds a hash of what it writes: six different
+    edits to one file are work, the same edit six times is a loop.
+    With neither path nor command (MCP tools, WebSearch, ...), a short hash
+    of the tool input: 31 javascript_tool calls with 19 different scripts
+    are not a loop.
     """
+    if a.file_path and a.is_file_edit:
+        edit = _edit_hash(a)
+        if edit is not None:
+            return f"{a.tool_name}:{a.file_path}#{edit}"
     target = a.file_path or a.command
     if not target and a.raw.get("input") is not None:
         # ponytail: only parsers whose raw holds the input dict (Claude Code,
