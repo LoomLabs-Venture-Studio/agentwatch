@@ -1,8 +1,10 @@
 """Per-agent live status for `agentwatch visual`: what each running agent is
 doing now (last tool call), its own health and its own cost.
 
-Each agent's log is scored like `check` (health mode). Scores are cached per
-(log path, size, mtime_ns), so a 5 s poll re-parses only logs that changed.
+Each agent's log is scored like `check --security`: health from the health
+findings (the score plain `check` gives), security score and verdict after
+the ignore.toml suppressions, floored as the exit code is. Scores are cached
+per (log path, size, mtime_ns), so a 5 s poll re-parses only logs that changed.
 A call's target is a file's base name, or only the program a command runs
 (never its arguments); results and error text are never read here. Agents with
 no readable log still get a row, with the log-derived fields null.
@@ -17,11 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agentwatch.cli import json_project
+from agentwatch.cli import _kept, _security_tier, _suppress_step, json_project
 from agentwatch.detectors import create_registry
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.discovery import AgentProcess
-from agentwatch.health.score import calculate_efficiency, calculate_health
+from agentwatch.health.score import (
+    calculate_efficiency,
+    calculate_health,
+    calculate_security_score,
+)
 from agentwatch.history import _base
 from agentwatch.parser import parse_file
 from agentwatch.parser.models import ActionBuffer, is_tool_call
@@ -64,16 +70,25 @@ def _target(action) -> str:
 
 
 def _score(log: Path) -> dict[str, Any]:
-    out: dict[str, Any] = {"last": None, "health": None, "cost_usd": None}
+    out: dict[str, Any] = {"last": None, "health": None, "security": None, "cost_usd": None}
     buffer = ActionBuffer()
+    actions: list = []
     try:
-        warnings = create_registry(mode="health").scan(parse_file(log), buffer)
+        warnings = create_registry(mode="all").scan(_kept(parse_file(log), actions), buffer)
     except Exception:  # noqa: BLE001 - one unreadable log never hides the rest
         return out
     if not len(buffer):
         return out
     report = calculate_health(warnings, include_security=False)
     out["health"] = {"score": report.overall_score, "label": report.status}
+    try:  # check --security's own suppression step (ignore.toml, floor)
+        _supp, outcome = _suppress_step(log, actions, warnings, False)
+        kept, floor = outcome.kept, outcome.floor
+    except Exception:  # noqa: BLE001 - every finding counts
+        kept, floor = warnings, 0
+    score = calculate_security_score(kept)
+    out["security"] = {"score": score, "verdict": _security_tier(score, floor),
+                       "findings": sum(1 for w in kept if w.is_security)}
     out["cost_usd"] = calculate_efficiency(warnings, buffer).cost_total
     call = next((a for a in reversed(buffer.actions) if is_tool_call(a)), None)
     if call is not None:
@@ -106,7 +121,8 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
     for a in agents:
         row: dict[str, Any] = {
             "pid": a.pid, "agent_type": a.agent_type, "project": json_project(a),
-            "last_action": None, "health": None, "cost_usd": None, "active": None,
+            "last_action": None, "health": None, "security": None, "cost_usd": None,
+            "active": None,
             "log_expected": a.agent_type not in NO_SESSION_LOG,
         }
         try:
@@ -118,7 +134,8 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
             s = _scored(a.log_file, (st.st_size, st.st_mtime_ns))
             last = s["last"]
             row.update(
-                health=s["health"], cost_usd=s["cost_usd"], active=now - st.st_mtime < ACTIVE_S,
+                health=s["health"], security=s.get("security"), cost_usd=s["cost_usd"],
+                active=now - st.st_mtime < ACTIVE_S,
                 last_action=None if last is None else {
                     "tool": last["tool"], "target": last["target"],
                     "age_s": _age(last["at"], now), "ok": last["ok"]})

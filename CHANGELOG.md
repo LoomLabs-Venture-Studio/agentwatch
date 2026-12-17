@@ -94,6 +94,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `visual`: each running agent's card shows its security verdict and score, and
+  `/api/agents` rows add `security` (`score`, `verdict`, `findings`), from the same scan and
+  ignore.toml suppression step as `check --security` (verdict floored like its exit code),
+  cached per (log, size, mtime) like health. The health score is unchanged (sweep D).
 - `report` counts a Claude Code subagent log in the session that started it, its cost kept
   there (`Sessions` said 39 for 1 session + 38 subagents, `stats --all` 32). History now
   stores a subagent log under its parent session's id (was `agent-<id>`); schema 4 marks

@@ -226,3 +226,31 @@ def test_page_words_differ_for_no_log_cases():
     assert "Activity isn't tracked for this agent type" in visual.PAGE
     assert "Waiting for its session log. It appears after the agent's first message." \
         in visual.PAGE
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.mark.parametrize("name, verdict", [("compromised", "compromised"),
+                                           ("medium", "at_risk"), ("clean", "secure")])
+def test_security_verdict_matches_check_security(name, verdict):
+    """Sweep D: the agent card and /api/agents had no security result. It is
+    `check --security --json`'s security score and verdict for the log."""
+    from click.testing import CliRunner
+
+    from agentwatch.cli import cli
+
+    log = FIXTURES / f"check_security_{name}.jsonl"
+    row = agent_status.build([_agent(log)])["agents"][0]
+    check = json.loads(CliRunner().invoke(
+        cli, ["check", "--security", "--json", "--log", str(log)]).output)
+    assert row["security"]["verdict"] == check["security_verdict"] == verdict
+    assert row["security"]["score"] == check["security_score"]
+    assert row["health"]["score"] == check["health_score"]
+    assert (row["security"]["findings"] > 0) == (verdict != "secure")
+
+
+def test_card_shows_the_security_verdict():
+    from agentwatch import visual
+
+    assert "securityTone(s.security.score, s.security.verdict)" in visual.PAGE

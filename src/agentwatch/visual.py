@@ -1006,6 +1006,8 @@ function statusParts(s, up) {
   }
   if (s.health) chips.prepend(pill(`${label(s.health.label)} \u00b7 ${num(s.health.score)}`,
     healthTone(s.health.score, s.health.label)), meta("coin", money(s.cost_usd)));
+  if (s.security) chips.prepend(pill(`${label(s.security.verdict)} \u00b7 ` +
+    num(s.security.score), securityTone(s.security.score, s.security.verdict)));
   return [box, chips];
 }
 // Fill every card's status in place; no card is rebuilt.
