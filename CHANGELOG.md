@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `stats --burn` reads commands like the guard does (shlex: quotes, `;`, `&&`, `|`) and skips
+  setup steps (`cd X &&`, `VAR=x`, `export`, `source`) before judging them, and lists each
+  under its real program: `S=/tmp/x; head f` was listed as `scratchpad;` and `cd X && git
+  status` as `cd`. Test runs (`pytest`, `npm test`, `python -m pytest`, `make test`, ...)
+  are no longer trivial, so `cd X && pytest` is not either (round-2 sweep M5).
 - `check` and the dashboards say which score they show: `check` prints
   `Health (detectors):` (was `Overall:`, or `Health:` with `--security`), the dashboards'
   health bar `Overall (detectors + efficiency + rot)` (was `Health`). The README no longer

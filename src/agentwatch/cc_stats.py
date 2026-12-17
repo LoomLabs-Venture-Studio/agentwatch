@@ -386,35 +386,72 @@ _SUBSTANTIVE_PROGRAMS = frozenset({
 })
 
 
+# Setup steps before the real work: `cd X && pytest` runs pytest.
+_SETUP_PROGRAMS = frozenset({"cd", "pushd", "popd", "export", "source", "."})
+
+
+def _shell_commands(cmd: str) -> list[tuple[list[str], str]]:
+    """(argv, separator before it) per simple command, read like the guard
+    reads a shell command (shlex: quotes, `;`, `&&`, `||`, `|`, `&`,
+    newlines, subshells). Naive splitting when it can't be parsed."""
+    from agentwatch import guard
+
+    if len(cmd) <= guard.MAX_PARSE:
+        try:
+            return guard._simple_commands(guard._tokens(cmd))
+        except Exception:
+            pass  # unbalanced quotes: split on the operators instead
+    return [(part.split(), "") for part in _split_shell_commands(cmd)]
+
+
+def _real_commands(cmd: str) -> list[tuple[str, list[str], str]]:
+    """(program, args, separator before it) per command that does the work:
+    leading `VAR=x` assignments skipped, pure assignments (`S=/tmp/x;`) and
+    setup steps (`cd X &&`, `export`, `source`) dropped."""
+    out = []
+    for argv, sep in _shell_commands(cmd):
+        idx = 0
+        while idx < len(argv) and "=" in argv[idx] and not argv[idx].startswith("-"):
+            idx += 1
+        if idx >= len(argv):
+            continue
+        program = argv[idx].rsplit("/", 1)[-1].lower()
+        if program not in _SETUP_PROGRAMS:
+            out.append((program, argv[idx + 1:], sep))
+    return out
+
+
+def trivial_label(cmd: str) -> str:
+    """The program `stats --burn` lists a trivial command under: the last
+    real command's (the head of its pipeline: `git log | head` is git), so
+    `cd X && make` is make and `S=/tmp/x; head f` is head; `cd` alone is cd."""
+    real = _real_commands(cmd)
+    for program, _args, sep in reversed(real):
+        if "|" not in sep or "||" in sep:  # not downstream of a pipe
+            return program
+    if real:
+        return real[0][0]
+    words = cmd.split()
+    return words[0].rsplit("/", 1)[-1] if words else "empty"
+
+
 def is_trivial_bash(cmd: str) -> bool:
     """Check if a bash command is trivial (user could type it themselves).
 
     Trivial = a well-known CLI command that doesn't require AI reasoning
     to formulate.  Non-trivial = inline code, complex text processing,
-    shell constructs, AI agent spawning, or unknown programs.
+    shell constructs, AI agent spawning, test runs (their result is what
+    the agent works from) or unknown programs.
 
-    ALL sub-commands in a pipeline/chain must be trivial for the overall
-    command to be trivial.
+    The command is read like the guard reads it (_shell_commands); setup
+    steps (`cd X &&`, `VAR=x`, `export`) are skipped, and ALL remaining
+    sub-commands in a pipeline/chain must be trivial.
     """
     cmd = cmd.strip()
     if not cmd:
         return True
 
-    # Check EVERY sub-command — ALL must be trivial
-    for segment in _split_shell_commands(cmd):
-        if not segment:
-            continue
-
-        parts = segment.split()
-        idx = 0
-        while idx < len(parts) and "=" in parts[idx] and not parts[idx].startswith("-"):
-            idx += 1
-        if idx >= len(parts):
-            continue
-
-        program = parts[idx].rsplit("/", 1)[-1].lower()
-        rest_parts = parts[idx + 1:]
-
+    for program, rest_parts, _sep in _real_commands(cmd):
         # Explicitly substantive programs
         if program in _SUBSTANTIVE_PROGRAMS:
             return False
@@ -423,10 +460,14 @@ def is_trivial_bash(cmd: str) -> bool:
         if program in ("python", "python3", "node", "ruby", "perl"):
             if any(flag in rest_parts for flag in ("-c", "-e")):
                 return False
+            if classify_bash_command(" ".join([program, *rest_parts])) is BashCategory.Testing:
+                return False
             # Running a script file is trivial
             continue
 
         if program not in _TRIVIAL_PROGRAMS:
+            return False
+        if classify_bash_command(" ".join([program, *rest_parts])) is BashCategory.Testing:
             return False
 
     return True
@@ -918,9 +959,9 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
                     trivial = True
                     # Label and command are displayed (and in --json):
                     # `GH_TOKEN=ghp_... gh pr list` must not show the key.
+                    label = redact_truncate(trivial_label(cmd), 60)
                     cmd = redact_truncate(cmd, 200)
                     # Track command label for top-N display
-                    label = cmd.split()[0].rsplit("/", 1)[-1] if cmd.strip() else "empty"
                     report.top_trivial_commands[label] = (
                         report.top_trivial_commands.get(label, 0) + 1
                     )

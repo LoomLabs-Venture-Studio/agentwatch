@@ -262,7 +262,7 @@ Claude Code token use, broken down by tool and by kind of command.
 | --- | --- |
 | `--all` | All projects, not only the current folder's |
 | `--session ID` | One session, by its id or the start of it, wherever it is |
-| `--burn` | How many tokens went on simple commands you could have run yourself |
+| `--burn` | How many tokens went on simple commands you could have run yourself (`ls`, `git status`, ...; test runs and inline scripts never count, and `cd X &&` before a command is skipped) |
 | `--json` | Output as JSON |
 
 ```bash
