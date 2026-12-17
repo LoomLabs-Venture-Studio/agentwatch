@@ -562,7 +562,11 @@ src/agentwatch/
                        whitespace collapsed; no redaction, no cut. Applied
                        to every log/file/path/process-derived field a text
                        report prints (cli.py, report.render, csv_cell);
-                       sanitise first, then slice. JSON stays json.dumps
+                       sanitise first, then slice. JSON stays json.dumps.
+                       safe_chars(s, newlines=): same-length variant for
+                       the TUIs (Rich span offsets hold; ZWJ/VS16 kept):
+                       ui/app.show(), plain_notify (toasts), multi_app
+                       _text cells, _title, _event, header, rot_widget
   report.py            `agentwatch report`: build() (JSON schema 1, fields
                        only added) over sessions whose last action is in the
                        period, plus the previous one for the trend; unpriced

@@ -196,7 +196,8 @@ def tui_warn(app) -> Callable[[str], None]:
 
     def warn(msg: str) -> None:
         try:
-            app.call_from_thread(app.notify, msg, title="Alerts", severity="warning")
+            app.call_from_thread(app.notify, one_line(msg, _MESSAGE_MAX), title="Alerts",
+                                 severity="warning", markup=False)
         except RuntimeError:
             pass  # app not running
 

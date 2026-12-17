@@ -53,6 +53,7 @@ from agentwatch.net_sampler import (
 )
 from agentwatch.parser import ActionBuffer, MultiLogWatcher
 from agentwatch.parser.models import turn_ended
+from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.statusline import _cost, state_dirs
 from agentwatch.themes import ascii_safe, get_current_theme_name, get_theme
 from agentwatch.ui import machine
@@ -220,7 +221,8 @@ def _health_color(score: float) -> str:
 def _text(cell: tuple, width: int) -> Text:
     """A table cell (text, style[, spans]): literal text (never markup), cut
     to its column. Spans are (start, end, style) over the text."""
-    text = Text(cell[0], style=cell[1], no_wrap=True)
+    # Same length after cleaning, so the spans still line up.
+    text = Text(safe_chars(cell[0]), style=cell[1], no_wrap=True)
     for start, end, style in cell[2] if len(cell) > 2 else ():
         text.stylize(style, start, end)
     text.truncate(width, overflow="ellipsis")
@@ -1399,14 +1401,14 @@ class MultiAgentWatchApp(App):
         text = f"{title}  {body}" if title else body
         if text != self._header_text:
             self._header_text = text
-            line = Text(text, no_wrap=True)
+            line = Text(safe_chars(text), no_wrap=True)
             line.stylize("bold", 0, len(title))
             self._header.update(line)
 
     def _event(self, message: str, style: str = "") -> None:
         """Add one line to the top of the event feed (literal text)."""
         line = Text(f"{datetime.now():%H:%M:%S} ", style="dim", no_wrap=True)
-        line.append(message, style)
+        line.append(safe_chars(message), style)
         self._events.appendleft(line)
         self._feed_lines.update(Text("\n").join(self._events))
 
@@ -1618,7 +1620,7 @@ class MultiAgentWatchApp(App):
             title.append(item.uptime)
         if item.process_status == "stopped":
             title.append("stopped")
-        return ascii_safe(" · ", " | ").join(title)
+        return safe_chars(ascii_safe(" · ", " | ").join(title))
 
     def _title_text(self, data: dict) -> Text:
         """_title() with the agent in its colour."""
@@ -1692,14 +1694,16 @@ class MultiAgentWatchApp(App):
             lines.append(Text(*blocked))
         arrow = ascii_safe("→", "->")
         for w in _top_warnings(report.warnings, 6 - len(lines) - (goal is not None)):
-            detail = WarningsList._format_details(w)
-            lines.append(Text(f"{w.emoji} {w.message}" + (f" {arrow} {detail}" if detail else ""),
+            detail = safe_text(WarningsList._format_details(w))
+            lines.append(Text(f"{w.emoji} {safe_text(w.message)}"
+                              + (f" {arrow} {detail}" if detail else ""),
                               _SEVERITY_STYLE[w.severity]))
         if goal is not None:
             label = {True: "[ALIGNED]", False: "[POSSIBLE DRIFT]"}.get(
                 goal.get("aligned"), "[UNCLEAR]"
             )
-            summary = goal.get("drift_summary") or "(model response could not be parsed)"
+            summary = safe_text(goal.get("drift_summary")
+                                or "(model response could not be parsed)")
             lines.append(Text(f"Tier-2 goal (advisory): {label} {summary}"))
         if not report.warnings and not blocked:
             lines.append(Text("No active warnings", "green"))
@@ -1974,11 +1978,12 @@ class MultiAgentWatchApp(App):
                 continue
             self._alerted_signals.add(key)
             prefix = f"[{agent_label}] " if agent_label else ""
-            msg = f"{prefix}{d.get('secret_type', 'secret')} in {d.get('channel', 'unknown')}"
+            msg = safe_text(f"{prefix}{d.get('secret_type', 'secret')} in "
+                            f"{d.get('channel', 'unknown')}")
             if d.get("file_path"):
-                msg += f"\n{d['file_path']}"
+                msg += f"\n{safe_text(d['file_path'])}"
             if d.get("remediation"):
-                msg += f"\n{d['remediation']}"
+                msg += f"\n{safe_text(d['remediation'])}"
             self.notify(msg, title="SECURITY ALERT", severity="error", timeout=15)
             if w.severity.value == "critical":
                 self.bell()
@@ -2128,7 +2133,7 @@ class MultiAgentWatchApp(App):
     def _update_subtitle(self) -> None:
         dot = ascii_safe(" · ", " | ")
         text = f"sort: {self.sort_mode}" + (f"{dot}filter: {self._filter}" if self._filter else "")
-        self._table.border_subtitle = Text(text)  # Text: the filter is literal
+        self._table.border_subtitle = Text(safe_chars(text))  # Text: the filter is literal
 
     def action_toggle_idle(self) -> None:
         """`a`: show the folded idle sessions; again: fold them."""

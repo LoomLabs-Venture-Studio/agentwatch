@@ -133,7 +133,9 @@ numbers refer to the GitHub repository.
   `check --security`, `security-scan`, `stats`, `report`, `audit`, `config-scan`, `ps`,
   `detect`, `scrub` and `budget status` print, and in `report`/`stats`/`tools` CSV cells.
   JSON output is unchanged (already escaped); `tools`, `ledger`, `subagents` and alerts
-  already cleaned their text.
+  already cleaned their text. The `watch` / `watch-all` dashboards drew them too (Rich passes
+  ESC through): every widget update, table cell, title, event line and toast now replaces
+  them with a space (`safe_chars`, same length, so styled spans stay aligned).
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
