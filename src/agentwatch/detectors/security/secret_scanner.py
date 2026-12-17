@@ -439,15 +439,33 @@ def _is_false_positive(
 
 
 _HOST_RE = compile_linear(r"[^/?#\\\s;]*")
+# What may follow a bracketed IPv6 host's "]": an optional port, then the
+# end of the URL (/, ?, #, whitespace or the end of the text). Not a quote:
+# a shell joins [::1]".evil.com" into [::1].evil.com.
+_AFTER_BRACKET_RE = compile_linear(r"(?::[0-9]{1,5})?(?=[/?#\s]|\Z)")
 
 
 def _url_host(rest: str) -> str:
     """Lower-case host of the URL whose userinfo ends just before *rest*
-    (``@db.host:5432/app...``), without port or brackets."""
-    authority = _HOST_RE.match(rest.lstrip("@")).group(0)
+    (``@db.host:5432/app...``), without port or brackets.
+
+    A bracketed host counts only when its ``]`` ends the authority (an
+    optional ``:port``, then the end of the URL): ``[::1].evil.com``,
+    ``[::1]:5432,evil.com``, ``[::1]".evil.com"`` or ``[::1];x`` is returned with its brackets
+    and the rest, so it is never a local host (#264). Nor is a host
+    followed by ``\\`` (``localhost\\<newline>.evil.com``)."""
+    body = rest.lstrip("@")
+    authority = _HOST_RE.match(body).group(0)
     host = authority.rsplit("@", 1)[-1].lower()
     if host.startswith("["):
-        return host[1:].split("]", 1)[0]
+        close = host.find("]")
+        # Judged on the text itself: _HOST_RE also stops at "\\" and ";".
+        after = len(authority) - len(host) + close + 1
+        if close > 0 and _AFTER_BRACKET_RE.match(body, after):
+            return host[1:close]
+        return host
+    if body.startswith("\\", len(authority)):
+        return host + "\\"  # an escape or line continuation: more host may follow
     head, _, port = host.rpartition(":")
     return head if head and port.isdigit() else host
 
@@ -1251,8 +1269,11 @@ def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> b
     """
     if label in _URL_LABELS or label == "url_credentials":
         start, end = _value_span(m, label)
-        rest = m.string[end : m.end() if label in _URL_LABELS else end + 512]
-        local = _url_host(rest) in _LOCAL_HOSTS
+        # One char past a DB URL's match: its tail stops at "@" and "\\",
+        # which _url_host must see (``@[::1]@evil.com`` is not local).
+        rest = m.string[end : m.end() + 1 if label in _URL_LABELS else end + 512]
+        # One scheme, no +srv: mongodb+srv://u:root@localhost/ is not local.
+        local = _url_host(rest) in _LOCAL_HOSTS and _local.one_scheme(m.string, start - 1)
         return _is_false_positive(m.string[start:end], file_path, stock_ok=local)
     validator = _PII_VALIDATORS.get(label)
     if validator is not None and not validator(_match_value(m)):
