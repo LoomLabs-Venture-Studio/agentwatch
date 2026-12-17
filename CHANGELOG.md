@@ -249,6 +249,8 @@ numbers refer to the GitHub repository.
   records each removed log's path hash, size and mtime (schema 3, table `pruned`);
   sync skips such a log until it changes. A log written to again is a live session
   and is recorded again.
+- `report --agent` rejects a name that is not an agent (exit 2, listing the valid
+  names) instead of printing "No sessions in this period".
 
 
 ## [0.2.2] - 2026-11-12

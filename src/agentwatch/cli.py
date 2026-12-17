@@ -2893,11 +2893,22 @@ def history_path():
     click.echo(str(db_path()))
 
 
+def _check_agent(ctx, param, value: str | None) -> str | None:
+    """An adapter name (history stores sessions under it), else a usage error."""
+    from agentwatch.agents import ADAPTERS
+
+    names = [a.name for a in ADAPTERS]
+    if value is not None and value not in names:
+        raise click.BadParameter(f"unknown agent {value!r}; one of: {', '.join(names)}")
+    return value
+
+
 @cli.command()
 @click.option("--days", type=click.IntRange(min=1, max=10000), default=7, show_default=True,
               help="Report period")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON (stable schema)")
-@click.option("--agent", default=None, help="Only this agent (e.g. claude-code)")
+@click.option("--agent", default=None, callback=_check_agent,
+              help="Only this agent (e.g. claude-code)")
 @click.option("--project", default=None, help="Only this project folder name")
 @click.option("--no-sync", is_flag=True, help="Use the history DB as is")
 @click.option("--format", "fmt", type=click.Choice(["text", "json", "csv"]), default="text",
