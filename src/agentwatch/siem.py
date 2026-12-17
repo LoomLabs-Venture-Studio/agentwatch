@@ -21,6 +21,7 @@ works either way rather than assuming the newest layout.
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,26 @@ _SEVERITY_TO_LOG_LEVEL = {
 
 class SiemExportError(RuntimeError):
     """Raised when SIEM export is requested but the `siem` extra isn't installed."""
+
+
+class _FileHandler(logging.FileHandler):
+    """A FileHandler that keeps the first write error instead of printing a
+    `--- Logging error ---` traceback (a full disk, a revoked mount), and
+    whose close() never raises (the final flush of a failed buffer would)."""
+
+    error: OSError | None = None
+
+    def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802 (logging API)
+        exc = sys.exc_info()[1]
+        if self.error is None:
+            self.error = exc if isinstance(exc, OSError) else OSError(str(exc))
+
+    def close(self) -> None:
+        try:
+            super().close()
+        except OSError as exc:
+            if self.error is None:
+                self.error = exc
 
 
 def _import_json_formatter():
@@ -97,7 +118,7 @@ class SiemLogger:
             self._logger.removeHandler(handler)
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(self.path, mode="a", encoding="utf-8")
+        handler = _FileHandler(self.path, mode="a", encoding="utf-8")
         handler.setFormatter(
             # `fmt` controls which LogRecord attributes are extracted at all
             # (JsonFormatter's field set is NOT "everything on the record"
@@ -175,7 +196,14 @@ class SiemLogger:
             extra=extra,
         )
 
+    @property
+    def error(self) -> OSError | None:
+        """The first write error (OSError), or None. Writes never raise: a
+        failed line is dropped and kept here for the caller to report once."""
+        return self._handler.error
+
     def close(self) -> None:
+        """Flush and release the file. Never raises; see `error`."""
         self._handler.close()
         self._logger.removeHandler(self._handler)
 

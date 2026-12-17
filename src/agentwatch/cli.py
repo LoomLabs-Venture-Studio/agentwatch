@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import click
 
@@ -43,6 +44,7 @@ from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
+    click_color,
     get_theme,
     list_themes,
     security_label_from_score,
@@ -94,9 +96,59 @@ def _export_siem_log(
                 report_type, score, len(warnings), security_stats=security_stats,
                 security_status=security_status,
             )
+        error = siem.error
     except SiemExportError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    except OSError as exc:
+        error = exc
+    if error is not None:
+        # Checked at startup, so the disk filled or the path went away since:
+        # say so once, and keep the report and exit code (SIEM is a side copy).
+        click.echo(f"agentwatch: SIEM log write failed: {error.strerror or error}", err=True)
+
+
+def _check_siem_log(siem_log: Path | None) -> None:
+    """Fail fast on a --siem-log that can't be used, before any scan or watch.
+
+    Opens (and closes) the real `SiemLogger`, so the same import, mkdir and
+    append-mode open as the export itself are tried: a missing `siem` extra
+    exits 1 (as `_export_siem_log` always has), an unwritable path exits 2,
+    the usage-error code. The live `watch`/`watch-all` export only reported
+    these in a toast, which `--headless` never shows. A write that fails
+    later (a full disk) is reported once and does not stop the run.
+    """
+    if siem_log is None:
+        return
+    try:
+        SiemLogger(siem_log).close()
+    except SiemExportError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except OSError as exc:
+        _write_failed("--siem-log", siem_log, exc)
+
+
+def _check_audit_log(audit_log: Path | None) -> None:
+    """Fail fast on an --audit-log that can't be written, before the scan:
+    the same mkdir and append-mode open as `_export_audit_log`."""
+    if audit_log is None:
+        return
+    try:
+        audit_log.parent.mkdir(parents=True, exist_ok=True)
+        with audit_log.open("a", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        _write_failed("--audit-log", audit_log, exc)
+
+
+def _write_failed(option: str, path: Path, exc: OSError) -> NoReturn:
+    """One line, no traceback, exit 2 (a usage error, like an unreadable --log)."""
+    # mkdir(exist_ok=True) on a parent that is a file says "File exists".
+    reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
+              else exc.strerror or exc)
+    click.echo(f"Error: cannot write {option} {path}: {reason}", err=True)
+    sys.exit(2)
 
 
 def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffer) -> None:
@@ -110,12 +162,15 @@ def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffe
     same path accumulate rather than clobber each other.
     """
     session_id = buffer.actions[0].session_id if buffer.actions else None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        for entry in audit_entries:
-            record = dict(entry)
-            record["session_id"] = session_id
-            f.write(json.dumps(record) + "\n")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            for entry in audit_entries:
+                record = dict(entry)
+                record["session_id"] = session_id
+                f.write(json.dumps(record) + "\n")
+    except OSError as exc:
+        _write_failed("--audit-log", path, exc)
 
 
 def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyzer | None:
@@ -317,12 +372,15 @@ def print_health_report(
     security_score: int | None = None,
     show_ids: bool = False,
     security_floor: int = 0,
+    health_report=None,
 ) -> None:
     """Print a formatted health report to stdout.
 
     With *security_score* (`check --security`), the headline is the security
     verdict (SECURE / AT RISK / COMPROMISED, the tier the exit code uses),
-    with the health status on the line below it.
+    with the health status on the line below it: *health_report*'s (health
+    findings only, the score plain `check` prints), then *report*'s, which
+    also weighs the security categories, as `Combined:`.
 
     `stats` (a `SessionStats`, optional) surfaces `peak_context_tokens` --
     the high-water mark of any single action's context size, which survives
@@ -342,7 +400,6 @@ def print_health_report(
 
     # Overall score - use theme-aware colors
     theme = get_theme()
-    status_color = theme.color_for(report.status)
     if security_score is not None:
         tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
         tier_status = security_status_from_score(tier_score)
@@ -350,18 +407,29 @@ def print_health_report(
             f"  Security:  {theme.emoji_for(tier_status)} "
             + click.style(
                 f"{security_label_from_score(tier_score)} ({security_score}%)",
-                fg=theme.color_for(tier_status),
+                fg=click_color(theme.color_for(tier_status)),
                 bold=True,
             )
         )
-    click.echo(
-        f"  {'Health:' if security_score is not None else 'Overall:':10} {report.emoji} "
-        + click.style(
-            f"{report.status.upper()} ({report.overall_score}%)",
-            fg=status_color,
-            bold=True,
+    def score_line(label: str, rep) -> None:
+        click.echo(
+            f"  {label:10} {rep.emoji} "
+            + click.style(
+                f"{rep.status.upper()} ({rep.overall_score}%)",
+                fg=click_color(theme.color_for(rep.status)),
+                bold=True,
+            )
         )
-    )
+
+    if security_score is None:
+        score_line("Overall:", report)
+    elif health_report is None:
+        score_line("Health:", report)
+    else:
+        score_line("Health:", health_report)
+        # The health and security categories weighed together: the score the
+        # exit code's health part uses, so it is shown, labelled as such.
+        score_line("Combined:", report)
     click.echo()
 
     # Category breakdown
@@ -564,13 +632,15 @@ def check(
     but not scored (--no-suppress counts them).
     3 = no log found, or nothing in it to check.
     """
+    _check_siem_log(siem_log)
     # Find log file
     note = None
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _check_no_data_json(security, no_suppress) if json_output else None,
+                     note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run checks over the whole session
@@ -586,8 +656,8 @@ def check(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _check_no_data_json(security, no_suppress) if json_output else None, note)
     ledger_summary = _ledger_summary(log, actions)  # informational: never scored
 
     # Suppressed security findings stay in the output but are not scored.
@@ -636,6 +706,7 @@ def check(
             security_score=calculate_security_score(warnings) if security else None,
             show_ids=security,
             security_floor=floor,
+            health_report=calculate_health(warnings) if security else None,
         )
 
         # Extra security output
@@ -784,7 +855,7 @@ def _print_suppressions(supp, outcome) -> None:
     for f in supp.ignored_files:
         click.echo(click.style(
             f"  {f['source'].title()} suppression file ignored: {f['reason']}.",
-            fg=theme.color_1))
+            fg=click_color(theme.color_1)))
     if hidden:
         by = {"user": 0, "project": 0}
         for entry in hidden.values():
@@ -798,12 +869,12 @@ def _print_suppressions(supp, outcome) -> None:
                     f"     [{w.signal}] id {finding_id(w)} ({entry.source}): "
                     f"{_suppression_reason(entry)}", dim=True))
     if floor:
-        click.echo(click.style(_floor_line(outcome), fg=theme.color_1))
+        click.echo(click.style(_floor_line(outcome), fg=click_color(theme.color_1)))
     for e in supp.expired:
         what = f"id {e.id}" if e.id else f"signal {one_line(e.signal, 64)}"
         click.echo(click.style(
             f"  Expired suppression ({e.source}, {what}, expired {e.expires.isoformat()}): "
-            "no longer applied", fg=theme.color_1))
+            "no longer applied", fg=click_color(theme.color_1)))
     if hidden or supp.expired or supp.ignored_files:
         click.echo()
 
@@ -814,7 +885,7 @@ def _print_blast_radius(summary: dict | None) -> None:
 
     line = blast_radius_line(summary) if summary else None
     if line:
-        click.echo(click.style(line, fg=get_theme().color_1))
+        click.echo(click.style(line, fg=click_color(get_theme().color_1)))
         click.echo()
 
 
@@ -848,7 +919,7 @@ def _print_posture_advisory(log: Path) -> None:
     why = ", ".join(r for r in p.reasons if r.startswith("-") or r.startswith("settings"))
     click.echo(click.style(
         "  Advisory: this session's agent runs with approvals skipped and no sandbox"
-        + (f" ({why})" if why else "") + ". Not scored.", fg=get_theme().color_1))
+        + (f" ({why})" if why else "") + ". Not scored.", fg=click_color(get_theme().color_1)))
     click.echo()
 
 
@@ -860,6 +931,50 @@ def _check_json(report, efficiency, warnings, buffer, note, goal_alignment=None)
     output["goal_alignment"] = goal_alignment.to_dict() if goal_alignment else None
     output["waste"] = _waste(warnings, buffer.stats)
     return output
+
+
+def _no_data(message: str, json_payload=None, note: str | None = None) -> NoReturn:
+    """Nothing to scan: *message* on stderr, exit 3. With --json,
+    *json_payload*(message, note) is printed too, so a `jq` pipeline gets a
+    JSON object rather than empty input."""
+    click.echo(message, err=True)
+    if json_payload is not None:
+        click.echo(json.dumps(json_payload(message, note), indent=2))
+    sys.exit(EXIT_NO_DATA)
+
+
+def _empty_suppressions_json(no_suppress: bool) -> dict:
+    """The `suppressions` block of a scan that suppressed nothing."""
+    from agentwatch import suppress
+
+    return _suppressions_json(suppress.Suppressions(enabled=not no_suppress),
+                              suppress.unsuppressed([]))
+
+
+def _check_no_data_json(security: bool, no_suppress: bool):
+    """`check --json` keys for an empty scan (a payload for _no_data). Scores
+    are null, not the 100 an empty scan would compute, and `error` says why
+    (the wording `visual` already uses); --security adds `suppressions`."""
+    def payload(message: str, note: str | None) -> dict:
+        buffer = ActionBuffer()
+        output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
+                             buffer, note)
+        output.update(overall_score=None, status=None, categories={}, efficiency=None,
+                      ledger_summary=None, error=message)
+        if security:
+            output["suppressions"] = _empty_suppressions_json(no_suppress)
+        return output
+    return payload
+
+
+def _security_no_data_json(no_suppress: bool):
+    """`security-scan --json` keys for an empty scan; see _check_no_data_json."""
+    def payload(message: str, note: str | None) -> dict:
+        output = _security_json([], ActionBuffer(), note)
+        output.update(security_score=None, status=None, error=message,
+                      suppressions=_empty_suppressions_json(no_suppress))
+        return output
+    return payload
 
 
 def _check_webhook(ctx, param, value: str | None) -> str | None:
@@ -1003,6 +1118,7 @@ def watch(
 ):
     """Watch one agent session in real-time (the watch-all dashboard, opened
     on that session)."""
+    _check_siem_log(siem_log)
     # Import here to avoid slow startup for non-watch commands
     from agentwatch.ui.multi_app import MultiAgentWatchApp
 
@@ -1028,7 +1144,7 @@ def watch(
         alerter=_make_alerter(notify, notify_min, notify_existing, webhook, budget,
                               notify_done=notify_done),
     )
-    app.run()
+    _run_app(app)
 
 
 def _session_proc(log: Path):
@@ -1132,7 +1248,7 @@ def _context_cell(agent: AgentProcess, width: int) -> str:
     if tone is None:
         return cell
     theme = get_theme()
-    return click.style(cell, fg=theme.color_3 if tone == "bad" else theme.color_1,
+    return click.style(cell, fg=click_color(theme.color_3 if tone == "bad" else theme.color_1),
                        bold=True if tone == "bad" else None)
 
 
@@ -1152,7 +1268,8 @@ def _posture_cell(agent: AgentProcess) -> str:
     p = posture_of(agent)
     text = label(p, ascii_safe(" · ", " / "))
     theme = get_theme()
-    color = {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p))
+    color = click_color(
+        {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p)))
     return click.style(text, fg=color, bold=tone(p) == "bad") if color else text
 
 
@@ -1711,6 +1828,7 @@ def watch_all(
     """
     if since is not None and not all_logs:
         raise click.UsageError("--since applies to --all-logs only")
+    _check_siem_log(siem_log)
     alerter = _make_alerter(notify, notify_min, notify_existing, webhook, budget, headless,
                             notify_done)
     from agentwatch.parser.logs import DEFAULT_SEARCH_PATHS
@@ -1755,9 +1873,24 @@ def watch_all(
         # Same engine, Textual's headless driver: no screen I/O; Ctrl+C exits
         # through the app's normal shutdown (on_unmount closes SIEM logs).
         click.echo("agentwatch: watching headless (Ctrl+C to stop)", err=True)
-        app.run(headless=True)
+        _run_app(app, headless=True)
         return
-    app.run()
+    _run_app(app)
+
+
+def _run_app(app, **kwargs) -> None:
+    """Run a Textual app; exit with its return code when it stopped on an error.
+
+    On an unhandled exception (a crash in compose or on mount, say) Textual
+    prints the traceback to stderr and sets `return_code` to 1, but `run()`
+    returns normally: without this the command exited 0, and a supervisor
+    running `watch-all --headless` saw success while nothing was watched.
+    """
+    app.run(**kwargs)
+    code = app.return_code
+    if code:
+        click.echo(f"agentwatch: stopped after an error (exit {code})", err=True)
+        sys.exit(code)
 
 
 @cli.command()
@@ -1864,12 +1997,14 @@ def security_scan(
     to scan. Findings listed in an ignore.toml suppression file are shown
     but not scored (--no-suppress counts them).
     """
+    _check_siem_log(siem_log)
+    _check_audit_log(audit_log)
     note = None
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _security_no_data_json(no_suppress) if json_output else None, note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
@@ -1884,8 +2019,8 @@ def security_scan(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _security_no_data_json(no_suppress) if json_output else None, note)
 
     # Suppressed findings stay in the output but are not scored.
     supp, outcome = _suppress_step(log, actions, all_warnings, no_suppress)
@@ -1936,7 +2071,7 @@ def security_scan(
         theme = get_theme()
         tier_status = security_status_from_score(_TIER_SCORE[tier])
         emoji = theme.emoji_for(tier_status)
-        color = theme.color_for(tier_status)
+        color = click_color(theme.color_for(tier_status))
         label = security_label_from_score(_TIER_SCORE[tier])
         click.echo(
             click.style(f"  {emoji} {label} ({security_score}%)", fg=color, bold=True)
@@ -2830,6 +2965,8 @@ def _sync_line(counts: dict, seconds: float) -> str:
             f"{counts['unchanged']} unchanged in {seconds:.1f}s")
     if counts["active"]:
         line += f"; {counts['active']} still being written (--include-active)"
+    if counts.get("pruned"):
+        line += f"; {counts['pruned']} pruned earlier, skipped"
     return line
 
 
@@ -2865,8 +3002,9 @@ def history_sync(days: float | None, include_active: bool):
               help="Delete sessions last active more than N days ago, e.g. 90d "
                    "(N >= 1)")
 def history_prune(older_than: str):
-    """Delete old sessions. A later sync without --days reads their logs
-    again if they are still on disk."""
+    """Delete old sessions. A later sync (or `report`) skips their logs while
+    they stay unchanged; a log written to again is a live session and is
+    read again."""
     import re
 
     from agentwatch.history import prune
@@ -2890,11 +3028,22 @@ def history_path():
     click.echo(str(db_path()))
 
 
+def _check_agent(ctx, param, value: str | None) -> str | None:
+    """An adapter name (history stores sessions under it), else a usage error."""
+    from agentwatch.agents import ADAPTERS
+
+    names = [a.name for a in ADAPTERS]
+    if value is not None and value not in names:
+        raise click.BadParameter(f"unknown agent {value!r}; one of: {', '.join(names)}")
+    return value
+
+
 @cli.command()
 @click.option("--days", type=click.IntRange(min=1, max=10000), default=7, show_default=True,
               help="Report period")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON (stable schema)")
-@click.option("--agent", default=None, help="Only this agent (e.g. claude-code)")
+@click.option("--agent", default=None, callback=_check_agent,
+              help="Only this agent (e.g. claude-code)")
 @click.option("--project", default=None, help="Only this project folder name")
 @click.option("--no-sync", is_flag=True, help="Use the history DB as is")
 @click.option("--format", "fmt", type=click.Choice(["text", "json", "csv"]), default="text",
@@ -3133,6 +3282,16 @@ def guard(state: str):
         sys.exit(1)
     click.echo(f"agentwatch guard: {'on' if guard_enabled() else 'off'}")
     click.echo(f"Settings: {guard_path()}")
+    if state != "off":
+        _echo_hook_status()
+
+
+def _echo_hook_status() -> None:
+    """Whether the plugin hook that reads these settings looks installed."""
+    from agentwatch.claude_plugin import status_lines
+
+    for line in status_lines():
+        click.echo(line)
 
 
 @cli.command()
@@ -3193,6 +3352,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     settings = load_notify()
     if settings is None:
         click.echo("agentwatch notify: off")
+        if state == "status":
+            _echo_hook_status()
         return
     sinks = ["desktop" if notify_command("t", "b") else "desktop (no notifier found)"]
     if isinstance(settings.get("webhook"), str):
@@ -3200,8 +3361,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     shown = settings.get("events") if isinstance(settings.get("events"), list) else events
     click.echo(f"agentwatch notify: on ({', '.join(map(str, shown))}) -> {', '.join(sinks)}")
     click.echo(f"Settings: {notify_path()}")
-    click.echo("Alerts come from the agentwatch Claude Code plugin's hook "
-               "(/plugin install agentwatch@agentwatch).")
+    click.echo("Alerts come from the agentwatch Claude Code plugin's hook.")
+    _echo_hook_status()
 
 
 def _check_cap(ctx, param, value: float | None) -> float | None:

@@ -281,3 +281,55 @@ def test_usage_record_without_usage_is_skipped():
     parser = CopilotParser()
     assert parser.parse_line(_ev("session.usage_record", {}, "55.000")) == []
     assert parser.parse_line(_ev("session.usage_record", {"usage": "x"}, "55.000")) == []
+
+
+# --- token usage from session.shutdown totals (Copilot CLI 1.0.90) -----------------
+# Synthetic: field names from real 1.0.90 events.jsonl shutdowns (2026-12-17).
+
+def _shutdown(models, ts="59.950"):
+    return _ev("session.shutdown", {
+        "shutdownType": "routine", "currentModel": next(iter(models)), "currentTokens": 9000,
+        "tokenDetails": {"input": {"tokenCount": 1}},  # not read: modelMetrics is
+        "modelMetrics": {m: {"requests": {"count": 3, "cost": 1},
+                             "usage": {"inputTokens": i, "outputTokens": o,
+                                       "cacheReadTokens": r, "cacheWriteTokens": w,
+                                       "reasoningTokens": 5}}
+                         for m, (i, o, r, w) in models.items()},
+    }, ts)
+
+
+def _totals(actions):
+    s = _buffer(actions).stats
+    return (s.total_input_tokens, s.total_output_tokens, s.total_cache_read,
+            s.total_cache_creation)
+
+
+def test_shutdown_totals_used_without_usage_records(tmp_path):
+    from agentwatch.parser.models import USAGE_RECORD, is_tool_call
+
+    log = SESSION[:-1] + [_shutdown({"model-a": (300000, 50, 200000, 90000),
+                                     "model-b": (4000, 7, 1000, 0)})]
+    actions = list(parse_file(_write(tmp_path / "events.jsonl", log)))
+    usage = [a for a in actions if a.tool_name == USAGE_RECORD]
+    assert [(a.model, a.tokens_in, a.session_total) for a in usage] == [
+        ("model-a", 10000, True), ("model-b", 3000, True)]  # input minus cache parts
+    assert not any(is_tool_call(a) for a in usage)
+    assert _totals(actions) == (13000, 57, 201000, 90000)
+    stats = _buffer(actions).stats
+    assert stats.estimated_cost is None  # still unknown, never $0.00
+    # A session total is not one call's prompt: no 300K "peak context", no 1M window guess.
+    assert stats.peak_context_tokens == 0 and stats.last_context_tokens == 0
+
+
+def test_running_session_without_shutdown_has_no_tokens(tmp_path):
+    actions = list(parse_file(_write(tmp_path / "events.jsonl", SESSION[:-1])))
+    assert _totals(actions) == (0, 0, 0, 0)
+    assert _buffer(actions).stats.estimated_cost is None
+
+
+def test_shutdown_totals_ignored_when_usage_records_exist(tmp_path):
+    # Mixed: per-call records and a shutdown whose totals cover the same calls.
+    log = USAGE_SESSION[:-1] + [_shutdown({"model-a": (999999, 99999, 9999, 999)})]
+    actions = list(parse_file(_write(tmp_path / "events.jsonl", log)))
+    assert _totals(actions) == (800, 120, 2100, 100)  # the two usage records only
+    assert not any(a.session_total for a in actions)

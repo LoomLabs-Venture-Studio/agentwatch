@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "textual>=0.50.0",
+    "textual>=6.2.0",
     "watchfiles>=0.21.0",
     "pydantic>=2.0.0",
     "click>=8.0.0",
