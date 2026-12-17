@@ -115,6 +115,11 @@ numbers refer to the GitHub repository.
   `model: null` for both and `history` stored an empty model. Cost is unchanged: a call is
   priced only from the cost the agent logged or a listed model price. `history` re-reads an
   affected log only when it changes.
+- `budget set --session 0` (or `--block 0` / `--day 0`) on the last cap now turns the
+  budget off, like `budget off`, and says so (`agentwatch budget: off (that was the last
+  cap)`). It was refused with "no cap set: give --session, --block or --day" although
+  `--session` was given, and the old cap, even a `deny` cap, stayed in force. `--action`
+  alone with no cap set is still refused.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom
