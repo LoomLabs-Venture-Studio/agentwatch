@@ -3247,6 +3247,7 @@ def budget_set(session: float | None, block: float | None, day: float | None,
     if session is None and block is None and day is None and action is None:
         raise click.UsageError("give at least one of --session, --block, --day, --action")
     settings = load_budget() or {}
+    had_cap = any(name in settings for name in CAPS)
     for name, value in zip(CAPS, (session, block, day)):
         if value == 0:
             settings.pop(name, None)
@@ -3258,7 +3259,7 @@ def budget_set(session: float | None, block: float | None, day: float | None,
         if 0 not in (session, block, day):
             raise click.UsageError("no cap set: give --session, --block or --day")
         # A 0 removed the last cap: the same as `budget off`.
-        _budget_off(" (that was the last cap)")
+        _budget_off(" (that was the last cap)" if had_cap else "")
         return
     try:
         save_budget(settings)

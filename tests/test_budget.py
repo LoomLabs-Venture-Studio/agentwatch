@@ -325,6 +325,7 @@ def test_cli_rejects_bad_input():
     # test_cli_zero_on_the_last_cap_turns_the_budget_off.)
     result = runner.invoke(cli, ["budget", "set", "--session", "0"])
     assert result.exit_code == 0 and not budget.budget_path().exists()
+    assert result.output == "agentwatch budget: off\n"
     # --action alone, with no cap set, is still refused.
     result = runner.invoke(cli, ["budget", "set", "--action", "deny"])
     assert result.exit_code == 2 and "no cap set" in result.output
