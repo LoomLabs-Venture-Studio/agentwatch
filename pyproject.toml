@@ -80,6 +80,9 @@ include = [
     "src/",
     "tests/",
     "skills/",
+    # The Claude Code plugin and its marketplace entry (tests read them).
+    "/plugin/",
+    "/.claude-plugin/",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",

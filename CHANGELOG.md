@@ -100,6 +100,9 @@ numbers refer to the GitHub repository.
   for its period), like schema 2 did; pruned logs stay out and sessions whose log is gone
   keep their rows. New `history sync --full` re-reads every log, changed or not, for later
   parser fixes.
+- The source distribution left out `plugin/hooks/`, `plugin/.claude-plugin/` and the root
+  `.claude-plugin/` but shipped the tests that read them, so `pytest` from the sdist failed.
+  They are included now; the wheel is unchanged.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
