@@ -180,7 +180,20 @@ def test_status_not_found_is_could_not_confirm(claude_dir):
 def test_status_bad_files_never_raise(claude_dir, content):
     (claude_dir / "plugins" / "installed_plugins.json").write_text(content, encoding="utf-8")
     (claude_dir / "settings.json").write_text(content, encoding="utf-8")
-    assert claude_plugin.hook_status().startswith("Claude Code hook: could not confirm")
+    status = claude_plugin.hook_status()
+    assert status.startswith("Claude Code hook: could not confirm")
+    if content == "{oops":  # not JSON: the file is named
+        assert "could not read ~/.claude/plugins/installed_plugins.json" in status
+
+
+def test_status_malformed_settings_named_but_plugin_still_found(claude_dir):
+    _install(claude_dir, enabled=None)
+    (claude_dir / "settings.json").write_text("{oops", encoding="utf-8")
+    assert "plugin agentwatch@agentwatch installed" in claude_plugin.hook_status()
+    (claude_dir / "plugins" / "installed_plugins.json").write_text("{oops", encoding="utf-8")
+    status = claude_plugin.hook_status()
+    assert "could not read ~/.claude/plugins/installed_plugins.json" in status
+    assert "unreadable" not in status
 
 
 def test_status_any_error_is_could_not_confirm(claude_dir, monkeypatch):

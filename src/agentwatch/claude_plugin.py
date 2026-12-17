@@ -69,14 +69,16 @@ def _hook_status() -> str:
     dirs = config_dirs()
     if not dirs:
         return f"Claude Code hook: could not confirm (no Claude Code config dir); {INSTALL}"
-    unreadable = []
+    unreadable: list[Path] = []
     for base in dirs:
-        try:
-            installed = _load(base / "plugins" / "installed_plugins.json")
-            settings = _load(base / "settings.json")
-        except (OSError, ValueError):
-            unreadable.append(base)
-            continue
+        loaded = []
+        for path in (base / "plugins" / "installed_plugins.json", base / "settings.json"):
+            try:
+                loaded.append(_load(path))
+            except (OSError, ValueError):  # unreadable, too large or not JSON
+                unreadable.append(path)
+                loaded.append(None)
+        installed, settings = loaded
         plugins = installed.get("plugins") if isinstance(installed, dict) else None
         ids = [p for p in (plugins if isinstance(plugins, dict) else ()) if _ours(p)]
         enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
@@ -91,7 +93,8 @@ def _hook_status() -> str:
             return (f"Claude Code hook: plugin {ids[0]} installed but turned off "
                     f"(enabledPlugins in {_show(base / 'settings.json')})")
     where = ", ".join(_show(d) for d in dirs)
-    why = f"{_show(unreadable[0])} unreadable" if unreadable else f"no agentwatch plugin in {where}"
+    why = (f"could not read {_show(unreadable[0])}" if unreadable
+           else f"no agentwatch plugin in {where}")
     return f"Claude Code hook: could not confirm ({why}); to install: {INSTALL}"
 
 
