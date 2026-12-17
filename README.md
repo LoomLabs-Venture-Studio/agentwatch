@@ -91,6 +91,16 @@ before a catastrophic command or a read of your secrets files
 /plugin install agentwatch@agentwatch
 ```
 
+The plugin runs the `agentwatch` command, so install AgentWatch first (see
+Install). Without it on your PATH the plugin can't do anything, and says so
+in Claude Code once a day (where `sh` is available: macOS, Linux, Git Bash on
+Windows). `agentwatch guard status` shows whether the plugin
+looks installed.
+
+`agentwatch notify on` adds an alert (desktop, plus a Slack-style webhook with
+`--webhook URL`) when a session needs your permission or input, or has
+finished; `agentwatch notify off` turns it off.
+
 ### Spend caps
 
 Claude Code's `--max-budget-usd` works only with `claude -p`. With the

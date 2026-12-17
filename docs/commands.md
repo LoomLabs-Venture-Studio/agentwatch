@@ -14,14 +14,22 @@ list of options, for example `agentwatch check --help`.
 | --- | --- |
 | watch every running assistant live | [`watch-all`](#watch-all) |
 | watch one session live | [`watch`](#watch) |
+| see every report in your browser | [`visual`](#visual) |
 | check a session once | [`check`](#check) |
 | check a session for security problems only | [`security-scan`](#security-scan) |
 | list the assistants running now | [`ps`](#ps) |
+| see the tools a session used, and what failed | [`tools`](#tools) |
+| check each subagent of a Claude Code session | [`subagents`](#subagents) |
+| see what a session ran, changed, deleted and contacted | [`ledger`](#ledger) |
 | see what your assistants cost | [`report`](#report), [`stats`](#stats), [`history`](#history) |
 | find secrets in old session logs | [`audit`](#audit) |
 | clean a file before sharing it | [`scrub`](#scrub) |
+| check your assistants' configs for risky settings | [`config-scan`](#config-scan) |
 | see every program using AI on this computer | [`detect`](#detect) |
 | see who local AI programs talk to | [`net`](#net) |
+| turn Claude Code's command guard off or on | [`guard`](#guard) |
+| get an alert when Claude Code needs you or has finished | [`notify`](#notify) |
+| cap what Claude Code sessions may spend | [`budget`](#budget) |
 | show a warning in Claude Code's status line | [`statusline`](#statusline) |
 | list the checks or the word sets | [`list-detectors`](#list-detectors), [`themes`](#themes) |
 
@@ -71,6 +79,24 @@ recent Claude Code session.
 agentwatch watch --security
 ```
 
+### visual
+
+The reports (`ps`, `check`, `security-scan`, `audit`, `stats`, `report`,
+`history`, subagents and each running assistant's last step) in a page in your
+browser, refreshed while it is open. It only listens on your own computer
+(127.0.0.1), and the printed address holds a one-time key, so other programs
+and other computers can't read it. Read only: `audit` and a history sync run
+only when you ask for them on the page. Press Ctrl+C to stop.
+
+| Option | What it does |
+| --- | --- |
+| `--port N` | Use this port (default `0`: any free port) |
+| `--no-open` | Print the address; don't open a browser |
+
+```bash
+agentwatch visual
+```
+
 ## Check once
 
 ### check
@@ -93,7 +119,10 @@ agentwatch check --security --log session.jsonl
 ```
 
 With `--security` the report opens with the security verdict (secure, at risk
-or compromised), and the health score on the line below it.
+or compromised). Below it, `Health:` is the health score, the same one `check`
+without `--security` prints, and `Combined:` weighs the health and security
+categories together. The exit code uses the combined score and the verdict (see
+[Use in CI](#use-in-ci)).
 
 ### security-scan
 
@@ -122,7 +151,10 @@ AI model for a second opinion without changing any score. That model runs in
 Ollama, a free app that runs AI models on your own computer. Both need
 optional extras; see the
 [README](https://github.com/LoomLabs-Venture-Studio/agentwatch#siem-integration-optional).
-`watch` and `watch-all` accept them too.
+`watch` and `watch-all` accept them too. Every one of these commands checks
+`--siem-log` first: without the extra it stops with exit 1, and with a file it
+can't write it stops with exit 2. `watch-all --headless` exits 1 if the engine
+stops on an error.
 
 ### ps
 
@@ -143,6 +175,62 @@ measure it).
 agentwatch ps
 ```
 
+### tools
+
+The tools one session called: calls, failures, the most common kind of error,
+and the time they took. Without `--log` it picks the session `check` would.
+It shows only tool names, file names and commands (one line, secrets hidden),
+never tool arguments, results or error text.
+
+| Option | What it does |
+| --- | --- |
+| `-l`, `--log FILE` | The session's log file |
+| `--calls` | Also list every call |
+| `--json` | Output as JSON |
+| `--format text\|json\|csv` | Output format; `csv` is one long table: `table,rank,name,metric,value` |
+
+```bash
+agentwatch tools --calls
+```
+
+### subagents
+
+The health of each subagent (cto, engineer, qa, ...) of a Claude Code session,
+each scored like `check`, newest first, with its high and critical health
+warnings. Without `--log` it picks the session `check` would.
+
+| Option | What it does |
+| --- | --- |
+| `-l`, `--log FILE` | A Claude Code session log, or one of its subagent logs |
+| `--all` | Every subagent, not just the newest 10 |
+| `--active` | Only subagents that wrote something in the last 10 minutes |
+| `--json` | Output as JSON |
+
+```bash
+agentwatch subagents --active
+```
+
+### ledger
+
+What one session ran, changed, deleted and contacted: one row per command, file
+write or edit, deleted path and network host. Rows are marked destructive
+(`rm`, `git rm`, `git clean`, `git reset --hard`, `git push --force`, `del`,
+`Remove-Item`, or anything the command guard would ask about) and outside the
+project. Commands are one line with secrets hidden; tool results, file contents
+and error text are never shown, and nothing is stored. Without `--log` it picks
+the session `check` would. `check` adds a one-line "Blast radius" summary.
+
+| Option | What it does |
+| --- | --- |
+| `-l`, `--log FILE` | The session's log file |
+| `--project DIR` | The project folder, for logs that don't record one (used to mark rows outside it) |
+| `--format text\|jsonl\|csv` | Output format; `jsonl` is one JSON row per line |
+| `--kind KINDS` | Only these kinds, comma-separated: `command`, `write`, `edit`, `delete`, `network` |
+
+```bash
+agentwatch ledger --kind delete,network
+```
+
 ## Cost
 
 ### report
@@ -153,10 +241,12 @@ project, and the change from the week before.
 
 | Option | What it does |
 | --- | --- |
-| `--days N` | A different period |
-| `--agent NAME` | Only one assistant, for example `claude-code` |
+| `--days N` | A different period (1 to 10,000 days) |
+| `--agent NAME` | Only one assistant, for example `claude-code`; an unknown name is an error that lists the valid ones |
 | `--project NAME` | Only one project folder |
+| `--no-sync` | Use the history as it is; don't sync first |
 | `--json` | Output as JSON |
+| `--format text\|json\|csv` | Output format; `csv` is one long table: `table,rank,name,metric,value` |
 
 ```bash
 agentwatch report
@@ -188,8 +278,14 @@ the assistant's replies.
 | Command | What it does |
 | --- | --- |
 | `history sync` | Record new or changed sessions (`report` does this for you) |
-| `history prune --older-than 90d` | Delete sessions older than 90 days (at least `1d`) |
+| `history prune --older-than 90d` | Delete sessions last active more than 90 days ago (at least `1d`) |
 | `history path` | Print where the history file is |
+
+`history sync` takes `--days N` (only logs written in the last N days) and
+`--include-active` (also logs written in the last minute, from sessions still
+running). A pruned session stays out of the history while its log is unchanged;
+if the assistant writes to that log again, the session counts as active and is
+recorded again.
 
 ## Secrets and privacy
 
@@ -232,6 +328,27 @@ agentwatch scrub notes.txt
 
 A scrubbed key is hidden, not safe: if a key leaked, replace it.
 
+### config-scan
+
+Checks your assistants' configs for risky settings: MCP servers, hooks, the
+status line, permissions, skills, commands, agents, plugins and `CLAUDE.md` of
+Claude Code, Cursor, VS Code (Copilot), Codex, Gemini CLI and Cline, both your
+user configs and the current project's. Offline and read only: it makes no
+network calls, changes nothing and never prints a secret. Scripts inside skills
+are checked for piping a download into a shell, decoding and running a payload,
+downloading and running a file, and reading credential files.
+
+| Option | What it does |
+| --- | --- |
+| `--path DIR` | Check this project folder instead of the current one |
+| `--baseline` | Record the skills, plugins and MCP servers installed now (as keyed hashes only); later scans report what changed (medium), was added or removed (low). Run it again to accept changes |
+| `--json` | Output as JSON |
+
+```bash
+agentwatch config-scan
+agentwatch config-scan --baseline
+```
+
 ## Your computer
 
 ### detect
@@ -259,6 +376,74 @@ others) connect to, and which of their ports other computers can reach.
 
 ```bash
 agentwatch net --once
+```
+
+## Claude Code plugin
+
+These commands change settings that only AgentWatch's Claude Code plugin reads;
+the
+[README](https://github.com/LoomLabs-Venture-Studio/agentwatch#claude-code-plugin)
+shows how to install it. The plugin runs the `agentwatch` command, so
+AgentWatch must be on your PATH; when it isn't, the plugin says so in Claude
+Code once a day (where `sh` is available: macOS, Linux, Git Bash on Windows). `guard` and `notify` (except `off`) also say whether the
+plugin looks installed, or "could not confirm" when they can't tell, and warn
+when `agentwatch` is not on your PATH.
+
+### guard
+
+`agentwatch guard off` turns off the plugin's command guard, which asks you
+before a catastrophic command (`rm -rf ~`, `git push --force`, `mkfs`,
+`curl ... | sh`, ...) or a read of a secrets file (`.env`, SSH keys, cloud
+credentials). `agentwatch guard on` turns it back on (it is on by default), and
+`agentwatch guard` or `agentwatch guard status` shows which. Under `claude -p`
+an ask becomes a deny, so `off` lets unattended runs through.
+
+```bash
+agentwatch guard status
+```
+
+### notify
+
+Alerts when a Claude Code session needs you (a permission prompt or a question)
+or has finished, as a desktop notification and, with `--webhook`, a post to a
+Slack-style webhook. Off by default. `agentwatch notify on` turns them on for
+every Claude Code session on this computer (`on` again replaces the settings),
+`agentwatch notify off` turns them off, and `agentwatch notify status` shows
+them.
+
+| Option | What it does |
+| --- | --- |
+| `--webhook URL` | With `on`: also post each alert as JSON `{"text": ...}`. Stored in a private settings file and never printed |
+| `--events LIST` | With `on`: which alerts, comma-separated: `needs-input`, `done` (default both) |
+
+```bash
+agentwatch notify on --events needs-input
+```
+
+### budget
+
+Spend caps for Claude Code sessions. Before each tool call the plugin checks
+the caps; over one, Claude Code asks you to continue (or, with
+`--action deny`, the call is blocked), asking again at each further 25% over the
+cap. The assistant is told once at 80%. Costs are estimates at list price; on a
+subscription `--block` is the most useful. `--block` and `--day` need
+`agentwatch statusline --cost` in your status line, which keeps their numbers
+fresh. No caps by default.
+
+| Command | What it does |
+| --- | --- |
+| `budget set --session USD` | Cap each session (with its subagents) |
+| `budget set --block USD` | Cap each 5-hour usage block, all sessions |
+| `budget set --day USD` | Cap each day (local time), all sessions |
+| `budget set --action ask\|deny` | Over a cap: ask you (the default) or block the call |
+| `budget status` | Show the caps and the spend so far, when known |
+| `budget off` | Remove every cap |
+
+`budget set` keeps the caps you don't name, and `0` removes one; `budget off`
+removes them all.
+
+```bash
+agentwatch budget set --session 5 --block 20
 ```
 
 ## Setup and reference
@@ -297,7 +482,8 @@ agentwatch --theme classic check
 
 AgentWatch also installs a second command, `agentguard`, with security always
 on: `agentguard scan`, `agentguard check`, `agentguard watch`,
-`agentguard watch-all`, `agentguard audit` and `agentguard config-scan`. Each
+`agentguard watch-all`, `agentguard audit`, `agentguard config-scan` and
+`agentguard ledger`. Each
 takes the same options as its `agentwatch` command (`scan` is `security-scan`),
 and `agentguard --theme <name>` works too.
 
@@ -310,25 +496,48 @@ exit code: 0 lets the job continue, anything else fails it.
 | Command | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
 | `check` | Health 60 or more | Health 40 to 59 | Health below 40 | No log found or nothing to scan |
-| `check --security` | Health 60+ and secure | Health 40 to 59, or at risk | Health below 40, or compromised | No log found or nothing to scan |
+| `check --security` | Combined 60+ and secure | Combined 40 to 59, or at risk | Combined below 40, or compromised | No log found or nothing to scan |
 | `security-scan` | Secure (100) | At risk (50 to 99) | Compromised (below 50) | No log found or nothing to scan |
 | `audit` | No high or critical finding | A high finding | A critical finding | No session logs to scan |
+| `config-scan` | Nothing above low | A medium finding | A high finding | |
+| `tools`, `ledger` | Done | Log can't be parsed or isn't an agent log | | No log found or nothing to scan |
+| `subagents` | Done (also with no subagents) | | | No log found |
 | `scrub --dry-run` | Nothing found | Something found | Error | |
 | `scrub` | Done | | Error | |
 
-`check --security` takes the worse of its health result and its security
-result, so one critical security finding exits 2 even when the health score is
-high. Only high or critical findings can make a session compromised: low and
-medium findings alone exit 1 at most. When there's nothing to scan (no log found, or a log with no actions in
-it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
+`check --security` exits with the worse of two results: its combined score
+(the `Combined:` line, health and security categories weighed together) and the
+security verdict, which is also `security-scan`'s exit code. The verdict comes
+from the security score: 100 is secure
+(exit 0), 50 to 99 at risk (exit 1), below 50 compromised (exit 2). A session
+can only be compromised when it has a high or critical finding and at least one
+leak, injection or exfiltration finding (or another finding outside the list
+below) of medium or above. Destructive or access findings alone stop at at risk
+and exit 1, even when they are critical: `sudo` and other privilege changes,
+`rm -rf` and other dangerous commands, mass deletes or overwrites, sensitive
+folder and credential file access, suspicious hosts or ports, uploads,
+undeclared connections, and new, networked, chained or installed skills. So
+`sudo rm -rf` on its own exits 1, while a leaked key in a written file
+exits 2. Low and medium findings alone also exit 1 at most. Reverse shells,
+listeners, log wiping and disabling security can make a session compromised
+on their own. While a suppressed finding still counts toward the verdict (one
+of the compromise class, or an id that may cover more than one finding), the
+verdict is at least at risk.
+
+When there's nothing to scan (no log found, or a log with no actions in it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
 can tell a missing log from a warning; `subagents` exits 3 only when no log is
 found. Exit 1 also means a file they can open but can't parse or don't
 recognize as an agent log, such as a text file. A `--log` file that doesn't
-exist or can't be read is a usage error and exits 2.
+exist or can't be read is a usage error and exits 2, and so is a `--siem-log`
+or `--audit-log` file that can't be written (checked before the scan starts).
+If a `--siem-log` write fails later, for example on a full disk, AgentWatch
+says so in one line and the report and exit code stay the same.
 
 ```yaml
 - name: Check the agent's session
   run: agentwatch check --security --log agent-session.jsonl
 ```
 
-Add `--json` to get a machine-readable report alongside the exit code.
+Add `--json` to get a machine-readable report alongside the exit code. When
+there's nothing to scan, `check --json` and `security-scan --json` still print
+a JSON object: the scores and `status` are `null` and `error` says why.

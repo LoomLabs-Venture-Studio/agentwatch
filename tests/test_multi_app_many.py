@@ -91,6 +91,8 @@ def test_all_logs_defaults_to_24h(monkeypatch, tmp_path, args, since):
     seen = {}
 
     class App:
+        return_code = None
+
         def __init__(self, **kwargs):
             seen.update(kwargs)
 
