@@ -94,6 +94,9 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The declared Textual floor is now `textual>=6.2.0` (was `>=0.50.0`). Older Textual
+  versions could be installed but never worked: 0.50 to 1.0 fail on CSS errors and 2.0 to
+  6.1 crash on `Footer(compact=)` in `watch`, `watch-all` and `watch-all --headless`.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom
