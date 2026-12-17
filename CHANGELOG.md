@@ -94,6 +94,13 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The context-rot "repeated tool calls" measure (`tool_thrash.py`) counts only real tool
+  calls (`is_tool_call`, as `LoopDetector` does). Claude Code `queue-operation`, `system`
+  and `text_output` entries were tallied as calls, so `watch` showed
+  `'queue-operation' repeated 32x in last 100 actions` as its top signal on a session with
+  background subagents. Calls with no path or command (SendMessage, MCP tools) are now keyed
+  on their input like `LoopDetector`, so 12 messages to different agents are not one call
+  repeated 12x. The evidence now reads `... in last N tool calls`.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom

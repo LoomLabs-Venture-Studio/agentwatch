@@ -8,6 +8,7 @@ turn-level ``turns_since_progress`` sub-metric.
 from __future__ import annotations
 
 import hashlib
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from agentwatch.detectors.base import normalize_error
@@ -15,16 +16,18 @@ from agentwatch.detectors.health._window import (
     scaled_action_window,
     session_maturity_factor,
 )
+from agentwatch.detectors.health.loops import _loop_key
 from agentwatch.detectors.security.secret_scanner import redact_truncate
-from agentwatch.parser.models import MetricResult, Turn, turns_from_buffer
+from agentwatch.parser.models import MetricResult, Turn, is_tool_call, turns_from_buffer
 
 if TYPE_CHECKING:
     from agentwatch.parser.models import ActionBuffer
 
 def _tool_call_hash(action) -> str:
-    """Produce a short hash of tool name + normalized arguments."""
-    key = f"{action.tool_name}|{action.file_path or ''}|{action.command or ''}"
-    return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()[:12]
+    """Produce a short hash of tool name + normalized arguments: LoopDetector's
+    key, so a tool with neither path nor command (SendMessage, MCP tools) is
+    keyed on its input, not its name alone."""
+    return hashlib.md5(_loop_key(action).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------
@@ -32,11 +35,18 @@ def _tool_call_hash(action) -> str:
 # ---------------------------------------------------------------------------
 
 def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[float, list[str]]:
-    """Score for repeated identical tool calls in the last *window* actions.
+    """Score for repeated identical tool calls among the last *window* tool calls.
+
+    Only real tool calls count (``is_tool_call``, as in ``LoopDetector``):
+    Claude Code's "queue-operation", "system" and "text_output" entries and
+    other role labels are neither tallied nor allowed to take window slots,
+    or a session with queued subagent notifications reads as a loop.
 
     Returns (score 0..1, evidence list).
     """
-    recent = buffer.last(window, activity=True)
+    recent = list(islice(
+        (a for a in reversed(buffer.actions) if is_tool_call(a)), window,
+    ))[::-1]
     if len(recent) < 4:
         return 0.0, []
 
@@ -61,7 +71,7 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
                 elif a.command:
                     # Shown in rot "Top signals": redact before cutting.
                     desc += f": {redact_truncate(a.command, 60)}"
-                evidence.append(f"'{desc}' repeated {max_count}x in last {window} actions")
+                evidence.append(f"'{desc}' repeated {max_count}x in last {window} tool calls")
                 break
 
     return score, evidence
