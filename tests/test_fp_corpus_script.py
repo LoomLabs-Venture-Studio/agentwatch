@@ -24,7 +24,7 @@ def test_scan_log_matches_security_scan_and_names_rules():
     rules = {(f["signal"], f["rule"]) for f in res["findings"]}
     assert ("hidden_instruction", r"display:\s*none") in rules
     assert ("secret_leak", "aws_access_key@file_write") in rules
-    assert ("credential_access", "token") in rules
+    assert ("dns_exfil", r"dig\s+.*\.") in rules
     assert all(f["rule"] != "?" for f in res["findings"])
     # evidence is one redacted line: the example key never appears in full
     assert not any("AKIAIOSFODNN7EXAMPLE" in f["evidence"] for f in res["findings"])

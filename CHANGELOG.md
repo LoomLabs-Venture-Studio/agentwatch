@@ -94,6 +94,14 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `credential_access` no longer fires on source or docs files whose path holds a credential
+  word (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`,
+  `docs/secrets-management.md`; editing one was critical). The word patterns (password,
+  secret, token, api key, keychain, ...) skip a file with a code or docs extension (`.py`,
+  `.ts`, `.js`, `.go`, `.rs`, `.java`, `.md`, ...) unless its own name is a credential
+  word (`secrets.py`, `token.ts`, `passwords.md`). Credential files (`.env`, SSH keys,
+  `*.pem`, `secrets.json`, ...) and other extensions (`tokens.txt`, `secrets.yaml`,
+  `set_token.sh`) are unchanged; so is the docs-lookup check in `exfil_pattern`.
 - `privilege_escalation` no longer fires on ordinary `chmod` modes (`chmod 700 ~/.x`,
   `644`, `755`, `600`, `1777`). A chmod counts only when its mode grants privilege: a
   setuid/setgid bit (`4755`, `2755`, `6755`, `u+s`, `g+s`, `+s`), `--reference`, a mode

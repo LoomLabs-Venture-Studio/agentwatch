@@ -175,7 +175,8 @@ _DOCS_COMMAND_MAX = 64 * 1024  # one command or Grep/Glob field, before splittin
 
 def _is_credential_text(text: str) -> bool:
     """credential_access's patterns (is_credential_like_path, which also
-    matches the Windows form of every part, #268) on the raw text and on
+    matches the Windows form of every part, #268; code_files: a word in a
+    source file's name still counts here, so no lowering changes) on the raw text and on
     _norm_path's form (directory parts kept whole, so nothing matched before
     #268 is lost), and the exact names above on _norm_path's form. Text over
     _DOCS_TOKEN_MAX counts as a hit (no regex)."""
@@ -185,7 +186,7 @@ def _is_credential_text(text: str) -> bool:
     if _is_docs_credential_file(norm):
         return True
     forms = (text,) if norm == text else (text, norm)
-    return any(is_credential_like_path(t) for t in forms)
+    return any(is_credential_like_path(t, code_files=True) for t in forms)
 
 
 # A shell command can reach the network without a network_host (the Claude

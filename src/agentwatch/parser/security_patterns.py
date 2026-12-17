@@ -136,16 +136,47 @@ CREDENTIAL_EXTRA_PATTERN = compile_linear(
 )
 
 
-def is_credential_like_path(path: str | None) -> bool:
+# Source code and docs: a word in such a file's path (`secret_scanner.py`,
+# `token_refresh.py`, `docs/secrets-management.md`) names what the code is
+# about, not a file holding a secret. Not here: shell scripts, text, data
+# and config files (`tokens.txt`, `auth.json`, `secrets.yaml`, `deploy.sh`).
+_CODE_EXTENSIONS = frozenset({
+    "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts",
+    "scala", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm", "lua",
+    "dart", "ex", "exs", "erl", "hs", "clj", "vue", "svelte", "css", "scss", "html",
+    "md", "rst", "adoc",
+})
+# ...unless the file's own name (without its extension) is a credential word:
+# `secrets.py`, `credentials.js`, `token.ts`, `passwords.md`.
+_CREDENTIAL_STEMS = frozenset({
+    "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd",
+    "token", "tokens", "apikey", "apikeys", "api_key", "api_keys", "api-key", "api-keys",
+    "keychain", "vault",
+})
+
+
+def _code_file(path: str) -> bool:
+    """*path*'s file name has a source-code or docs extension and its stem
+    is not a credential word."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    stem, dot, ext = name.rpartition(".")
+    return bool(dot and stem) and ext in _CODE_EXTENSIONS and stem not in _CREDENTIAL_STEMS
+
+
+def is_credential_like_path(path: str | None, *, code_files: bool = False) -> bool:
     """Raw match: `is_sensitive_path` OR the extra credential-like patterns.
+    The extra (word) patterns skip source-code and docs files whose own name
+    is not a credential word (_code_file: `secret_scanner.py`), unless
+    *code_files* (a word anywhere counts, as before).
 
     Mirrors `CredentialAccessDetector._is_sensitive` exactly (same two
     checks, same order) so the raw counter and the detector never disagree.
     """
     if not path:
         return False
+    extra = code_files or not _code_file(path)
     return any(
-        SENSITIVE_PATH_REGEX.search(p) or CREDENTIAL_EXTRA_PATTERN.search(p)
+        SENSITIVE_PATH_REGEX.search(p) or (extra and CREDENTIAL_EXTRA_PATTERN.search(p))
         for p in _path_forms(path)
     )
 

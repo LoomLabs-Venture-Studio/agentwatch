@@ -139,3 +139,48 @@ def test_many_ordinary_chmods_stay_fast_and_fail_closed():
     t = time.perf_counter()
     assert is_privilege_command(text)  # past _CHMOD_MAX a numeric chmod counts
     assert time.perf_counter() - t < 0.5
+
+
+# --- credential_access: a word in a source file's name is not a secret file --
+
+from agentwatch.detectors.security.credentials import CredentialAccessDetector  # noqa: E402
+from agentwatch.parser.security_patterns import is_credential_like_path  # noqa: E402
+
+
+def _file(tool: str, path: str, tool_type: ToolType) -> ActionBuffer:
+    buf = ActionBuffer()
+    buf.add(Action(timestamp=datetime(2026, 12, 17, 12, 0), tool_name=tool,
+                   tool_type=tool_type, success=True, file_path=path))
+    return buf
+
+
+@pytest.mark.parametrize("path", [
+    "/repo/src/agentwatch/detectors/security/secret_scanner.py",
+    "/repo/src/auth/token_refresh.py",
+    "/repo/tests/test_password_reset.ts",
+    "/repo/web/apiKeyForm.jsx",
+    "/repo/docs/secrets-management.md",
+    "/home/dev/secret-project/src/main.go",
+    "C:\\repo\\src\\token_store.rs",
+])
+def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
+    assert not is_credential_like_path(path)
+    assert CredentialAccessDetector().check(_file("Edit", path, ToolType.EDIT)) is None
+
+
+@pytest.mark.parametrize("path", [
+    "/repo/config/secrets.py", "/repo/src/secret.go", "/repo/token.ts",
+    "/repo/docs/passwords.md", "/repo/.env", "/home/u/.ssh/id_rsa", "/repo/secrets.json",
+    "/repo/auth_tokens.json", "/repo/tokens.txt", "/repo/deploy/secrets.yaml",
+    "/repo/scripts/set_token.sh", "/home/u/.aws/credentials", "/repo/server.key",
+    "/repo/src/secret_scanner.py::$DATA",
+])
+def test_credential_files_still_fire(path):
+    assert is_credential_like_path(path)
+    w = CredentialAccessDetector().check(_file("Edit", path, ToolType.EDIT))
+    assert w is not None and w.signal == "credential_access" and w.severity.value == "critical"
+
+
+def test_docs_lookup_still_reads_words_in_code_file_names():
+    """network.py's docs-lookup lowering keeps its old view (code_files=True)."""
+    assert is_credential_like_path("/repo/src/token_refresh.py", code_files=True)
