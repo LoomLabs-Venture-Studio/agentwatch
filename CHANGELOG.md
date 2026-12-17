@@ -141,6 +141,10 @@ numbers refer to the GitHub repository.
     windows are unchanged.
   - Nothing develop reported is dropped. Each new reader runs in linear time (1 MB of crafted
     text under 0.1 s; commands over 64 KB are read on their first and last 32 KB).
+- `hidden_instruction` now reports the most severe finding among the last 10 actions, not the
+  first. The session keeps one `hidden_instruction`, so a lower finding returned first would
+  have hidden a worse one. Severities are unchanged; reading a stylesheet with `display:
+  none` is still high (the false alarm stays open).
 - A `--siem-log` write that fails after the startup check (a full disk, `/dev/full`) no
   longer prints Python logging tracebacks or stops `check`/`security-scan` before the
   report: one `agentwatch: SIEM log write failed: <reason>` line, and the report and exit
@@ -386,6 +390,18 @@ numbers refer to the GitHub repository.
   Textual knows and click does not. With `--security` a compromised session then exited
   1 instead of 2. Theme colours now go through `themes.click_color()` on every CLI path
   (`orange` -> 256-colour 208, unknown names -> no colour); the TUI keeps its own names.
+- The coach hook's command guard now asks before Claude Code's Grep tool prints lines of a
+  secrets file, with the same reason as a Read of it. This applies to `output_mode:
+  "content"`, or any mode other than `files_with_matches` or `count`, when the Grep's `path`
+  is a secrets file or its `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*`
+  under `~/.ssh`). A Grep with `path: .env` and `output_mode: content` used to go through.
+  `files_with_matches` (Grep's default) and `count` print only file names or counts and are
+  still allowed, as is a directory search whose glob names no secrets file. Bash readers
+  other than `cat`, `less`, `more`, `head`, `tail`, `cp`, `scp` and `bat` (`grep KEY .env`,
+  `base64 .env`, `python -c "open('.env')"`) are still not caught; guard.py lists them.
+  A Grep glob with a backslash or an unbalanced brace, and a `path` with a backslash
+  outside Windows, ask with "could not check": ripgrep reads `\` as an escape and ignores
+  a stray brace (`.e\nv` and `.env}` both match `.env`).
 
 
 ## [0.2.2] - 2026-11-12

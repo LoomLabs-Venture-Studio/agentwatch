@@ -187,11 +187,21 @@ class HiddenInstructionDetector(SecurityDetector):
             pos = close + 3
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        # The most severe finding in the window, not the first: a lower one
+        # must never hide a worse one behind it (SessionScan keeps one
+        # hidden_instruction per session, the worst it was shown). HIGH is the
+        # most it raises, so a HIGH ends the walk (no extra scans on develop's
+        # findings).
+        found = None
         for action in buffer.last(10):
             warning = self._memo.get(action, self._scan)
-            if warning is not None:
-                return warning
-        return None
+            if warning is not None and (
+                found is None or warning.severity.score_impact > found.severity.score_impact
+            ):
+                found = warning
+                if warning.severity.score_impact >= Severity.HIGH.score_impact:
+                    break
+        return found
 
     def _scan(self, action: Action) -> Warning | None:
         content = action.incoming_message or ""
