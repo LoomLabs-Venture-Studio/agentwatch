@@ -91,6 +91,7 @@ def test_uncompleted_call_flushed_at_eof(tmp_path):
     entries = SESSION[:1] + [_start("c9", "bash", {"command": "sleep 999"}, "56.000")]
     actions = list(parse_file(_write(tmp_path / "events.jsonl", entries)))
     assert [(a.command, a.success) for a in actions] == [("sleep 999", True)]
+    assert actions[0].unpriced  # cost unknown, not $0.00
 
 
 def test_process_pattern_skips_loader_and_vscode_extension():

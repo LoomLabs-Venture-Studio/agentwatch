@@ -109,7 +109,8 @@ numbers refer to the GitHub repository.
   also has `session.shutdown` / `session.usage_checkpoint` totals counts each call once.
   Copilot cost is now unknown (`cost_total: null`, `n/a`) instead of `0.0`: Copilot bills by
   subscription and `usage.cost` is a premium-request multiplier, not dollars. 1.0.90 logs
-  (no usage records) are parsed as before, with cost unknown.
+  (no usage records) are parsed as before, with cost unknown. `history` re-reads an
+  affected log only when it changes.
 - Gemini CLI and Cline now record the model id of each model call (Gemini: the message's
   `model`; Cline: `modelInfo.id`, legacy `modelInfo.modelId`). `report` showed
   `model: null` for both and `history` stored an empty model. Cost is unchanged: Gemini

@@ -141,6 +141,8 @@ class CopilotParser:
         """Emit calls that never completed. Batch reads only, like CodexParser.flush()."""
         remaining = list(self._pending.values())
         self._pending.clear()
+        for action in remaining:
+            action.unpriced = True
         return remaining
 
 
