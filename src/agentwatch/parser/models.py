@@ -131,6 +131,9 @@ class Action:
     # Usage summed over many API calls (Copilot CLI 1.0.90's session.shutdown
     # totals): counted in totals, but not one call's prompt (context_tokens).
     session_total: bool = False
+    # API calls this usage covers: 1, or a session total's request count
+    # (Copilot CLI shutdown modelMetrics.<model>.requests.count).
+    api_calls: int = 1
 
     # Security-relevant fields
     incoming_message: str | None = None  # For prompt injection detection

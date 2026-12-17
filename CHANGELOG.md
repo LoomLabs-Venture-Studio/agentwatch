@@ -94,6 +94,37 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- An upgraded history DB kept the numbers older parsers wrote (Copilot CLI 0 tokens,
+  Gemini / Cline with no model, Claude Code sessions with `call-started` records counted
+  twice). History schema 4 re-reads every log once on the next `history sync` (or `report`,
+  for its period), like schema 2 did; pruned logs stay out and sessions whose log is gone
+  keep their rows. New `history sync --full` re-reads every log, changed or not, for later
+  parser fixes.
+- The source distribution left out `plugin/hooks/`, `plugin/.claude-plugin/` and the root
+  `.claude-plugin/` but shipped the tests that read them, so `pytest` from the sdist failed.
+  They are included now; the wheel is unchanged.
+- `tools --json` / `--format json`, `stats --json` / `--format json` and `subagents --json`
+  printed nothing when there was nothing to scan. They now print their usual JSON object with
+  empty values and an `error` field, like `check --json`; `ledger --format jsonl` prints one
+  `{"schema": 1, "error": ...}` line. Exit codes are unchanged (3, or 1 for `stats`).
+  `report --format json` already printed its object.
+- `watch-all --all-logs`: alerts (`agentwatch: synth — loop`) and SIEM records
+  (`agent_type: null`) had no agent. The agent is now taken from the log path, as the table
+  already did (`Claude Code · synth — loop`).
+- `guard status` / `notify status` said the hook was installed for a project- or local-scope
+  plugin install in another project, or with `disableAllHooks` set. They now count a user
+  install or a project/local install for the current folder, read this folder's
+  `.claude/settings.json` and `settings.local.json` too (local over project over user),
+  report `disableAllHooks` as "hooks disabled", and say "could not confirm" for an unknown
+  install scope or a settings file they cannot read.
+- The plugin and marketplace descriptions (what `/plugin` shows) named only the coach and
+  the scrub skill; they now also list the command guard, loop breaker, spend caps,
+  attention alerts and the PATH hint. A test keeps the plugin version equal to the
+  package version.
+- Copilot CLI 1.0.90 sessions counted 1 call per model in `report` (and its averages) where
+  the session's shutdown summary records 2-4 requests. The call count now comes from
+  `modelMetrics.<model>.requests.count` (1 when it is missing); tokens were already right.
+  Existing history rows are corrected by the schema 4 re-read.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
