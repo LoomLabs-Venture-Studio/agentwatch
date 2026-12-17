@@ -70,7 +70,10 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # reverse-shell pattern (test_takeover_socket.py: attacks still match).
     "python_socket_words": {},
     "attack_strings_as_data": {"takeover_command": "critical"},
-    "sleep_then_local_curl": {"c2_beacon": "critical"},
+    # Intended fix: a client naming only loopback hosts (`sleep 2; curl -s
+    # http://127.0.0.1:8000/health`) is not a beacon. Non-loopback beacons
+    # still fire (test_network_detectors.py TestC2BeaconLoopback).
+    "sleep_then_local_curl": {},
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},

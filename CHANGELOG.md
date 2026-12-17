@@ -94,6 +94,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `c2_beacon` / `repeated_beacon` no longer fire on loopback. `sleep N; curl
+  localhost:PORT` (waiting for a dev server, a debug port) is a beacon pattern only when a
+  network client in it names a host that is not loopback (localhost, 127.0.0.0/8, ::1,
+  0.0.0.0) or is rerouted (a proxy option or `*_proxy` variable, `--resolve`, `--connect-to`,
+  a config file). A client the command does not name as a word (`curl $URL`, text in quotes)
+  keeps the finding. Repeated fetches of a loopback host are not counted.
 - `loop` no longer fires on different edits to one file. An edit's loop key (Edit, MultiEdit,
   Write and the other parsers' edit tools) now holds a hash of what it writes, so 6 different
   successful Edits to one file are work, and only the same edit repeated is a loop. The coach

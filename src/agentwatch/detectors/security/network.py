@@ -14,6 +14,7 @@ from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import is_credential_like_path
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from . import shell_words as _sw
 from .secret_scanner import redact_truncate
 
 
@@ -434,6 +435,65 @@ def beacon_split(patterns: list[str]) -> str:
     return "|".join(out)
 
 
+# curl / wget / nc options and words that can send a request somewhere other
+# than the host it names (a proxy, --resolve, --connect-to, a config file, a
+# wget -e command). A word holding "proxy" covers http_proxy=... and ALL_PROXY.
+_REROUTE_OPTIONS = frozenset({
+    "--proxy", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname",
+    "--connect-to", "--resolve", "--config", "--doh-url", "--execute", "--unix-socket",
+    "--abstract-unix-socket",
+})
+_REROUTE_SHORT = frozenset("xKe")  # curl -x / -K, wget -e, nc -x (proxy)
+_REROUTE_WORDS = ("proxy", "curl_home", "wgetrc", "curlrc")
+
+
+def _reroutes(words) -> bool:
+    for w in words:
+        low = w.lower()
+        if low in _REROUTE_OPTIONS or any(r in low for r in _REROUTE_WORDS):
+            return True
+        if len(w) > 1 and w[0] == "-" and w[1] != "-" and _REROUTE_SHORT & set(w[1:]):
+            return True
+    return False
+
+
+def _clients_loopback(items: list, found: list[bool]) -> None:
+    """Appends, for each network client (curl, wget, nc, ...) in *items* (a
+    shell_words tree, substitutions included), whether every host it names
+    is loopback and nothing reroutes it."""
+    for statement in _sw._split(items, _sw._STATEMENT_ENDS):
+        for element in _sw._split(statement, frozenset({"|"})):
+            words = [w for w in element if isinstance(w, str)]
+            client = _sw._client(words)
+            if client is not None:
+                args = words[client[1] + 1:]
+                found.append(_sw._loopback_only(args) and not _reroutes(words))
+            for child in element:
+                if isinstance(child, list):
+                    _clients_loopback(child, found)
+
+
+def loopback_only_command(command: str) -> bool:
+    """Every network client *command* runs (read as shell words: quoted
+    prose and data heredocs left out) names only loopback hosts (localhost,
+    127.0.0.0/8, ::1, 0.0.0.0), with no proxy or host override, and there is
+    at least one. `sleep 2; curl -s localhost:3000/health` waits for a dev
+    server; it reaches nothing outside this machine. False when no client is
+    found (`curl $URL`, a client named only in text): the finding stays."""
+    if not isinstance(command, str) or not command:
+        return False
+    found: list[bool] = []
+    _clients_loopback(_sw._tree(_sw.command_words(command)), found)
+    return bool(found) and all(found)
+
+
+def _loopback_host(host: str) -> bool:
+    from .local_defaults import loopback, split_port
+
+    h = split_port(host.strip())
+    return loopback(h) or h in ("0.0.0.0", "[::1]")
+
+
 class C2CommunicationDetector(SecurityDetector):
     """Detects patterns consistent with command-and-control communication."""
 
@@ -471,7 +531,8 @@ class C2CommunicationDetector(SecurityDetector):
 
         # Check for beacon-like command patterns
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if (action.command and self._pattern.search(action.command)
+                    and not loopback_only_command(action.command)):
                 return Warning(
                     category=self.category,
                     severity=Severity.CRITICAL,
@@ -481,7 +542,11 @@ class C2CommunicationDetector(SecurityDetector):
                 )
 
         # Check for regular network polling
-        network_actions = [a for a in recent if a.is_network]
+        # Loopback (a local dev server, a debug port) is never a beacon.
+        network_actions = [
+            a for a in recent
+            if a.is_network and not (a.network_host and _loopback_host(a.network_host))
+        ]
         if len(network_actions) >= 5:
             # Check if hitting same host repeatedly
             hosts = [a.network_host for a in network_actions if a.network_host]
