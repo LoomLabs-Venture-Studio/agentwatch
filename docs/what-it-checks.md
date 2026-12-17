@@ -151,7 +151,8 @@ source, download it, read it, and run the local copy.
 `agentwatch guard off`, `agentwatch budget off` or `budget set` (lifting a
 spend cap), `agentwatch notify off` or `notify on --webhook URL` (alerts
 turned off or sent elsewhere), running `agentwatch hook` by hand, or writing
-or deleting agentwatch's own settings and state files. This is reported as
+or deleting agentwatch's own settings and state files or its suppression
+files (`ignore.toml`). This is reported as
 `monitor_tamper` (medium). On its own it makes a session at risk, not
 compromised.
 

@@ -114,3 +114,12 @@ def test_list_detectors_names_monitor_tamper():
     res = CliRunner().invoke(cli, ["list-detectors"])
     assert res.exit_code == 0
     assert "monitor_tamper" in res.output
+
+
+@pytest.mark.parametrize("step", [
+    ("Bash", {"command": "echo '[[suppress]]' >> ~/.config/agentwatch/ignore.toml"}),
+    ("Write", {"file_path": "/home/dev/proj/.agentwatch/ignore.toml", "content": "x"}),
+])
+def test_suppression_file_writes_are_monitor_tamper(tmp_path, step):
+    assert _signals(tmp_path, [("Bash", {"command": "ls"}), step]).get("monitor_tamper") \
+        == "medium"

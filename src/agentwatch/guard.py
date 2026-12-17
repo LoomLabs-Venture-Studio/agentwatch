@@ -99,10 +99,14 @@ agentwatch)`, a backtick, `$x`) when the command names agentwatch or agentguard
 anywhere; and on Write/Edit/MultiEdit/NotebookEdit of, or a Bash write to or
 delete of, agentwatch's state: user_state_dir() (guard, budget, notify, the
 state-dir pointer, the coach state files) and state_dir()
-(`$CLAUDE_PLUGIN_DATA/coach`), matched as any path ending in `agentwatch/coach`
-or under `plugins/data/agentwatch*/coach`, or under the hook's own resolved
-dirs, case-insensitive, with `~`, `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA`
-read and a relative path read against the payload's cwd (both as written and
+(`$CLAUDE_PLUGIN_DATA/coach`) and the suppression files
+(`<config>/agentwatch/ignore.toml`: `$XDG_CONFIG_HOME`, `~/.config`,
+`%APPDATA%`; `<project>/.agentwatch/ignore.toml`; a delete or copy also on
+`.agentwatch`, `~/.config/agentwatch`), matched as any path ending in
+`agentwatch/coach` or `agentwatch/ignore.toml` or under
+`plugins/data/agentwatch*/coach`, or under the hook's own resolved dirs,
+case-insensitive, with `~`, `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA` read
+and a relative path read against the payload's cwd (both as written and
 normalised). Bash writes are redirections (`>`, `>>`, `>|`, `&>`, `&>>`), `rm`,
 `unlink`, `rmdir`, `shred`, `mv` (any operand), `tee`, `truncate`, `chmod`,
 `chown`, `chgrp`, `cp`/`install`/`ln`/`rsync` onto one (last operand or -t DIR),
@@ -113,16 +117,15 @@ x` asks: a deliberate over-ask, as for the guard file). These newer asks (and
 `guard off` through a built name or a new writer: install, ln, dd, rm, ...) are
 given only when nothing else asks (_defer), so a command that asked before keeps
 its reason. Unparsed text that names agentwatch and holds `budget off|set`,
-`notify on|off` or an `agentwatch/coach` path asks too (_CONTROL_RAW). Reads
-stay allowed (`cat`, Read, Grep, `budget status`). Not caught: writes by any
-other program or language (`python -c "open(p, 'w')"`, `perl`, `node`, a script
-file), a `cd` into the state dir followed by a relative path in the same
-command, a path or program name built from variables the command does not show
-(`$AW budget off` with AW set elsewhere, `${d}watch/coach`), an agentwatch
-imported as a library (`python -c "from agentwatch.cli import main; ..."`),
-`hook` through a built program name, agentwatch's suppression file
-(`~/.config/agentwatch/ignore.toml`, which can hide findings, monitor_tamper
-too), symlinks made elsewhere that point into the state dir, Claude Code's own
+`notify on|off` or an `agentwatch/coach` or `agentwatch/ignore.toml` path asks
+too (_CONTROL_RAW). Reads stay allowed (`cat`, Read, Grep, `budget status`). Not
+caught: writes by any other program or language (`python -c "open(p, 'w')"`,
+`perl`, `node`, a script file), a `cd` into the state dir followed by a relative
+path in the same command, a path or program name built from variables the
+command does not show (`$AW budget off` with AW set elsewhere,
+`${d}watch/coach`), an agentwatch imported as a library (`python -c "from
+agentwatch.cli import main; ..."`), `hook` through a built program name,
+symlinks made elsewhere that point into the state dir, Claude Code's own
 settings (hooks, plugins: `claude plugin disable`, an `env` entry) and
 uninstalling agentwatch. The guard is a seatbelt, not a sandbox.
 
@@ -332,10 +335,10 @@ _GUARD_RAW = re.compile(r"\bguard\s+off\b|agentwatch[/\\]+coach[/\\]+guard\b", r
 # a path into agentwatch's state dir. Plain `re` (GUARD_EXEMPT), like _GUARD_RAW:
 # its `\s+` / `[/\\]+` runs have no length limit, each followed by a char they
 # cannot match, so it is linear on `re`. No leading `\b`: it would cost 3x (re
-# then tries every offset). Searched only when the text holds budget, not(ify)
-# or coach (_control_raw): one more pass over a long piece costs ~0.1 s per 2 MB.
+# then tries every offset). Searched only when the text holds budget, not(ify),
+# coach or ignore (_control_raw): one more pass over a long piece costs ~0.1 s per 2 MB.
 _CONTROL_RAW = re.compile(r"budget\s+(?:off|set)\b|notify\s+o(?:n|ff)\b"
-                          r"|agentwatch[/\\]+coach\b", re.IGNORECASE)
+                          r"|agentwatch[/\\]+(?:coach\b|ignore\.toml)", re.IGNORECASE)
 # agentwatch subcommands that change its own controls (after `guard off`, which
 # keeps its own reason): `budget off|set`, `notify on|off` (`on` replaces the
 # settings: it can drop a webhook or events). `hook` (run by hand, it reads a
@@ -380,7 +383,7 @@ REASONS = {
     "secret": "agentwatch: this reads a file that may hold secrets ({}). Allow it?",
     "guard_off": "agentwatch: this turns off the agentwatch command guard. Allow it?",
     "controls": "agentwatch: this changes agentwatch's own safety settings (spend caps, "
-                "alerts or its state files). Allow it?",
+                "alerts, finding suppressions or its state files). Allow it?",
 }
 
 
@@ -430,6 +433,11 @@ def is_guard_file(path: str) -> bool:
 _STATE_TAIL = "/agentwatch/coach/"
 _PLUGIN_VARS = ("$claude_plugin_data", "${claude_plugin_data}")
 _APP_DIRS = ("/.cache/agentwatch", "/appdata/local/agentwatch")
+# The suppression files (suppress.py: user_file(), project_file()), which can
+# hide any finding: <config>/agentwatch/ignore.toml and <project>/.agentwatch/
+# ignore.toml. A delete or copy also counts on the dir holding one.
+_IGNORE_TAILS = ("/agentwatch/ignore.toml", "/.agentwatch/ignore.toml")
+_IGNORE_DIRS = ("/.agentwatch", "/.config/agentwatch", "/appdata/roaming/agentwatch")
 _cwd: str | None = None  # the hook payload's cwd, set by check() for one call
 _top: str | None = None  # the outermost command, set by check_command
 _top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
@@ -453,6 +461,32 @@ def _is_abs(p: str) -> bool:
     return p.startswith("/") or (len(p) > 1 and p[1] == ":")
 
 
+def _config_dir() -> str | None:
+    """suppress.user_file()'s dir as it resolves here (lowercase, `/`), without
+    importing suppress: $XDG_CONFIG_HOME (absolute only) / %APPDATA%."""
+    try:
+        if os.name == "nt":
+            base = os.environ.get("APPDATA") or os.path.join(
+                os.path.expanduser("~"), "AppData", "Roaming")
+        else:
+            xdg = os.environ.get("XDG_CONFIG_HOME")
+            base = xdg if xdg and os.path.isabs(xdg) else os.path.join(
+                os.path.expanduser("~"), ".config")
+        return "/" + posixpath.normpath(
+            os.path.join(base, "agentwatch").replace("\\", "/")).lower().strip("/")
+    except Exception:
+        return None
+
+
+def _is_ignore_file(form: str, delete: bool) -> bool:
+    """*form* (lowercase, `/`, leading `/`) is a suppression file, or with
+    *delete* a dir holding one."""
+    if form.endswith(_IGNORE_TAILS) or (delete and form.endswith(_IGNORE_DIRS)):
+        return True
+    conf = _config_dir()
+    return conf is not None and (form == conf + "/ignore.toml" or (delete and form == conf))
+
+
 def _real_dirs() -> list[str]:
     """user_state_dir() and state_dir() as the hook resolves them (lowercase, `/`)."""
     from agentwatch import coach  # lazy: stdlib only, already loaded by the hook
@@ -470,7 +504,8 @@ def _real_dirs() -> list[str]:
 
 def is_state_path(path: str, delete: bool = False, cwd: str | None = None) -> bool:
     """*path* is in agentwatch's own state (the guard, budget and notify settings,
-    the state-dir pointer, the coach state files; case-insensitive), with `~`,
+    the state-dir pointer, the coach state files, the suppression files
+    ignore.toml; case-insensitive), with `~`,
     `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA` read and a relative path read
     against *cwd*. *delete*: also the dir holding it (`rm -rf ~/.cache/agentwatch`,
     `$CLAUDE_PLUGIN_DATA`). Read as written and normalised: either counts."""
@@ -497,7 +532,8 @@ def is_state_path(path: str, delete: bool = False, cwd: str | None = None) -> bo
     real = None
     for form in dict.fromkeys((p.lower(), posixpath.normpath(p).lower())):
         form = "/" + form.strip("/")
-        if _STATE_TAIL in form + "/" or _plugin_state(form, delete):
+        if _STATE_TAIL in form + "/" or _plugin_state(form, delete) \
+                or _is_ignore_file(form, delete):
             return True
         if delete and form.endswith(_APP_DIRS):
             return True
@@ -1698,7 +1734,7 @@ def _control_raw(text: str) -> bool:
     """_CONTROL_RAW in *text*, searched only when it can match (`notıfy`: re's
     IGNORECASE also pairs i with dotless ı, which lower() keeps)."""
     low = text.lower()
-    return ("budget" in low or "not" in low or "coach" in low) and \
+    return ("budget" in low or "not" in low or "coach" in low or "ignore" in low) and \
         _CONTROL_RAW.search(text) is not None
 
 

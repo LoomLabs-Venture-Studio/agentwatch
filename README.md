@@ -101,7 +101,8 @@ The guard also asks before the agent changes agentwatch's own controls:
 `agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
 run through Bash, or a write to or delete of agentwatch's settings and state
 files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
-plugin's data dir). Run those commands yourself, in a terminal. The guard is a
+plugin's data dir) or its suppression files (`~/.config/agentwatch/ignore.toml`,
+`<project>/.agentwatch/ignore.toml`). Run those commands yourself, in a terminal. The guard is a
 seatbelt, not a sandbox: an agent that wants to get around it can (a
 `python -c` write, a program name built at run time). Use Claude Code
 permissions or a sandbox to contain an agent.

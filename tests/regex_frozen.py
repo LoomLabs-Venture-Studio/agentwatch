@@ -280,7 +280,7 @@ GUARD_ADDED = {
     # The self-tamper fix: _GUARD_RAW's sibling for the other controls (plain
     # `re`, GUARD_EXEMPT).
     '_CONTROL_RAW': ('budget\\s+(?:off|set)\\b|notify\\s+o(?:n|ff)\\b'
-                     '|agentwatch[/\\\\]+coach\\b', 2),
+                     '|agentwatch[/\\\\]+(?:coach\\b|ignore\\.toml)', 2),
 }
 
 # Sprint 49 Wave B2: every regex the ledger compiles or calls inline, as on

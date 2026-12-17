@@ -525,7 +525,8 @@ def test_control_raw_4mb():
 
     size = 4 * _MB
     slow = []
-    for unit in ("budget ", "notify\t", "agentwatch/", "agentwatch\\", "b", " ", "n"):
+    for unit in ("budget ", "notify\t", "agentwatch/", "agentwatch\\", "agentwatch/ignore",
+                 "b", " ", "n"):
         text = (unit * (size // len(unit) + 1))[:size]
         t = best_cpu(lambda text=text: guard._CONTROL_RAW.search(text), 0.5 * size / _MB)
         if t > 0.5 * size / _MB:

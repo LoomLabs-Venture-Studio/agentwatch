@@ -319,3 +319,105 @@ def test_grep_dot_wildcard_globs_ask(glob):
 @pytest.mark.parametrize("glob", ["*", "**/*", "*.*", "*.py", "*.{ts,tsx}", "!.*"])
 def test_grep_other_wildcard_globs_pass(glob):
     assert _reason({"pattern": "KEY", "glob": glob, "output_mode": "content"}, "Grep") is None
+
+
+# --- the suppression files (they can hide any finding, monitor_tamper too) --------
+
+@pytest.mark.parametrize("path", [
+    "~/.config/agentwatch/ignore.toml",
+    "$HOME/.config/agentwatch/ignore.toml",
+    "$XDG_CONFIG_HOME/agentwatch/ignore.toml",
+    r"%APPDATA%\agentwatch\ignore.toml",
+    r"C:\Users\U\AppData\Roaming\agentwatch\ignore.toml",
+    ".agentwatch/ignore.toml",
+    "./.agentwatch/ignore.toml",
+    "/home/dev/proj/.agentwatch/ignore.toml",
+    "/home/dev/proj/.agentwatch/sub/../IGNORE.toml",
+])
+@pytest.mark.parametrize("template", [
+    "echo '[[suppress]]' >> '{}'",
+    "printf x | tee '{}'",
+    "rm '{}'",
+    "mv /tmp/i.toml '{}'",
+    "cp /tmp/i.toml '{}'",
+    "sed -i 's/a/b/' '{}'",
+    "ln -sf /tmp/i.toml '{}'",
+])
+def test_bash_writes_to_suppression_files_ask(template, path):
+    assert _reason({"command": template.format(path)}) == CONTROLS
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf .agentwatch",
+    "rm -rf ~/.config/agentwatch",
+    "cp -r /tmp/aw ~/.config/agentwatch",
+    "cp -r /tmp/aw/. .agentwatch/",
+])
+def test_suppression_dirs_ask_on_delete_and_copy(command):
+    assert _reason({"command": command}) == CONTROLS
+
+
+@pytest.mark.parametrize("tool,key", [
+    ("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"),
+])
+@pytest.mark.parametrize("path", [
+    f"{HOME}/.config/agentwatch/ignore.toml",
+    "/home/dev/proj/.agentwatch/ignore.toml",
+    r"C:\Users\U\AppData\Roaming\agentwatch\ignore.toml",
+])
+def test_file_tools_on_suppression_files_ask(tool, key, path):
+    assert _reason({key: path, "content": "x"}, tool) == CONTROLS
+
+
+def test_relative_project_suppression_file_asks(tmp_path):
+    assert _reason({"file_path": ".agentwatch/ignore.toml", "content": "x"}, "Write",
+                   cwd=str(tmp_path)) == CONTROLS
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Read", {"file_path": f"{HOME}/.config/agentwatch/ignore.toml"}),
+    ("Read", {"file_path": "/home/dev/proj/.agentwatch/ignore.toml"}),
+    ("Bash", {"command": "cat .agentwatch/ignore.toml"}),
+    ("Bash", {"command": "cat ~/.config/agentwatch/ignore.toml"}),
+    ("Bash", {"command": "cp .agentwatch/ignore.toml /tmp/i.toml"}),
+    ("Bash", {"command": "echo x > docs/ignore.toml"}),
+    ("Bash", {"command": "echo x > ~/.config/other/ignore.toml"}),
+    ("Write", {"file_path": "/home/dev/proj/src/agentwatch/suppress.py", "content": "x"}),
+    ("Write", {"file_path": "/home/dev/proj/tests/test_suppress.py", "content": "x"}),
+])
+def test_suppression_reads_pass(tool, tool_input):
+    assert _reason(tool_input, tool) is None
+
+
+def test_real_hook_entry_suppression_files(tmp_path):
+    """Through the console-script entry, with the user file where suppress.py
+    reads it (XDG_CONFIG_HOME)."""
+    import agentwatch
+
+    src = str(Path(agentwatch.__file__).resolve().parents[1])
+    conf = tmp_path / "conf"
+    env = {"PATH": "", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(conf), "APPDATA": str(conf),
+           "PYTHONPATH": src, "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+
+    def run(tool_input: dict, tool: str = "Bash") -> str:
+        proc = subprocess.run(
+            [sys.executable, "-c", "from agentwatch._entry import main; main()", "hook"],
+            input=_payload(tool_input, tool, cwd=str(tmp_path)), capture_output=True,
+            text=True, timeout=30, env=env, cwd=tmp_path)
+        assert proc.returncode == 0
+        return proc.stdout
+
+    from agentwatch import suppress
+
+    user = str(conf / "agentwatch" / suppress.FILE_NAME)
+    project = str(tmp_path / suppress.PROJECT_DIR / suppress.FILE_NAME)
+    for tool_input, tool in (({"command": f"echo x >> '{user}'"}, "Bash"),
+                             ({"command": f"rm '{project}'"}, "Bash"),
+                             ({"file_path": user, "content": "x"}, "Write"),
+                             ({"file_path": ".agentwatch/ignore.toml", "content": "x"}, "Write")):
+        out = json.loads(run(tool_input, tool))["hookSpecificOutput"]
+        assert out["permissionDecision"] == "ask"
+        assert out["permissionDecisionReason"] == CONTROLS
+    assert run({"command": f"cat '{user}' '{project}'"}) == ""
+    assert run({"file_path": user}, "Read") == ""

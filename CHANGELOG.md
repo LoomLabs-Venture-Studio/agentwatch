@@ -123,6 +123,13 @@ numbers refer to the GitHub repository.
   block now says "Stop and ask the user to raise or remove the cap." instead of naming the
   commands. Not caught (guard.py docs, README): writes by other programs or languages
   (`python -c`), `cd` then a relative path, names built from variables set elsewhere.
+- The agent could also hide any finding (`monitor_tamper` too) by writing agentwatch's
+  suppression files. The guard now asks (same fixed reason, which now names finding
+  suppressions) on a write to or delete of `<config>/agentwatch/ignore.toml`
+  (`$XDG_CONFIG_HOME`, `~/.config`, `%APPDATA%`) or `<project>/.agentwatch/ignore.toml`, by
+  Bash or a file tool, and on deleting or copying onto `.agentwatch` or
+  `~/.config/agentwatch`. Reading them stays allowed. Such a write is a `monitor_tamper`
+  finding too.
 - A Grep in content mode with a glob of a dot and only wildcards (`.*`, `.?*`, `.[!.]*`)
   was allowed while `.e?v` asked; it names every dotfile (.env, .netrc, ...) and now asks.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
