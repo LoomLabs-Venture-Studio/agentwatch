@@ -7,8 +7,9 @@ import re
 from agentwatch._regex import MatchLike, compile_linear
 from agentwatch.parser.models import ActionBuffer
 from agentwatch.parser.security_patterns import (
-    CREDENTIAL_EXTRA_PATTERN,
+    CREDENTIAL_EXTRA_PATTERN,  # noqa: F401 -- kept importable here (tests/regex_frozen.py)
     CREDENTIAL_EXTRA_PATTERNS,
+    is_credential_like_path,
     is_sensitive_path,
 )
 
@@ -30,12 +31,9 @@ class CredentialAccessDetector(SecurityDetector):
     EXTRA_SENSITIVE_PATTERNS = CREDENTIAL_EXTRA_PATTERNS
 
     def _is_sensitive(self, path: str) -> bool:
-        """Check if path is sensitive."""
-        if is_sensitive_path(path):
-            return True
-        if CREDENTIAL_EXTRA_PATTERN.search(path):
-            return True
-        return False
+        """Check if path is sensitive: the shared helper, so the raw counter
+        and this detector match the same POSIX and Windows forms (#268)."""
+        return is_credential_like_path(path)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         recent = buffer.last(10)
