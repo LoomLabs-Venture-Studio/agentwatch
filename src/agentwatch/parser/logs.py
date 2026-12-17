@@ -411,11 +411,14 @@ def _parse_timestamp(entry: dict) -> datetime | None:
 # hashes) and "api-request-shape" (system prompt + tool list), both timed.
 # "api-request-blob" (request message copies) is untimed and its type is
 # neither user nor assistant, so it never yields an action; listed so that
-# stays true.
+# stays true. Claude Code 2.1.351+ writes "call-started" (toolUseId, name,
+# input) before each tool call runs; the call itself still arrives as an
+# assistant tool_use, so as a flat entry it was a phantom second call.
+# tests/test_non_action_entries.py lists every known type: add new ones there.
 _NON_ACTION_TYPES = frozenset(
     {
         "attachment", "pr-link", "file-history-delta", "continued-in",
-        "api-request", "api-request-shape", "api-request-blob",
+        "api-request", "api-request-shape", "api-request-blob", "call-started",
     }
 )
 

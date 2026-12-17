@@ -94,6 +94,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
+  Code writes one before each tool call; each became a second, always successful
+  `call-started` action, so `tools` and `ledger` listed every call twice and the phantom
+  success between failures reset `error_spiral` (3 failing test runs scored 100 with no
+  warning instead of 91 with HIGH `error_spiral`). It also kept the coach hook's loop
+  breaker from arming. `history` re-reads an affected log only when it changes.
 - `ledger` now cuts the query and fragment of a URL whose scheme is glued to `_`, a digit or
   a non-ASCII letter (`_https://h/x?sig=1`, `1https://…`) or is longer than 31 characters;
   those rows kept the query (#280). Rows for other URLs are unchanged.
