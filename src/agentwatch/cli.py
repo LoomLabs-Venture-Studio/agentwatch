@@ -317,12 +317,15 @@ def print_health_report(
     security_score: int | None = None,
     show_ids: bool = False,
     security_floor: int = 0,
+    health_report=None,
 ) -> None:
     """Print a formatted health report to stdout.
 
     With *security_score* (`check --security`), the headline is the security
     verdict (SECURE / AT RISK / COMPROMISED, the tier the exit code uses),
-    with the health status on the line below it.
+    with the health status on the line below it: *health_report*'s (health
+    findings only, the score plain `check` prints), then *report*'s, which
+    also weighs the security categories, as `Combined:`.
 
     `stats` (a `SessionStats`, optional) surfaces `peak_context_tokens` --
     the high-water mark of any single action's context size, which survives
@@ -342,7 +345,6 @@ def print_health_report(
 
     # Overall score - use theme-aware colors
     theme = get_theme()
-    status_color = theme.color_for(report.status)
     if security_score is not None:
         tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
         tier_status = security_status_from_score(tier_score)
@@ -354,14 +356,25 @@ def print_health_report(
                 bold=True,
             )
         )
-    click.echo(
-        f"  {'Health:' if security_score is not None else 'Overall:':10} {report.emoji} "
-        + click.style(
-            f"{report.status.upper()} ({report.overall_score}%)",
-            fg=status_color,
-            bold=True,
+    def score_line(label: str, rep) -> None:
+        click.echo(
+            f"  {label:10} {rep.emoji} "
+            + click.style(
+                f"{rep.status.upper()} ({rep.overall_score}%)",
+                fg=theme.color_for(rep.status),
+                bold=True,
+            )
         )
-    )
+
+    if security_score is None:
+        score_line("Overall:", report)
+    elif health_report is None:
+        score_line("Health:", report)
+    else:
+        score_line("Health:", health_report)
+        # The health and security categories weighed together: the score the
+        # exit code's health part uses, so it is shown, labelled as such.
+        score_line("Combined:", report)
     click.echo()
 
     # Category breakdown
@@ -636,6 +649,7 @@ def check(
             security_score=calculate_security_score(warnings) if security else None,
             show_ids=security,
             security_floor=floor,
+            health_report=calculate_health(warnings) if security else None,
         )
 
         # Extra security output

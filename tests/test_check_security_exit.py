@@ -96,3 +96,19 @@ def test_check_security_headline_tiers(fixture, verdict):
 def test_plain_check_keeps_overall_headline():
     res = CliRunner().invoke(cli, ["check", "--log", str(CLEAN_FIXTURE)])
     assert "Overall:" in res.output and "Security:" not in res.output
+
+
+def test_check_security_health_line_matches_plain_check():
+    """Sweep A bug 5: `check --security` printed the health and security
+    categories weighed together as `Health: (85%)` while plain `check` said
+    100%. Health is now the plain score; the blend is labelled Combined."""
+    def line(output, label):
+        return next(ln.strip() for ln in output.splitlines() if ln.strip().startswith(label))
+
+    plain = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE)])
+    secure = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE), "--security"])
+    overall = line(plain.output, "Overall:").split(None, 1)[1]
+    assert line(secure.output, "Health:").split(None, 1)[1] == overall
+    assert overall.endswith("PRODUCTIVE (100%)")
+    assert line(secure.output, "Combined:").endswith("PRODUCTIVE (90%)")
+    assert (plain.exit_code, secure.exit_code) == (0, 2)  # exit codes unchanged

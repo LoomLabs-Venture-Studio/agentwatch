@@ -251,6 +251,10 @@ numbers refer to the GitHub repository.
   and is recorded again.
 - `report --agent` rejects a name that is not an agent (exit 2, listing the valid
   names) instead of printing "No sessions in this period".
+- `check --security` labelled the health and security categories weighed together
+  `Health:` (85% where plain `check` said 100% for the same log). `Health:` is now the
+  plain `check` score and the blend is its own `Combined:` line. Scores and exit codes
+  are unchanged.
 
 
 ## [0.2.2] - 2026-11-12
