@@ -117,6 +117,10 @@ numbers refer to the GitHub repository.
   `.claude/settings.json` and `settings.local.json` too (local over project over user),
   report `disableAllHooks` as "hooks disabled", and say "could not confirm" for an unknown
   install scope or a settings file they cannot read.
+- The plugin and marketplace descriptions (what `/plugin` shows) named only the coach and
+  the scrub skill; they now also list the command guard, loop breaker, spend caps,
+  attention alerts and the PATH hint. A test keeps the plugin version equal to the
+  package version.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
