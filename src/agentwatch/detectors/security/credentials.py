@@ -16,7 +16,7 @@ from agentwatch.parser.security_patterns import (
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
 from .secret_scanner import redact_truncate
-from .shell_words import credential_copies, credential_paths_read, uploads
+from .shell_words import credential_copies, credential_paths_read, secret_material, uploads
 
 
 class _PerAction:
@@ -273,10 +273,11 @@ def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
     )
 
 
-def _read_and_copies(command: str) -> list[str]:
-    """Credential paths *command* reads, then the files it copies them into."""
-    read = credential_paths_read(command)
-    return read + credential_copies(command) if read else []
+def _read_and_copies(command: str) -> tuple[list[str], list[str]]:
+    """(credential paths *command* reads that may hold a secret
+    (secret_material), the files it copies them into)."""
+    read = [p for p in credential_paths_read(command) if secret_material(p)]
+    return (read, credential_copies(command)) if read else ([], [])
 
 
 _HOME_PREFIXES = ("~/", "$home/", "home/", "$env:userprofile/", "env:userprofile/",
@@ -296,16 +297,24 @@ def _path_key(path: str) -> str:
     return key
 
 
+def _absolute(key: str) -> bool:
+    return key.startswith("/") or (len(key) > 2 and key[1] == ":" and key[2] == "/")
+
+
 def _same_file(a: str, b: str) -> bool:
-    """*a* and *b* name the same file: equal keys, or one key is the other's
-    trailing path parts (`.aws/credentials`, `/home/x/.aws/credentials`)."""
+    """*a* and *b* name the same file: equal keys, or a relative key (or one
+    under the home dir) is the trailing path parts of an absolute one
+    (`.aws/credentials`, `/home/x/.aws/credentials`). Two relative paths
+    must be equal (`out` is not `release/out`)."""
     ka, kb = _path_key(a), _path_key(b)
     if not ka or not kb or ka.endswith("/") or kb.endswith("/"):
         return False
     if ka == kb:
         return True
-    short, long_ = (ka, kb) if len(ka) < len(kb) else (kb, ka)
-    return long_.endswith("/" + short.lstrip("/"))
+    if _absolute(ka) == _absolute(kb):
+        return False
+    rel, abs_ = (kb, ka) if _absolute(ka) else (ka, kb)
+    return abs_.endswith("/" + rel)
 
 
 class CredentialExfiltrationDetector(SecurityDetector):
@@ -372,17 +381,25 @@ class CredentialExfiltrationDetector(SecurityDetector):
             sent, carried = upload or ([], [])
             if sent:
                 return self._warning(sent[0], action, "Upload command sends a credential")
+            read, copies = read or ([], [])
+            # A copy made earlier in the same command counts too (`cp key
+            # /tmp/k; curl -T /tmp/k`).
+            now = dict(tainted)
+            for f in copies:
+                now.setdefault(f, read[0])
             for f in carried:
-                for seen, origin in tainted.items():
+                for seen, origin in now.items():
                     if _same_file(f, seen):
                         return self._warning(
                             origin, action, "Upload of a credential read earlier"
                         )
-            # The file tools' rule of _develop and the shell reader: is_sensitive_path.
-            if action.file_path and is_sensitive_path(action.file_path):
+            # The file tools' rule of _develop and the shell reader:
+            # is_sensitive_path, public and test material aside.
+            if action.file_path and is_sensitive_path(action.file_path) \
+                    and secret_material(action.file_path):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(action.file_path, action.file_path)
-            for f in read or ():
+            for f in read + copies:
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(f, read[0])
         return None

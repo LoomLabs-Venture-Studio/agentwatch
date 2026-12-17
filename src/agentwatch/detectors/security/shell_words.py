@@ -756,7 +756,8 @@ def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
                     sent += list(reads)
                     if stdin and n > 0:
                         sent += list(piped)
-                    out.append((list(dict.fromkeys(sent)), files, _loopback_only(args)))
+                    sent = [p for p in dict.fromkeys(sent) if secret_material(p)]
+                    out.append((sent, files, _loopback_only(args)))
             piped.update(reads)
             for child in element:
                 if isinstance(child, list):
@@ -804,6 +805,8 @@ def credential_copies(command: str) -> list[str]:
             words = [w for w in element if isinstance(w, str)]
             reads: dict[str, None] = {}
             _element_reads(element, budget, reads)
+            if not any(secret_material(p) for p in reads) or _count_only(words):
+                reads = {}
             if reads and next(_programs(words), None) in COPIERS:
                 operands = [w for w in words[1:] if not w.startswith("-")]
                 if len(operands) >= 2 and _JOIN not in operands[-1]:
@@ -814,4 +817,55 @@ def credential_copies(command: str) -> list[str]:
                     nxt = words[k + 1]
                     if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt:
                         found.setdefault(nxt)
-    return list(found)
+    return [f for f in found if not f.startswith("/dev/")]  # /dev/null holds nothing
+
+
+# Grep-likes printing no file text: a count, file names or a status.
+_GREPS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
+_COUNT_LONG = frozenset({
+    "--count", "--files-with-matches", "--files-without-match", "--quiet", "--silent",
+})
+
+
+def _count_only(words: Sequence[str]) -> bool:
+    if next(_programs(words), None) not in _GREPS:
+        return False
+    for w in words:
+        if w in _COUNT_LONG:
+            return True
+        if len(w) > 1 and w[0] == "-" and w[1] != "-" and any(c in "clLq" for c in w[1:]):
+            return True
+    return False
+
+
+# Public or test material: never a secret sent, whatever its name (board, PR
+# #310 QA round 2). Public keys and host lists, certificates, and files
+# under a test directory or named as test keys.
+_PUBLIC_SUFFIXES = (".pub", ".crt", ".cer", ".csr")
+_PUBLIC_NAMES = frozenset({"known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2"})
+_TEST_DIRS = frozenset({"test", "tests", "fixtures", "testdata"})
+_CERT_DIRS = frozenset({"cert", "certs"})
+
+
+def secret_material(path: str) -> bool:
+    """*path* (a credential path) may hold a secret: not public material
+    (`*.pub`, `known_hosts`, `authorized_keys`, `*.crt` / `*.cer` / `*.csr`,
+    a name holding `public` or `pubkey`, a `.pem` certificate: a `cert` /
+    `certs` directory or a name holding `cert` or `chain`) and not test
+    material (under `test`, `tests`, `fixtures` or `testdata`, or named
+    `test_*` / `test-*`)."""
+    parts = [p for p in path.replace("\\", "/").lower().split("/") if p]
+    if not parts:
+        return False
+    name = parts[-1]
+    if name.endswith(_PUBLIC_SUFFIXES) or name in _PUBLIC_NAMES:
+        return False
+    if "public" in name or "pubkey" in name:
+        return False
+    if any(p in _TEST_DIRS for p in parts[:-1]) or name.startswith(("test_", "test-")):
+        return False
+    if name.endswith(".pem") and (
+        "cert" in name or "chain" in name or any(p in _CERT_DIRS for p in parts[:-1])
+    ):
+        return False
+    return True

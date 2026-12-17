@@ -127,7 +127,12 @@ numbers refer to the GitHub repository.
     spelling) or a file a command copied one into (`cat ~/.aws/credentials > /tmp/c`, then
     `curl --data-binary @/tmp/c`). An upload of other files or inline data after a read is not
     linked (`cat .env`, then `curl -F f=@build.zip`), and a shell read is not linked to a later
-    WebFetch. A file only named elsewhere in the command (`source .env && curl -d '{}' URL`)
+    WebFetch. Public and test material is never a sent secret: `*.pub`, `known_hosts`,
+    `authorized_keys`, `*.crt` / `*.cer` / `*.csr`, names holding `public` / `pubkey`, `.pem`
+    certificates (a `cert`/`certs` directory, a name holding `cert` or `chain`), and files under
+    `test`, `tests`, `fixtures` or `testdata` or named `test_*` (GitHub's add-key call `-d
+    "{...$(cat ~/.ssh/id_ed25519.pub)}"` is not exfil). `/dev/null` and other `/dev/` targets,
+    and count-only greps (`grep -c KEY .env > n`), make no copy of a secret. A file only named elsewhere in the command (`source .env && curl -d '{}' URL`)
     does not count. An upload whose every host
     is loopback (`localhost`, 127.0.0.0/8, `[::1]`, `0.0.0.0`; bracket rules of #264) is not
     linked: the data stays on the machine. A file tool's read followed by WebFetch links as
