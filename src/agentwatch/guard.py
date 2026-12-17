@@ -98,8 +98,10 @@ credentials, *.pem / *.key) ask on: Read of one; Bash `cat`, `less`, `more`,
 upload of one (`-d @`, `-F x=@`, `-T`); and a Grep with output_mode "content"
 (or any value but "files_with_matches" / "count") whose `path` is one or whose
 `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*` under a `path` of
-`~/.ssh`; split and brace-expanded like Claude Code passes it to ripgrep; a glob
-over _GLOB_MAX chars or _GLOB_ALTS_MAX patterns asks unchecked). Not caught:
+`~/.ssh`; split on spaces and on commas outside braces, as Claude Code
+documents it, then brace-expanded; a glob over _GLOB_MAX chars,
+_GLOB_ALTS_MAX patterns or _GLOB_BRACKETS_MAX `[`, or a file-name pattern
+over _GLOB_SEG_MAX chars, asks unchecked). Not caught:
 any other program reading one through Bash (`grep KEY .env`, `base64 .env`,
 `sed -n p .env`, `python -c "print(open('.env').read())"`); a Grep in
 files_with_matches or count mode (no line is printed, but each call still tells
@@ -2751,15 +2753,41 @@ _GREP_NAMES = (".env", ".env.local", ".env.production", ".env.development", ".en
                "server.key")
 _GLOB_MAX = 4096  # chars; a longer Grep glob asks unchecked
 _GLOB_ALTS_MAX = 64  # single patterns after splitting and brace expansion
+_GLOB_BRACKETS_MAX = 16  # `[` in a Grep glob; more asks unchecked
+# Chars in one file-name pattern (`*` runs collapsed); longer asks unchecked.
+# Each of up to _GLOB_ALTS_MAX patterns is compiled by fnmatch, so this bounds
+# the work; a file name is at most 255 chars on common file systems.
+_GLOB_SEG_MAX = 256
+
+
+def _glob_split(glob: str) -> list[str]:
+    """A Grep `glob` split into patterns as Claude Code documents it: "Spaces,
+    and commas outside braces, separate patterns" (`*.{ts,tsx},.env` is two).
+    One pass: brace depth counted, an unmatched `}` ignored."""
+    parts: list[str] = []
+    depth = begin = 0
+    for i, ch in enumerate(glob):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif ch.isspace() or (ch == "," and depth == 0):
+            if i > begin:
+                parts.append(glob[begin:i])
+            begin = i + 1
+    if len(glob) > begin:
+        parts.append(glob[begin:])
+    return parts
 
 
 def _glob_alts(glob: str) -> list[str] | None:
-    """The single patterns of a Grep `glob`: split on whitespace, and on commas
-    in a word without braces (as Claude Code passes them to ripgrep), with
-    `{a,b}` expanded (innermost first). None past _GLOB_ALTS_MAX."""
-    pending: list[str] = []
-    for word in glob.split():
-        pending.extend([word] if "{" in word and "}" in word else word.split(","))
+    """The single patterns of a Grep `glob` (_glob_split), each with `{a,b}`
+    expanded (innermost first). None past _GLOB_ALTS_MAX patterns or with more
+    than _GLOB_BRACKETS_MAX `[` (fnmatch's translate rescans the rest of the
+    pattern for each unclosed `[`: quadratic, 0.8 s on 4096 of them)."""
+    if glob.count("[") > _GLOB_BRACKETS_MAX:
+        return None
+    pending = _glob_split(glob)
     out: list[str] = []
     while pending:
         if len(out) + len(pending) > _GLOB_ALTS_MAX:
@@ -2800,6 +2828,10 @@ def _grep(tool_input: dict) -> str | None:
     for alt in alts:
         dirs, _, seg = alt.rpartition("/")
         seg = seg.lower()
+        while "**" in seg:  # same match; keeps fnmatch's pattern short
+            seg = seg.replace("**", "*")
+        if len(seg) > _GLOB_SEG_MAX:
+            return REASONS["unchecked"]
         names_one = any(ch.isalnum() for ch in seg)
         # The glob itself as a name (`.env.staging`, `.env.*`, `*.pem`), also
         # without trailing wildcards (`.env.staging*`), then the listed names.

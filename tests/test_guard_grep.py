@@ -74,6 +74,11 @@ def _content(**kw) -> dict:
     (_content(glob="*.py .env*"), ".env file"),
     (_content(glob="*.py,.env"), ".env file"),
     (_content(glob=".ENV"), ".env file"),
+    # commas outside braces separate patterns, also next to braces (QA, #307)
+    (_content(path="/abs/proj", glob="*.{ts,tsx},.env"), ".env file"),
+    (_content(path="/abs/proj", glob=".env,*.{js,ts}"), ".env file"),
+    (_content(path="/abs/proj", glob="{src,lib}/**,.env"), ".env file"),
+    (_content(path="/abs/proj", glob="*.py,.env{,.local}"), ".env file"),
     (_content(path="src", glob=".env*"), ".env file"),
     (_content(glob="*.pem"), "private key"),
     (_content(glob="*.key"), "private key"),
@@ -159,11 +164,40 @@ def test_long_or_exploding_glob_asks_unchecked():
     assert _hook(_content(glob="{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}")) is None  # 64: checked
 
 
-def test_glob_check_is_fast(monkeypatch):
+def test_glob_split_keeps_commas_inside_braces():
+    assert guard._glob_split("*.{ts,tsx},.env  a,b {x,{y,z}},c") == [
+        "*.{ts,tsx}", ".env", "a", "b", "{x,{y,z}}", "c"]
+
+
+def test_long_file_name_pattern_asks_unchecked():
+    assert _reason(_hook(_content(glob="x" * (guard._GLOB_SEG_MAX + 1)))) == \
+        guard.REASONS["unchecked"]
+    assert _hook(_content(glob="*" * 4000 + ".py")) is None  # `*` runs collapse
+
+
+def test_many_brackets_ask_unchecked():
+    limit = guard._GLOB_BRACKETS_MAX
+    assert _hook(_content(glob="[a]" * limit + ".py")) is None
+    assert _reason(_hook(_content(glob="[" * (limit + 1)))) == guard.REASONS["unchecked"]
+
+
+@pytest.mark.parametrize("glob", [
+    "*" * 4096,
+    "[" * 4096,
+    "[" * guard._GLOB_BRACKETS_MAX + "a" * (4096 - guard._GLOB_BRACKETS_MAX),
+    "{" * 2048 + "," * 2048,
+    "{a," * 1365 + "}",
+    "," * 4096,
+    "[" * 1_000_000,
+    "a," * 500_000,
+    # 64 distinct patterns, each with 16 unclosed `[` and a long name
+    ("[" * 16 + "x" * 4000)[:4066] + "{a,b}" * 6,
+    "[" * 16 + "*" * 4000 + "{a,b}" * 6,
+])
+def test_glob_check_is_fast(monkeypatch, glob):
     monkeypatch.setattr(guard, "_BUDGET_S", 10.0)
-    glob = "*" * guard._GLOB_MAX
     start = time.process_time()
-    assert _hook(_content(glob=glob)) is None
+    _hook(_content(glob=glob))
     assert time.process_time() - start < 0.5
 
 
