@@ -348,6 +348,9 @@ numbers refer to the GitHub repository.
   still allowed, as is a directory search whose glob names no secrets file. Bash readers
   other than `cat`, `less`, `more`, `head`, `tail`, `cp`, `scp` and `bat` (`grep KEY .env`,
   `base64 .env`, `python -c "open('.env')"`) are still not caught; guard.py lists them.
+  A Grep glob with a backslash or an unbalanced brace, and a `path` with a backslash
+  outside Windows, ask with "could not check": ripgrep reads `\` as an escape and ignores
+  a stray brace (`.e\nv` and `.env}` both match `.env`).
 
 
 ## [0.2.2] - 2026-11-12

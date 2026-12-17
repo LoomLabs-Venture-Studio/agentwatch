@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -55,7 +56,6 @@ def _content(**kw) -> dict:
     (_content(path=".env"), ".env file"),
     (_content(path="/repo/.env"), ".env file"),
     (_content(path="/repo/.env.local", **{"-n": True}), ".env file"),
-    (_content(path="C:\\repo\\.env.production"), ".env file"),
     (_content(path="/home/u/.ssh/id_rsa"), "SSH private key"),
     (_content(path="/home/u/.aws/credentials"), "AWS credentials"),
     (_content(path="/home/u/.netrc"), ".netrc"),
@@ -101,6 +101,35 @@ def _content(**kw) -> dict:
 def test_grep_of_a_secrets_file_asks_like_read(tool_input, label):
     reason = _reason(_hook(tool_input))
     assert reason == guard.REASONS["secret"].format(label)
+
+
+def test_windows_path_backslash():
+    """On Windows a `path` backslash is a separator; elsewhere it is unclear
+    (ripgrep reads it as part of the name) and asks unchecked."""
+    reason = _reason(_hook(_content(path="C:\\repo\\.env.production")))
+    if os.name == "nt":
+        assert reason == guard.REASONS["secret"].format(".env file")
+        assert _hook(_content(path="C:\\repo\\src")) is None
+    else:
+        assert reason == guard.REASONS["unchecked"]
+        assert _reason(_hook(_content(path="src\\x"))) == guard.REASONS["unchecked"]
+
+
+# QA round 2 on #307: ripgrep 14.1.1 (bundled with Claude Code) ignores a stray
+# brace and reads `\` as an escape, so each of these reads .env. Not modelled:
+# they ask unchecked, on every OS.
+@pytest.mark.parametrize("glob", [
+    ".env}", "}.env", ".env}}", "*.py .env}",
+    ".e\\nv", ".\\env", "\\.e\\n\\v", ".e[\\n]v",
+])
+def test_ripgrep_escapes_and_stray_braces_ask_unchecked(glob):
+    assert _reason(_hook(_content(path="/abs/proj", glob=glob))) == guard.REASONS["unchecked"]
+
+
+@pytest.mark.parametrize("glob", ["*.{ts,tsx}", "src/**/*.py", "{src,lib}/**/*.{js,ts}",
+                                  "*.md docs/**", "!**/node_modules/**"])
+def test_ordinary_globs_still_pass(glob):
+    assert _hook(_content(path="/abs/proj", glob=glob)) is None
 
 
 def test_same_reason_as_read():
@@ -203,8 +232,12 @@ def test_glob_check_is_fast(monkeypatch, glob):
 
 def test_real_hook_entry_asks_on_grep_env(tmp_path):
     """Through the console-script entry, as Claude Code runs it."""
+    import agentwatch
+
+    # The agentwatch under test, whatever is installed or on PYTHONPATH outside.
+    src = str(Path(agentwatch.__file__).resolve().parents[1])
     env = {"PATH": "", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path),
-           "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+           "PYTHONPATH": src, "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
 
     def run(tool_input: dict) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -212,6 +245,10 @@ def test_real_hook_entry_asks_on_grep_env(tmp_path):
             input=_payload(tool_input), capture_output=True, text=True, timeout=30,
             env=env, cwd=tmp_path)
 
+    proc = subprocess.run(
+        [sys.executable, "-c", "import agentwatch; print(agentwatch.__file__)"],
+        capture_output=True, text=True, timeout=30, env=env, cwd=tmp_path)
+    assert proc.stdout.strip().startswith(src)
     proc = run(_content(path=".env"))
     assert proc.returncode == 0
     assert _reason(proc.stdout) == guard.REASONS["secret"].format(".env file")

@@ -99,7 +99,9 @@ upload of one (`-d @`, `-F x=@`, `-T`); and a Grep with output_mode "content"
 (or any value but "files_with_matches" / "count") whose `path` is one or whose
 `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*` under a `path` of
 `~/.ssh`; split on spaces and on commas outside braces, as Claude Code
-documents it, then brace-expanded; a glob over _GLOB_MAX chars,
+documents it, then brace-expanded. A glob with a backslash (ripgrep's escape)
+or an unbalanced brace (ripgrep ignores a stray one), and a `path` with a
+backslash outside Windows, ask unchecked, as does a glob over _GLOB_MAX chars,
 _GLOB_ALTS_MAX patterns or _GLOB_BRACKETS_MAX `[`, or a file-name pattern
 over _GLOB_SEG_MAX chars, asks unchecked). Not caught:
 any other program reading one through Bash (`grep KEY .env`, `base64 .env`,
@@ -124,6 +126,7 @@ in tests/test_regex_no_raw_patterns.py GUARD_EXEMPT, each timed on 1 MB).
 from __future__ import annotations
 
 import fnmatch
+import os
 import posixpath
 import re
 import shlex
@@ -2760,10 +2763,24 @@ _GLOB_BRACKETS_MAX = 16  # `[` in a Grep glob; more asks unchecked
 _GLOB_SEG_MAX = 256
 
 
+def _braces_balanced(glob: str) -> bool:
+    """True when every `{` in *glob* is closed by a later `}` and every `}`
+    closes one."""
+    depth = 0
+    for ch in glob:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def _glob_split(glob: str) -> list[str]:
     """A Grep `glob` split into patterns as Claude Code documents it: "Spaces,
     and commas outside braces, separate patterns" (`*.{ts,tsx},.env` is two).
-    One pass: brace depth counted, an unmatched `}` ignored."""
+    One pass, brace depth counted (the caller has checked they balance)."""
     parts: list[str] = []
     depth = begin = 0
     for i, ch in enumerate(glob):
@@ -2814,17 +2831,27 @@ def _grep(tool_input: dict) -> str | None:
     if mode is None or mode in _GREP_QUIET_MODES:
         return None
     path = tool_input.get("path")
-    base = path.replace("\\", "/").rstrip("/") if isinstance(path, str) and path else "."
+    if not isinstance(path, str) or not path:
+        path = "."
+    if "\\" in path:
+        if os.name != "nt":
+            return REASONS["unchecked"]  # an escape or a file-name char on POSIX
+        path = path.replace("\\", "/")  # a separator on Windows (path only)
+    base = path.rstrip("/") or "/"
     label = secret_label(base)
     if label:
         return REASONS["secret"].format(label)
     glob = tool_input.get("glob")
     if not isinstance(glob, str):
         glob = ""
-    alts = _glob_alts(glob) if len(glob) <= _GLOB_MAX else None
+    # ripgrep's globs read `\\` as an escape (`.e\\nv` is `.env`) and ignore a
+    # stray brace (`.env}` is `.env`): not modelled, so they ask unchecked.
+    if "\\" in glob or not _braces_balanced(glob) or len(glob) > _GLOB_MAX:
+        return REASONS["unchecked"]
+    alts = _glob_alts(glob)
     if alts is None:
         return REASONS["unchecked"]
-    alts = [a.replace("\\", "/") for a in alts if not a.startswith("!")] or ["*"]
+    alts = [a for a in alts if not a.startswith("!")] or ["*"]
     for alt in alts:
         dirs, _, seg = alt.rpartition("/")
         seg = seg.lower()
