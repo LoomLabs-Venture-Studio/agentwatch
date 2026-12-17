@@ -244,6 +244,11 @@ numbers refer to the GitHub repository.
   the JSONC comment strip for an unparseable JSON file (`"\` repeated: 246 s
   on 100 KB). Each now runs in linear time, under 0.15 s on 100 KB, with the
   same findings; tests check them against the old regexes.
+- `history prune` now sticks: the next `history sync`, `report` or `visual` history
+  refresh added every pruned session back while its log was still on disk. Prune
+  records each removed log's path hash, size and mtime (schema 3, table `pruned`);
+  sync skips such a log until it changes. A log written to again is a live session
+  and is recorded again.
 
 
 ## [0.2.2] - 2026-11-12

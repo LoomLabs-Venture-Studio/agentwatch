@@ -2830,6 +2830,8 @@ def _sync_line(counts: dict, seconds: float) -> str:
             f"{counts['unchanged']} unchanged in {seconds:.1f}s")
     if counts["active"]:
         line += f"; {counts['active']} still being written (--include-active)"
+    if counts.get("pruned"):
+        line += f"; {counts['pruned']} pruned earlier, skipped"
     return line
 
 
@@ -2865,8 +2867,9 @@ def history_sync(days: float | None, include_active: bool):
               help="Delete sessions last active more than N days ago, e.g. 90d "
                    "(N >= 1)")
 def history_prune(older_than: str):
-    """Delete old sessions. A later sync without --days reads their logs
-    again if they are still on disk."""
+    """Delete old sessions. A later sync (or `report`) skips their logs while
+    they stay unchanged; a log written to again is a live session and is
+    read again."""
     import re
 
     from agentwatch.history import prune
