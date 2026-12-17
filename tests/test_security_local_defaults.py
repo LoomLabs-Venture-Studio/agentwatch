@@ -12,6 +12,7 @@ finding, its fingerprint, masking and dedup key never change.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -20,6 +21,7 @@ from agentwatch.detectors.base import warning_dedup_key
 from agentwatch.detectors.security import local_defaults
 from agentwatch.detectors.security.secret_scanner import (
     SecretLeakScanner,
+    _url_host,
     redact_secrets,
 )
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
@@ -111,6 +113,9 @@ LOWERED = [
     "url: {S}app:mysql@redis:6379/0",
     "url: {S}app:postgres@mongo/app",
     "url: {S}app:dev@LOCALHOST:5432/app",
+    "url: {S}app:dev@[::1]:5432/app",
+    "url: {S}app:dev@[::1]/app",
+    'url: "{S}app:dev@[::1]"',
 ]
 
 
@@ -165,6 +170,19 @@ KEPT = [
     "url: {S}postgres:postgres@db:5432/app," + REAL_RUN,
     "url: {S}postgres:postgres@db:5432/app token=" + REAL_RUN,
     "url: {S}postgres:postgres@db:5432/app\nX=" + REAL_RUN,
+    # a bracketed host whose "]" does not end the authority (#264)
+    "url: {S}root:root@[::1].evil.com/app",
+    "url: {S}root:root@[::1].evil.com",
+    "url: {S}root:root@[::1]evil.com/app",
+    "url: {S}root:root@[::1]@evil.com/app",
+    "url: {S}root:root@[::1].",
+    "url: {S}root:root@[::1]:/app",
+    "url: {S}root:root@[::1]:x.evil.com/app",
+    "url: {S}root:root@[::1]:5432,evil.com:5432/app",
+    "url: {S}root:root@[::1];x/app",
+    "url: {S}root:root@[::1]\\x.evil.com/app",
+    "url: {S}root:root@localhost\\x.evil.com/app",
+    "url: {S}app:dev@[::1].evil.com/app",
     # the same password also used for a remote host: every match must lower
     "a: {S}postgres:postgres@db:5432/app\nb: {S}postgres:postgres@prod.example.com/x",
 ]
@@ -185,9 +203,20 @@ def test_near_misses_keep_develops_severity(text, scheme, monkeypatch):
     "url: mongodb+srv://root:root@mongo/app",
     "url: MONGODB+SRV://root:root@mongo/app",
     "url: postgresql+srv://app:dev@db/app",
+    # a decoy "://" between the +srv scheme and the password (#267)
+    "url: mongodb+srv://x://u:root@mongo/",
+    "url: MONGODB+SRV://x://u:root@mongo/app",
+    "url: postgres+srv://x://u:root@db/",
+    "url: Postgresql+Srv://x://app:dev@localhost/app",
+    # +srv pushed out of SCHEME_LOOKBACK by a long token
+    "url: mongodb+srv://" + "a." * 200 + "x://u:root@mongo/",
+    # two schemes in one token, no +srv
+    "url: postgres://x://u:root@db/",
+    "url: a://b,postgres://app:dev@db/app",
 ])
 def test_srv_schemes_keep_develops_severity(text, monkeypatch):
-    """SRV discovery: the written host is not where it connects."""
+    """SRV discovery: the written host is not where it connects. A token
+    with a second "://" is not one plain URL either (#267)."""
     dev = _develop(monkeypatch, text)
     assert dev, f"{text!r}: no finding to keep"
     assert _findings(text) == dev
@@ -211,3 +240,68 @@ def test_other_url_labels_are_not_lowered():
     elsewhere in the text gives nothing to lower."""
     assert local_defaults.url_lowered("postgres", 0, 8) is None
     assert local_defaults.url_lowered("x postgres@db", 2, 10) is None
+
+
+# ---------------------------------------------------------------------------
+# _url_host (secret_scanner): the stock-credential exemption's host (#264)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rest", [
+    "@[::1]", "@[::1]:5432", "@[::1]:5432/app", "@[::1]/db", "@[::1]?x=1",
+    "@[::1]#f", "@[::1] tail", "@[::1]\n", "@localhost",
+    "@LOCALHOST:5432/app", "@127.0.0.1",
+])
+def test_url_host_is_local(rest):
+    assert _url_host(rest) in ("::1", "localhost", "127.0.0.1")
+
+
+@pytest.mark.parametrize("rest", [
+    "@[::1].evil.com", "@[::1]evil.com", "@[::1]@x", "@[::1].", "@[::1]:",
+    "@[::1]:x", "@[::1]:123456", "@[::1]:5432,evil.com", "@[::1];x",
+    "@[::1]\\x", "@[::1", "@[]", "@localhost\\x", "@localhost\\\n.evil.com",
+    '@[::1]"', "@[::1]'", '@[::1]".evil.com"', "@[::1]@", "@[::1]\\",
+])
+def test_url_host_is_not_local(rest):
+    assert _url_host(rest) not in ("::1", "localhost", "127.0.0.1")
+
+
+# ---------------------------------------------------------------------------
+# Linear on adversarial input
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("junk", ["[" * 1_000_000, "://" * 300_000, "@" * 1_000_000])
+def test_host_and_lowering_are_linear(junk):
+    """1 MB of brackets, schemes or at-signs: the host and the lowering
+    checks stay well under half a second."""
+    t0 = time.perf_counter()
+    _url_host(junk)
+    _url_host("@" + junk)
+    _url_host("@[::1]" + junk)
+    text = junk + "u:root@db/"
+    local_defaults.url_lowered(text, len(junk) + 2, len(junk) + 6)
+    text = "postgres://u:root@" + junk
+    local_defaults.url_lowered(text, 13, 17)
+    assert time.perf_counter() - t0 < 0.5
+
+
+@pytest.mark.parametrize("text", [
+    'url: postgres://root:root@[::1]".evil.com"/app',
+    "url: postgresql+psycopg://root:root@[::1]'.evil.com'/app",
+])
+def test_quote_after_bracket_is_not_loopback(text):
+    """A shell joins [::1]".evil.com" into [::1].evil.com: found, never
+    dropped (the severity is local_defaults' own call)."""
+    assert _findings(text)
+
+
+@pytest.mark.parametrize("text", [
+    '{"c":"postgres://postgres:postgres@localhost:5432/app\\nX=1"}',
+    '{"c":"postgres://postgres:postgres@localhost:5432/app\\"}"}',
+    '{"c":"postgres://root:root@[::1]:5432/app\\nX=1"}',
+])
+def test_raw_json_escape_after_local_path_stays_exempt(text):
+    """In raw JSON a newline or quote after the path is a backslash escape:
+    the host is still loopback, as on develop."""
+    assert not _findings(text)

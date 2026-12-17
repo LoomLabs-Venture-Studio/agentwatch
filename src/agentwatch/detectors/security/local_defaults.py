@@ -5,7 +5,9 @@ A ``url_credentials`` or ``database_connection_string`` finding is lowered
 to LOW only when the URL's whole authority (after its ``@``) is exactly a
 loopback literal or a compose service name, with an optional port, the rest
 of the URL has no ``?`` (libpq's ``?host=`` overrides the host) and no
-second ``@``, AND the password is exactly one of DEFAULT_DB_PASSWORDS.
+second ``@``, the URL's token (back to whitespace or a quote) holds exactly
+one ``://`` and no ``+srv``, AND the password is exactly one of
+DEFAULT_DB_PASSWORDS.
 Never dropped: the finding, its fingerprint and its dedup key are unchanged.
 Exact-string matching only, no shell parsing.
 """
@@ -35,6 +37,8 @@ _AUTHORITY = compile_linear(r"[^/?#\\\s'\"`]*")
 # How far back from the password the scheme's "://" is looked for: the
 # user part is at most 256 chars in every URL pattern (secret_scanner).
 SCHEME_LOOKBACK = 300
+# Where a URL's token starts: after the last whitespace or quote.
+_TOKEN_BREAK = compile_linear(r"[\s'\"`]")
 
 # The rest of the URL after its authority, up to whitespace or a quote.
 _URL_REST = compile_linear(r"[^\s'\"`]*")
@@ -75,6 +79,20 @@ def local_db_host(token: str) -> bool:
     return loopback(host) or host.lower() in COMPOSE_HOSTS
 
 
+def _one_scheme(text: str, colon: int) -> bool:
+    """The token ending at *colon* (the ``:`` before the password) starts
+    within SCHEME_LOOKBACK, holds exactly one ``://`` and no ``+srv`` (any
+    case). Only that bounded window is read."""
+    lo = max(0, colon - SCHEME_LOOKBACK)
+    head = text[lo:colon]
+    brk = _TOKEN_BREAK.search(head[::-1])
+    if brk is None and lo > 0:
+        return False  # the token's start is out of view
+    token = head if brk is None else head[len(head) - brk.start():]
+    token = token.lower()
+    return token.count("://") == 1 and "+srv" not in token
+
+
 def url_lowered(text: str, start: int, end: int) -> Severity | None:
     r"""LOW if text[start:end] is a URL password that is exactly a default
     one, the URL's whole authority after it is a local host, the rest of
@@ -83,14 +101,15 @@ def url_lowered(text: str, start: int, end: int) -> Severity | None:
 
     Also kept: a ``\`` right after the authority (a shell line
     continuation or an escape may join more host after it: ``db\<newline>
-    .evil.com`` is db.evil.com), and a ``+srv`` scheme (SRV discovery: the
-    written host is not where it connects)."""
+    .evil.com`` is db.evil.com), a ``+srv`` anywhere in the URL's token
+    (SRV discovery: the written host is not where it connects), a token
+    with more than one ``://`` (``mongodb+srv://x://u:root@mongo/``, #267)
+    and a token whose start is out of SCHEME_LOOKBACK's reach."""
     if start >= end or text[start:end] not in DEFAULT_DB_PASSWORDS:
         return None
     if start == 0 or text[start - 1] != ":" or end >= len(text) or text[end] != "@":
         return None
-    sep = text.rfind("://", max(0, start - 1 - SCHEME_LOOKBACK), start - 1)
-    if sep < 0 or text[max(0, sep - 4):sep].lower() == "+srv":
+    if not _one_scheme(text, start - 1):
         return None
     authority = _AUTHORITY.match(text, end + 1).group(0)
     if "@" in authority or not local_db_host(authority):
