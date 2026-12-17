@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import click
 
@@ -94,9 +95,59 @@ def _export_siem_log(
                 report_type, score, len(warnings), security_stats=security_stats,
                 security_status=security_status,
             )
+        error = siem.error
     except SiemExportError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    except OSError as exc:
+        error = exc
+    if error is not None:
+        # Checked at startup, so the disk filled or the path went away since:
+        # say so once, and keep the report and exit code (SIEM is a side copy).
+        click.echo(f"agentwatch: SIEM log write failed: {error.strerror or error}", err=True)
+
+
+def _check_siem_log(siem_log: Path | None) -> None:
+    """Fail fast on a --siem-log that can't be used, before any scan or watch.
+
+    Opens (and closes) the real `SiemLogger`, so the same import, mkdir and
+    append-mode open as the export itself are tried: a missing `siem` extra
+    exits 1 (as `_export_siem_log` always has), an unwritable path exits 2,
+    the usage-error code. The live `watch`/`watch-all` export only reported
+    these in a toast, which `--headless` never shows. A write that fails
+    later (a full disk) is reported once and does not stop the run.
+    """
+    if siem_log is None:
+        return
+    try:
+        SiemLogger(siem_log).close()
+    except SiemExportError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except OSError as exc:
+        _write_failed("--siem-log", siem_log, exc)
+
+
+def _check_audit_log(audit_log: Path | None) -> None:
+    """Fail fast on an --audit-log that can't be written, before the scan:
+    the same mkdir and append-mode open as `_export_audit_log`."""
+    if audit_log is None:
+        return
+    try:
+        audit_log.parent.mkdir(parents=True, exist_ok=True)
+        with audit_log.open("a", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        _write_failed("--audit-log", audit_log, exc)
+
+
+def _write_failed(option: str, path: Path, exc: OSError) -> NoReturn:
+    """One line, no traceback, exit 2 (a usage error, like an unreadable --log)."""
+    # mkdir(exist_ok=True) on a parent that is a file says "File exists".
+    reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
+              else exc.strerror or exc)
+    click.echo(f"Error: cannot write {option} {path}: {reason}", err=True)
+    sys.exit(2)
 
 
 def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffer) -> None:
@@ -110,12 +161,15 @@ def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffe
     same path accumulate rather than clobber each other.
     """
     session_id = buffer.actions[0].session_id if buffer.actions else None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        for entry in audit_entries:
-            record = dict(entry)
-            record["session_id"] = session_id
-            f.write(json.dumps(record) + "\n")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            for entry in audit_entries:
+                record = dict(entry)
+                record["session_id"] = session_id
+                f.write(json.dumps(record) + "\n")
+    except OSError as exc:
+        _write_failed("--audit-log", path, exc)
 
 
 def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyzer | None:
@@ -564,13 +618,15 @@ def check(
     but not scored (--no-suppress counts them).
     3 = no log found, or nothing in it to check.
     """
+    _check_siem_log(siem_log)
     # Find log file
     note = None
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _check_no_data_json(security, no_suppress) if json_output else None,
+                     note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run checks over the whole session
@@ -586,8 +642,8 @@ def check(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _check_no_data_json(security, no_suppress) if json_output else None, note)
     ledger_summary = _ledger_summary(log, actions)  # informational: never scored
 
     # Suppressed security findings stay in the output but are not scored.
@@ -862,6 +918,50 @@ def _check_json(report, efficiency, warnings, buffer, note, goal_alignment=None)
     return output
 
 
+def _no_data(message: str, json_payload=None, note: str | None = None) -> NoReturn:
+    """Nothing to scan: *message* on stderr, exit 3. With --json,
+    *json_payload*(message, note) is printed too, so a `jq` pipeline gets a
+    JSON object rather than empty input."""
+    click.echo(message, err=True)
+    if json_payload is not None:
+        click.echo(json.dumps(json_payload(message, note), indent=2))
+    sys.exit(EXIT_NO_DATA)
+
+
+def _empty_suppressions_json(no_suppress: bool) -> dict:
+    """The `suppressions` block of a scan that suppressed nothing."""
+    from agentwatch import suppress
+
+    return _suppressions_json(suppress.Suppressions(enabled=not no_suppress),
+                              suppress.unsuppressed([]))
+
+
+def _check_no_data_json(security: bool, no_suppress: bool):
+    """`check --json` keys for an empty scan (a payload for _no_data). Scores
+    are null, not the 100 an empty scan would compute, and `error` says why
+    (the wording `visual` already uses); --security adds `suppressions`."""
+    def payload(message: str, note: str | None) -> dict:
+        buffer = ActionBuffer()
+        output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
+                             buffer, note)
+        output.update(overall_score=None, status=None, categories={}, efficiency=None,
+                      ledger_summary=None, error=message)
+        if security:
+            output["suppressions"] = _empty_suppressions_json(no_suppress)
+        return output
+    return payload
+
+
+def _security_no_data_json(no_suppress: bool):
+    """`security-scan --json` keys for an empty scan; see _check_no_data_json."""
+    def payload(message: str, note: str | None) -> dict:
+        output = _security_json([], ActionBuffer(), note)
+        output.update(security_score=None, status=None, error=message,
+                      suppressions=_empty_suppressions_json(no_suppress))
+        return output
+    return payload
+
+
 def _check_webhook(ctx, param, value: str | None) -> str | None:
     """http(s) only. The URL is a secret: never echoed, even when invalid."""
     if value is None:
@@ -1003,6 +1103,7 @@ def watch(
 ):
     """Watch one agent session in real-time (the watch-all dashboard, opened
     on that session)."""
+    _check_siem_log(siem_log)
     # Import here to avoid slow startup for non-watch commands
     from agentwatch.ui.multi_app import MultiAgentWatchApp
 
@@ -1028,7 +1129,7 @@ def watch(
         alerter=_make_alerter(notify, notify_min, notify_existing, webhook, budget,
                               notify_done=notify_done),
     )
-    app.run()
+    _run_app(app)
 
 
 def _session_proc(log: Path):
@@ -1711,6 +1812,7 @@ def watch_all(
     """
     if since is not None and not all_logs:
         raise click.UsageError("--since applies to --all-logs only")
+    _check_siem_log(siem_log)
     alerter = _make_alerter(notify, notify_min, notify_existing, webhook, budget, headless,
                             notify_done)
     from agentwatch.parser.logs import DEFAULT_SEARCH_PATHS
@@ -1755,9 +1857,24 @@ def watch_all(
         # Same engine, Textual's headless driver: no screen I/O; Ctrl+C exits
         # through the app's normal shutdown (on_unmount closes SIEM logs).
         click.echo("agentwatch: watching headless (Ctrl+C to stop)", err=True)
-        app.run(headless=True)
+        _run_app(app, headless=True)
         return
-    app.run()
+    _run_app(app)
+
+
+def _run_app(app, **kwargs) -> None:
+    """Run a Textual app; exit with its return code when it stopped on an error.
+
+    On an unhandled exception (a crash in compose or on mount, say) Textual
+    prints the traceback to stderr and sets `return_code` to 1, but `run()`
+    returns normally: without this the command exited 0, and a supervisor
+    running `watch-all --headless` saw success while nothing was watched.
+    """
+    app.run(**kwargs)
+    code = app.return_code
+    if code:
+        click.echo(f"agentwatch: stopped after an error (exit {code})", err=True)
+        sys.exit(code)
 
 
 @cli.command()
@@ -1864,12 +1981,14 @@ def security_scan(
     to scan. Findings listed in an ignore.toml suppression file are shown
     but not scored (--no-suppress counts them).
     """
+    _check_siem_log(siem_log)
+    _check_audit_log(audit_log)
     note = None
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     _security_no_data_json(no_suppress) if json_output else None, note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
@@ -1884,8 +2003,8 @@ def security_scan(
         sys.exit(1)
 
     if len(buffer) == 0:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        _no_data("No actions found in log file",
+                 _security_no_data_json(no_suppress) if json_output else None, note)
 
     # Suppressed findings stay in the output but are not scored.
     supp, outcome = _suppress_step(log, actions, all_warnings, no_suppress)

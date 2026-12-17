@@ -122,7 +122,10 @@ AI model for a second opinion without changing any score. That model runs in
 Ollama, a free app that runs AI models on your own computer. Both need
 optional extras; see the
 [README](https://github.com/LoomLabs-Venture-Studio/agentwatch#siem-integration-optional).
-`watch` and `watch-all` accept them too.
+`watch` and `watch-all` accept them too. Every one of these commands checks
+`--siem-log` first: without the extra it stops with exit 1, and with a file it
+can't write it stops with exit 2. `watch-all --headless` exits 1 if the engine
+stops on an error.
 
 ### ps
 
@@ -324,11 +327,16 @@ it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
 can tell a missing log from a warning; `subagents` exits 3 only when no log is
 found. Exit 1 also means a file they can open but can't parse or don't
 recognize as an agent log, such as a text file. A `--log` file that doesn't
-exist or can't be read is a usage error and exits 2.
+exist or can't be read is a usage error and exits 2, and so is a `--siem-log`
+or `--audit-log` file that can't be written (checked before the scan starts).
+If a `--siem-log` write fails later, for example on a full disk, AgentWatch
+says so in one line and the report and exit code stay the same.
 
 ```yaml
 - name: Check the agent's session
   run: agentwatch check --security --log agent-session.jsonl
 ```
 
-Add `--json` to get a machine-readable report alongside the exit code.
+Add `--json` to get a machine-readable report alongside the exit code. When
+there's nothing to scan, `check --json` and `security-scan --json` still print
+a JSON object: the scores and `status` are `null` and `error` says why.

@@ -225,6 +225,8 @@ def test_notify_done_option_builds_alerter(monkeypatch):
     monkeypatch.setattr(cli_mod, "find_running_agents", lambda: [])
 
     class _App:
+        return_code = None
+
         def __init__(self, **kw):
             seen.update(kw)
 
