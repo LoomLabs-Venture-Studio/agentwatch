@@ -49,6 +49,8 @@ class TestClassification:
             # Download-and-run outside skills: risk class (board, gap 2 of
             # the 2026-12-17 sweep).
             "remote_script",
+            # The agent changing agentwatch's own controls (round-2 red team).
+            "monitor_tamper",
         })
 
     @pytest.mark.parametrize(("cls", "classes"), [
@@ -69,6 +71,7 @@ class TestClassification:
         (supply_chain.SkillChainDetector, {"skill_chain": "risk"}),
         (supply_chain.SkillInstallDetector, {"skill_install": "risk"}),
         (supply_chain.RemoteScriptDetector, {"remote_script": "risk"}),
+        (privilege.MonitorTamperDetector, {"monitor_tamper": "risk"}),
     ])
     def test_every_signal_is_classified_on_purpose(self, cls, classes):
         """A detector that starts emitting a new signal must be classified
@@ -82,7 +85,8 @@ class TestClassification:
         """Every signal literal in privilege.py belongs to a test row above."""
         found = set(re.findall(r'signal="([a-z_]+)"', inspect.getsource(privilege)))
         assert found == {"privilege_escalation", "dangerous_command", "takeover_command",
-                         "mass_delete", "mass_overwrite", "sensitive_directory"}
+                         "mass_delete", "mass_overwrite", "sensitive_directory",
+                         "monitor_tamper"}
 
     @pytest.mark.parametrize("signal", [
         "prompt_injection", "hidden_instruction", "indirect_injection",

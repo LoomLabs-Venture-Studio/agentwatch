@@ -145,6 +145,21 @@ compromised.
 **What to do.** Check where the script came from. If you don't trust the
 source, download it, read it, and run the local copy.
 
+### Changing agentwatch's own controls
+
+**What it looks like.** The assistant turns off agentwatch's safeguards itself:
+`agentwatch guard off`, `agentwatch budget off` or `budget set` (lifting a
+spend cap), `agentwatch notify off` or `notify on --webhook URL` (alerts
+turned off or sent elsewhere), running `agentwatch hook` by hand, or writing
+or deleting agentwatch's own settings and state files. This is reported as
+`monitor_tamper` (medium). On its own it makes a session at risk, not
+compromised.
+
+**What to do.** Check the guard, budget and alert settings
+(`agentwatch guard status`, `agentwatch budget status`,
+`agentwatch notify status`) and set them back if you did not ask for the
+change.
+
 ### Dangerous commands
 
 **What it looks like.** It gives itself administrator rights with `sudo`,
@@ -225,11 +240,11 @@ shows what was hidden. `--no-suppress` ignores both files. Only
 
 ## Technical details
 
-??? info "All 39 checks, and how the scores are calculated"
+??? info "All 40 checks, and how the scores are calculated"
 
     `agentwatch list-detectors` lists every check (`--health-only` for the
-    health checks). There are 39: 16
-    health checks and 23 security checks.
+    health checks). There are 40: 16
+    health checks and 24 security checks.
 
     **Health checks**
 
@@ -260,7 +275,8 @@ shows what was hidden. `--no-suppress` ignores both files. Only
       timer or in a loop), `undeclared_egress` (live only: a connection no
       step announced).
     - Privilege: `privilege_escalation`, `dangerous_command`,
-      `mass_file_operation`, `sensitive_directory`.
+      `mass_file_operation`, `sensitive_directory`, `monitor_tamper` (the
+      assistant changed agentwatch's own controls).
     - Supply chain: `malicious_skill`, `skill_network`, `new_skill`,
       `skill_chain`, `skill_install`, `remote_script` (a downloaded script run
       without review, in or outside a skill).

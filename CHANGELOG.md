@@ -8,6 +8,12 @@ numbers refer to the GitHub repository.
 
 ### Added
 
+- `monitor_tamper` security finding (medium, risk class: at risk alone, never
+  compromised): the agent ran `agentwatch|agentguard guard off`, `budget off|set`,
+  `notify on|off` or `hook`, or wrote or deleted agentwatch's state files (the command
+  guard's own verdict, read without data heredoc bodies; a file tool's path). In
+  `security-scan`, `check --security`, `watch --security` and `list-detectors` (40 checks,
+  24 security).
 - Context window fill and git branch per session (`session_info.py`). `ps` has CTX
   (latest call's context / the model's window; theme warn from 80%, critical from 95%; `>100%`
   when a call outgrew the window (`100+` in `watch-all`; `percent` stays clamped at 100); `-`
