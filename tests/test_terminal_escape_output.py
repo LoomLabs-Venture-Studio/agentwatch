@@ -21,7 +21,7 @@ import pytest
 from click.testing import CliRunner
 
 from agentwatch.cli import cli
-from agentwatch.safe_text import safe_text
+from agentwatch.safe_text import safe_chars, safe_text
 
 # Every attack at once: clear screen + home, OSC 52 clipboard write (BEL and
 # ST terminated), CR, BS, a C1 CSI, DEL, bidi override, and newlines that
@@ -168,17 +168,48 @@ def test_safe_text_unit():
     assert safe_text("café → ✓ 日本") == "café → ✓ 日本"
 
 
+FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"  # ZWJ sequence
+FLAG = "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"  # tags
+BIDI = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+
+
+@pytest.mark.parametrize("helper", [safe_text, safe_chars])
+def test_both_helpers_share_one_rule(helper):
+    keep = f"{FAMILY} {FLAG} \u26a0\ufe0f \u2764\ufe0e"  # ZWJ, tags, VS16/VS15
+    assert helper(keep) == keep
+    for ch in BIDI + "\x1b\x07\r\b\t\x7f\x85\x9b\u2028\u2029\ud800":
+        assert ch not in helper(f"a{ch}b"), repr(ch)
+
+
+def test_safe_text_neutralises_a_leading_workflow_command():
+    assert safe_text("::error title=x::M2Q") == "·::error title=x::M2Q"
+    assert safe_text("  ::warning::x") == "·  ::warning::x"
+    assert safe_text("\n::stop-commands::x") == "·::stop-commands::x"
+    assert safe_text("a::b") == "a::b" and safe_text("C::x") == "C::x"
+
+
+def test_safe_text_is_fast_on_large_text():
+    big = "日本語のテキスト" * 131072  # 1 MB of CJK
+    for text in (big, big + "\x1b", "\x1b" + big):
+        start = time.perf_counter()
+        safe_text(text)
+        assert time.perf_counter() - start < 0.1
+
+
 # --- commands that read the whole history ---------------------------------
 
 
 @pytest.fixture
 def history_env(tmp_path, monkeypatch):
     """The crafted session as the only Claude Code history; data dir in tmp."""
+    return _history(tmp_path, monkeypatch, crafted_rows())
+
+
+def _history(tmp_path, monkeypatch, rows: list[dict]) -> Path:
     from agentwatch.agents.claude_code import ClaudeCodeAdapter
 
     projects = tmp_path / "projects"
-    log = _write(_mkdir(projects / ("-tmp-proj" + "\x1b[2J\x07")) / "s-esc.jsonl",
-                 crafted_rows())
+    log = _write(_mkdir(projects / ("-tmp-proj" + "\x1b[2J\x07")) / "s-esc.jsonl", rows)
     old = time.time() - 3600  # not "being written": history sync takes it
     os.utime(log, (old, old))
     monkeypatch.setattr("agentwatch.cc_stats.CLAUDE_PROJECTS_DIR", projects)
@@ -309,3 +340,76 @@ def test_alert_lines_and_webhook_text_strip_control_chars(monkeypatch):
         assert len(text.split("\n")) <= 2, text
         _assert_clean(text)
     _assert_printed(" ".join(lines + posted))
+
+
+# --- a field that would start a printed line with `::` --------------------
+
+CMD = "::error title=x::M2Q"
+
+
+def _no_workflow_line(out: str) -> None:
+    assert "M2Q" in out, out  # the field was printed
+    for line in out.splitlines():
+        assert not line.lstrip().startswith("::"), f"workflow command line: {line!r}"
+
+
+@pytest.mark.parametrize("args", [["tools"], ["tools", "--calls"]], ids=" ".join)
+def test_tools_tool_column_never_starts_a_workflow_command(tmp_path, args):
+    rows = crafted_rows()
+    for row in rows:
+        for block in row["message"]["content"]:
+            if block["type"] == "tool_use" and block["name"].startswith("Tool"):
+                block["name"] = CMD
+    log = _write(tmp_path / "s.jsonl", rows)
+    _no_workflow_line(_run([*args, "--log", str(log)]).output)
+
+
+def test_subagents_type_column_never_starts_a_workflow_command(tmp_path):
+    session = _write(tmp_path / "abc.jsonl", crafted_rows())
+    sub = _mkdir(tmp_path / "abc" / "subagents")
+    _write(sub / "agent-a1.jsonl", crafted_rows())
+    (sub / "agent-a1.meta.json").write_text(json.dumps(
+        {"agentType": CMD, "description": CMD}), encoding="utf-8")
+    res = _run(["subagents", "--log", str(session)])
+    _no_workflow_line(res.output)
+    _assert_clean(res.output)
+
+
+def test_report_project_cell_never_starts_a_workflow_command(tmp_path, monkeypatch):
+    _history(tmp_path, monkeypatch, crafted_rows(cwd="/tmp/" + CMD))
+    res = _run(["report", "--days", "30"])
+    _no_workflow_line(res.output)
+
+
+async def test_headless_siem_failure_line_is_clean(tmp_path, monkeypatch, capfd):
+    """`watch-all --headless --siem-log` on a full disk: the stderr line names
+    the session by its cwd folder, which a log controls."""
+    import agentwatch.ui.live_integrations as live_mod
+    from agentwatch.detectors.base import Category, Severity, Warning
+    from agentwatch.detectors.registry import create_registry
+    from agentwatch.parser.models import Action, ActionBuffer, ToolType
+    from agentwatch.ui.multi_app import AgentItem, MultiAgentWatchApp
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device" + P)
+
+    monkeypatch.setattr(live_mod, "SiemLogger", full_disk)
+    app = MultiAgentWatchApp(watch_paths=[], security_mode=True,
+                             siem_log=tmp_path / "siem.jsonl")
+    async with app.run_test() as pilot:  # run_test is headless
+        path = Path("agent.jsonl")
+        app.agents[path] = app._new_agent_state(
+            buffer=ActionBuffer(), registry=create_registry(mode="all"),
+            item=AgentItem(path, project_name="proj" + P, pid=100, team_id=100),
+            pid=100, team_id=100, log_path=path, agent_type="claude-code")
+        app.selected_path = path
+        await pilot.pause()
+        app.agents[path]["registry"].check_health = lambda buffer: [Warning(
+            Category.CREDENTIAL, Severity.HIGH, "credential_access", "x" + P)]
+        app.agents[path]["buffer"].add(Action(
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None), tool_name="Read",
+            tool_type=ToolType.READ, success=True, file_path="a.py"))
+        app.refresh_ui()
+    err = capfd.readouterr().err
+    assert "agentwatch: SIEM log write failed:" in err and "52;c;" in err, err
+    _assert_clean(err)

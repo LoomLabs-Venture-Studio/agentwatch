@@ -99,14 +99,15 @@ def _export_siem_log(
             )
         error = siem.error
     except SiemExportError as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(1)
     except OSError as exc:
         error = exc
     if error is not None:
         # Checked at startup, so the disk filled or the path went away since:
         # say so once, and keep the report and exit code (SIEM is a side copy).
-        click.echo(f"agentwatch: SIEM log write failed: {error.strerror or error}", err=True)
+        click.echo(f"agentwatch: SIEM log write failed: {safe_text(error.strerror or error)}",
+                   err=True)
 
 
 def _check_siem_log(siem_log: Path | None) -> None:
@@ -124,7 +125,7 @@ def _check_siem_log(siem_log: Path | None) -> None:
     try:
         SiemLogger(siem_log).close()
     except SiemExportError as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(1)
     except OSError as exc:
         _write_failed("--siem-log", siem_log, exc)
@@ -148,7 +149,7 @@ def _write_failed(option: str, path: Path, exc: OSError) -> NoReturn:
     # mkdir(exist_ok=True) on a parent that is a file says "File exists".
     reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
               else exc.strerror or exc)
-    click.echo(f"Error: cannot write {option} {path}: {reason}", err=True)
+    click.echo(f"Error: cannot write {option} {safe_text(path)}: {safe_text(reason)}", err=True)
     sys.exit(2)
 
 
@@ -194,7 +195,7 @@ def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyz
         analyzer = OllamaAnalyzer(model=llm_model)
         analyzer.check_available()
     except LlmUnavailableError as exc:
-        click.echo(f"  (Tier-2 LLM analysis skipped: {exc})", err=True)
+        click.echo(f"  (Tier-2 LLM analysis skipped: {safe_text(exc)})", err=True)
         return None
 
     assessed = 0
@@ -204,7 +205,8 @@ def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyz
         try:
             assessment = analyzer.assess_warning(warning)
         except Exception as exc:
-            click.echo(f"  (Tier-2 LLM assessment failed for one warning: {exc})", err=True)
+            click.echo(f"  (Tier-2 LLM assessment failed for one warning: {safe_text(exc)})",
+                       err=True)
             continue
         warning.details["llm_assessment"] = assessment.to_dict()
         assessed += 1
@@ -230,7 +232,7 @@ def _run_goal_alignment(
     try:
         return analyzer.assess_goal_alignment(buffer)
     except Exception as exc:
-        click.echo(f"  (Tier-2 goal-alignment assessment failed: {exc})", err=True)
+        click.echo(f"  (Tier-2 goal-alignment assessment failed: {safe_text(exc)})", err=True)
         return None
 
 
@@ -1170,7 +1172,7 @@ def _session_proc(log: Path):
         except Exception:
             composer = None
         if composer is None:
-            click.echo(f"No Cursor agent-mode conversation found in {log}", err=True)
+            click.echo(f"No Cursor agent-mode conversation found in {safe_text(log)}", err=True)
             sys.exit(1)
         from agentwatch.cursor_discovery import _synthetic_pid
 
@@ -2972,7 +2974,7 @@ def _history_db():
     try:
         return connect()
     except (OSError, RuntimeError, sqlite3.Error) as e:
-        click.echo(f"Error: history DB: {e}", err=True)
+        click.echo(f"Error: history DB: {safe_text(e)}", err=True)
         sys.exit(1)
 
 
@@ -3111,7 +3113,7 @@ def visual(port: int, no_open: bool):
     try:
         serve(port, open_browser=not no_open)
     except OSError as e:
-        click.echo(f"Error: cannot listen on 127.0.0.1:{port}: {e}", err=True)
+        click.echo(f"Error: cannot listen on 127.0.0.1:{port}: {safe_text(e)}", err=True)
         sys.exit(1)
 
 
@@ -3579,7 +3581,7 @@ def scrub(path: Path, secrets_only: bool, in_place: bool, dry_run: bool, json_ou
         r = scrub_file(path, patterns=patterns, in_place=in_place, dry_run=dry_run,
                        force=force)
     except (OSError, ValueError, UnicodeError) as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(2)
 
     if json_output:
@@ -3593,14 +3595,15 @@ def scrub(path: Path, secrets_only: bool, in_place: bool, dry_run: bool, json_ou
         }, indent=2))
     else:
         if dry_run:
-            click.echo(f"Would hide {r.redacted} value(s) in {r.file} (dry run, nothing written).")
+            click.echo(f"Would hide {r.redacted} value(s) in {safe_text(r.file)} "
+                       "(dry run, nothing written).")
         else:
-            click.echo(f"Hid {r.redacted} value(s) in {r.file}.")
+            click.echo(f"Hid {r.redacted} value(s) in {safe_text(r.file)}.")
         if r.output and not r.backup:
-            click.echo(f"Clean copy: {r.output}")
+            click.echo(f"Clean copy: {safe_text(r.output)}")
         if r.backup:
             click.echo(click.style(
-                f"Original (with the unhidden values) kept at {r.backup}. "
+                f"Original (with the unhidden values) kept at {safe_text(r.backup)}. "
                 "Delete it once you've checked the file.",
                 fg="yellow",
             ))

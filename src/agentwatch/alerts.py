@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 from agentwatch.agent_names import display_name
 from agentwatch.detectors.base import Severity, findings_spend, warning_dedup_key
 from agentwatch.detectors.security.secret_scanner import one_line
+from agentwatch.safe_text import safe_text
 from agentwatch.statusline import _LABELS, _cost
 from agentwatch.themes import ascii_safe, get_theme
 
@@ -205,7 +206,7 @@ def tui_warn(app) -> Callable[[str], None]:
 
 
 def _warn_stderr(msg: str) -> None:
-    print(f"agentwatch: {msg}", file=sys.stderr, flush=True)
+    print(f"agentwatch: {safe_text(msg)}", file=sys.stderr, flush=True)
 
 
 def _clean(message: str) -> str:

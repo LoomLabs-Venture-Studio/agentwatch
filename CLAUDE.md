@@ -557,9 +557,12 @@ src/agentwatch/
   proc_snapshot.py     snapshot(attrs): process_iter() + as_dict() per
                        process. Use it instead of process_iter(attrs=) /
                        proc.info, which psutil shares across threads (#231)
-  safe_text.py         safe_text(): one display line, every non-printable
-                       char (ESC, BEL, CR/LF, BS, C1, DEL, bidi) -> space,
-                       whitespace collapsed; no redaction, no cut. Applied
+  safe_text.py         safe_text(): one display line, each UNSAFE char (C0,
+                       DEL, C1, Bidi_Control incl. U+061C, U+2028/9, lone
+                       surrogates; ZWJ/VS/tag chars kept) -> space,
+                       whitespace collapsed, a leading `::` gets `·`
+                       (GitHub workflow commands); no redaction, no cut;
+                       regex fast path (1 MB ~30 ms). Applied
                        to every log/file/path/process-derived field a text
                        report prints (cli.py, report.render, csv_cell);
                        sanitise first, then slice. JSON stays json.dumps.

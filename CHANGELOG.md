@@ -135,7 +135,12 @@ numbers refer to the GitHub repository.
   JSON output is unchanged (already escaped); `tools`, `ledger`, `subagents` and alerts
   already cleaned their text. The `watch` / `watch-all` dashboards drew them too (Rich passes
   ESC through): every widget update, table cell, title, event line and toast now replaces
-  them with a space (`safe_chars`, same length, so styled spans stay aligned).
+  them with a space (`safe_chars`, same length, so styled spans stay aligned). Both helpers
+  share one rule: C0, DEL, C1, the Bidi_Control characters (U+061C, U+200E/F,
+  U+202A-202E, U+2066-2069), U+2028/2029 and lone surrogates; emoji joiners, variation
+  selectors and tag characters (flags) are kept. A field that would start a printed line with
+  `::` gets a `·` in front (`tools` tool column, `subagents` type, `report` cells), and the
+  `watch-all --headless` SIEM-failure line on stderr is cleaned too.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
