@@ -94,6 +94,9 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `tools` and `ledger` text output say their times are UTC (`Span: ... UTC`, `Calls (times
+  UTC):`, `Times: UTC`); the dashboards show local time, and the two read as different
+  clocks (round-2 sweep L2).
 - `watch` / `watch-all`: Ctrl+C's hint reads `Press q to quit the app` (it showed Textual's
   markup as literal `[b]q[/b]`, because toasts here are plain text), and a log with no agent
   actions (`watch --log notes.txt`) shows `no agent actions found` instead of a 100%
