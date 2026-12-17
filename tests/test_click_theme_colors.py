@@ -97,6 +97,6 @@ def test_check_in_the_third_band_does_not_crash(tmp_path, theme, args, leak, cod
     assert res.exception is None or isinstance(res.exception, SystemExit), res.exception
     assert res.exit_code == code, res.output
     label = THEMES[theme].level_2.upper()
-    line = "Health:" if args else "Overall:"
+    line = "Health (detectors):"
     assert any(ln.strip().startswith(line) and f"{label} (" in ln
                for ln in res.output.splitlines()), res.output

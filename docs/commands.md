@@ -119,7 +119,7 @@ agentwatch check --security --log session.jsonl
 ```
 
 With `--security` the report opens with the security verdict (secure, at risk
-or compromised). Below it, `Health:` is the health score, the same one `check`
+or compromised). Below it, `Health (detectors):` is the health score, the same one `check`
 without `--security` prints, and `Combined:` weighs the health and security
 categories together. The exit code uses the health score and the verdict, so
 adding `--security` never turns a failing health check into a pass (see
@@ -507,7 +507,7 @@ exit code: 0 lets the job continue, anything else fails it.
 | `scrub` | Done | | Error | |
 
 `check --security` exits with the worse of two results: its health score (the
-`Health:` line, the same score and exit code as `check` without `--security`)
+`Health (detectors):` line, the same score and exit code as `check` without `--security`)
 and the security verdict, which is also `security-scan`'s exit code. The verdict comes
 from the security score: 100 is secure
 (exit 0), 50 to 99 at risk (exit 1), below 50 compromised (exit 2). A session

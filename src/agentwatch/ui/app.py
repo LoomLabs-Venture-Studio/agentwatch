@@ -45,6 +45,11 @@ def _hm(minutes: float) -> str:
     return f"{h}h {m:02d}m" if h else f"{m}m"
 
 
+# The dashboards' score blends three parts; `check` shows the first alone as
+# "Health (detectors)" (docs/what-it-checks.md, "How the health score works").
+OVERALL_LABEL = "Overall (detectors + efficiency + rot)"
+
+
 class HealthBar(Static):
     """Widget showing overall health as a progress bar."""
 
@@ -64,7 +69,7 @@ class HealthBar(Static):
         theme = get_theme()
         emoji = theme.emoji_for(self.status)
 
-        return f"  {emoji} Health [{bar}] {self.score}%  {self.status.upper()}"
+        return f"  {emoji} {OVERALL_LABEL} [{bar}] {self.score}%  {self.status.upper()}"
 
 
 class SecurityStatus(Static):

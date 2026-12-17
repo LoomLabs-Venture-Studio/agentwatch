@@ -404,7 +404,7 @@ def print_health_report(
         tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
         tier_status = security_status_from_score(tier_score)
         click.echo(
-            f"  Security:  {theme.emoji_for(tier_status)} "
+            f"  {'Security:':20} {theme.emoji_for(tier_status)} "
             + click.style(
                 f"{security_label_from_score(tier_score)} ({security_score}%)",
                 fg=click_color(theme.color_for(tier_status)),
@@ -413,7 +413,7 @@ def print_health_report(
         )
     def score_line(label: str, rep) -> None:
         click.echo(
-            f"  {label:10} {rep.emoji} "
+            f"  {label:20} {rep.emoji} "
             + click.style(
                 f"{rep.status.upper()} ({rep.overall_score}%)",
                 fg=click_color(theme.color_for(rep.status)),
@@ -421,12 +421,10 @@ def print_health_report(
             )
         )
 
-    if security_score is None:
-        score_line("Overall:", report)
-    elif health_report is None:
-        score_line("Health:", report)
-    else:
-        score_line("Health:", health_report)
+    # Detector findings only: the dashboards' Overall also blends efficiency
+    # and context rot (docs/what-it-checks.md).
+    score_line("Health (detectors):", report if health_report is None else health_report)
+    if security_score is not None and health_report is not None:
         # The health and security categories weighed together (JSON
         # `overall_score`); informational: the exit code uses Health.
         score_line("Combined:", report)

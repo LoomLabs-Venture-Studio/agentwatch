@@ -266,8 +266,8 @@ async def test_ascii_theme_renders_no_unicode_blocks(ascii_theme, size):
         await pilot.pause(0.3)
         text = _screen(app)
         assert "[########..] 82%" in text
-        assert not BLOCKS.findall(text.split("Health [")[0]), text  # the graphs; the bars below
-        # are the single-agent widgets' own (unchanged)
+        # the graphs; the bars below are the single-agent widgets' own (unchanged)
+        assert not BLOCKS.findall(text.split("efficiency + rot) [")[0]), text
 
 
 async def test_selected_strip_is_rebuilt_only_when_it_changes():

@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `check` and the dashboards say which score they show: `check` prints
+  `Health (detectors):` (was `Overall:`, or `Health:` with `--security`), the dashboards'
+  health bar `Overall (detectors + efficiency + rot)` (was `Health`). The README no longer
+  says every score blends three things: only `watch`/`watch-all` do (round-2 sweep M1).
+  Scoring is unchanged.
 - `watch-all`'s team score blends every member again. Members were keyed by pid, and a
   Claude Code session's subagent rows share its pid, so each overwrote the one before and
   the team showed the last subagent's score (lead 82%, subagents 94/96%: team 96% instead
