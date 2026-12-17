@@ -238,14 +238,14 @@ async def test_strip_and_detail_show_graphs_and_gauges():
         lines = str(app.query_one("#selected").render()).splitlines()
         assert len(lines) <= 6
         assert lines[0].startswith("Selected: a · Claude Code")
-        assert re.match(r"health +\d+% +[▁-█]+ ", lines[1])
+        assert re.match(r"overall +\d+% +[▁-█]+ ", lines[1])
         assert re.match(r"cost +\$8\.20 +▁▂▄▆█ ▲  budget ▮▮▮▮▮▮▮▮▯▯ 82%", lines[2])
         assert lines[3].startswith("ctx ") and "n/a" in lines[3]
         assert "high_sig warning" in lines[4]
         await pilot.press("enter")
         await pilot.pause(0.3)
         text = _screen(app)
-        assert re.search(r"  health +\d+% +[▁-█]{5} ", text)  # every sample
+        assert re.search(r"  overall +\d+% +[▁-█]{5} ", text)  # every sample
         assert re.search(r"  cost +\$8\.20 +▁▂▄▆█ ▲  budget ▮▮▮▮▮▮▮▮▯▯ 82%", text)
 
 

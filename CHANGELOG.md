@@ -94,6 +94,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `watch` / `watch-all` detail and Selected strip: the blended score's row and the detail
+  title say `overall` (were `health`), and for a log with no agent actions they show `-`
+  while the Efficiency and Context Health bars stay at "waiting for data" instead of 100%
+  (round-2 sweep M1, L7).
 - The `ascii` theme's CLI chrome is ASCII: `check`/`security-scan` banners (`=`), `ps` and
   `detect` boxes (`+===+`), `stats` rules (`-`) and bars (`#.`), the `ps` team tree
   (`|-- `) and `audit`'s severity and tip markers (`[!]`, `[i]`, `[TIP]`). `stats --burn`'s

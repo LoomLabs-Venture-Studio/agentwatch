@@ -1654,8 +1654,11 @@ class MultiAgentWatchApp(App):
         arrows = data.get("_arrows") or self._arrows(None, ())
         budget = self._budget
         rows = []
+        empty = not buffer.stats.action_count  # nothing scored yet: no 100%
         for kind, label, value, gauge in (
-            ("health", "health", f"{score}%", _gauge(score / 100, health=True, pct=False)),
+            # the blended score (detectors + efficiency + rot), as the HealthBar says
+            ("health", "overall", "-" if empty else f"{score}%",
+             None if empty else _gauge(score / 100, health=True, pct=False)),
             ("cost", "cost", "n/a" if cost is None else _usd(cost),
              None if budget is None or cost is None else _gauge(cost / budget)),
             ("ctx", "ctx", "n/a" if ctx is None else f"{ctx}%",
@@ -1736,17 +1739,19 @@ class MultiAgentWatchApp(App):
         if assessor is not None:  # Tier-2 verdicts that arrived since the last scoring
             assessor.stamp(report.warnings)
 
+        empty = not stats.action_count  # nothing scored: no 100% for a non-agent file
         screen.text("detail-title", self._title_text(data).append(
-            f"  (health {report.overall_score}%)"))
+            f"  (overall {'-' if empty else f'{report.overall_score}%'})"))
         # every sample (up to HISTORY_MAX) while the screen has room for it
         width = max(TREND_WIDTH, min(len(data.get("_hist") or ()), screen.size.width - 42))
         screen.text("d-graphs", Text("\n").join(self._graph_rows(data, report, width, "  ")))
         health = screen.query_one("#d-health")
         health.score, health.status = report.overall_score, report.status
-        health.empty = not stats.action_count
-        if data.get("_last_eff_report") is not None:
+        health.empty = empty
+        # Nothing scored: these stay "waiting for data", not 100%.
+        if data.get("_last_eff_report") is not None and not empty:
             screen.query_one("#d-efficiency").update_efficiency(data["_last_eff_report"])
-        if data.get("_rot") is not None:
+        if data.get("_rot") is not None and not empty:
             screen.query_one("#d-context").update_report(
                 data["_rot"], peak_context_tokens=stats.peak_context_tokens
             )

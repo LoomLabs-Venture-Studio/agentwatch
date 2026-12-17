@@ -33,6 +33,8 @@ async def test_detail_of_a_log_without_actions_is_not_productive():
         await _wait(pilot, lambda: isinstance(app.screen, DetailScreen) and app.screen.ready)
         text = await _shows(pilot, app, "no agent actions found")
         assert "PRODUCTIVE" not in text
+        assert "100%" not in text and "(overall -)" in text
+        assert "Efficiency: waiting for data" in text
         assert app.agents[Path("notes.jsonl")]["buffer"].stats.action_count == 0
 
 
