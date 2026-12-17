@@ -120,9 +120,12 @@ def test_no_sh_on_path_is_a_silent_exit_0(tmp_path):
 
 @pytest.fixture
 def claude_dir(tmp_path, monkeypatch):
-    """An empty Claude Code config dir as the only one; user state in tmp."""
+    """An empty Claude Code config dir as the only one; user state in tmp;
+    the current folder an empty project, tmp/proj."""
     home = tmp_path / "home"
     home.mkdir()
+    (tmp_path / "proj").mkdir()
+    monkeypatch.chdir(tmp_path / "proj")
     for var in ("LOCALAPPDATA", "XDG_CACHE_HOME", "HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(home))
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -189,7 +192,10 @@ def test_status_bad_files_never_raise(claude_dir, content):
 def test_status_malformed_settings_named_but_plugin_still_found(claude_dir):
     _install(claude_dir, enabled=None)
     (claude_dir / "settings.json").write_text("{oops", encoding="utf-8")
-    assert "plugin agentwatch@agentwatch installed" in claude_plugin.hook_status()
+    # It could hold disableAllHooks or enabledPlugins false: not confirmed.
+    assert claude_plugin.hook_status() == (
+        "Claude Code hook: could not confirm (plugin agentwatch@agentwatch installed "
+        "(~/.claude), but could not read ~/.claude/settings.json)")
     (claude_dir / "plugins" / "installed_plugins.json").write_text("{oops", encoding="utf-8")
     status = claude_plugin.hook_status()
     assert "could not read ~/.claude/plugins/installed_plugins.json" in status
@@ -202,6 +208,79 @@ def test_status_any_error_is_could_not_confirm(claude_dir, monkeypatch):
 
     monkeypatch.setattr("agentwatch.claude_config.config_dirs", boom)
     assert claude_plugin.hook_status().startswith("Claude Code hook: could not confirm")
+
+
+def _entries(config: Path, *entries) -> None:
+    _put(config / "plugins" / "installed_plugins.json",
+         {"version": 2, "plugins": {"agentwatch@agentwatch": list(entries)}})
+
+
+HAND_HOOK = {"hooks": {"PreToolUse": [
+    {"hooks": [{"type": "command", "command": "agentwatch hook"}]}]}}
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_status_project_install_elsewhere_is_could_not_confirm(claude_dir, scope):
+    """Round-2 L2: an install for another project said "installed"."""
+    _entries(claude_dir, {"scope": scope, "projectPath": "/home/u/otherproj"})
+    status = claude_plugin.hook_status()
+    assert status.startswith("Claude Code hook: could not confirm (agentwatch@agentwatch "
+                             f"installed with {scope} scope for /home/u/otherproj, not this "
+                             "folder)")
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_status_project_install_here(claude_dir, scope):
+    _entries(claude_dir, {"scope": scope, "projectPath": "/home/u/otherproj"},
+             {"scope": scope, "projectPath": str(Path.cwd())})
+    assert claude_plugin.hook_status() == (
+        "Claude Code hook: plugin agentwatch@agentwatch installed (~/.claude)")
+
+
+@pytest.mark.parametrize("plugins", [
+    {"agentwatch@agentwatch": [{"installPath": "/q"}]},  # no scope
+    {"agentwatch@agentwatch": [{"scope": "galaxy"}]},
+    {"agentwatch@agentwatch": {"installPath": "/q"}},  # not a list of installs
+])
+def test_status_unknown_scope_is_could_not_confirm(claude_dir, plugins):
+    _put(claude_dir / "plugins" / "installed_plugins.json", {"version": 2, "plugins": plugins})
+    assert "could not confirm (agentwatch@agentwatch an install of unknown scope)" in (
+        claude_plugin.hook_status())
+
+
+def test_status_disable_all_hooks(claude_dir):
+    """Round-2 L2: disableAllHooks with the hook added by hand said "installed"."""
+    _put(claude_dir / "settings.json", {"disableAllHooks": True, **HAND_HOOK})
+    assert claude_plugin.hook_status() == (
+        "Claude Code hook: hooks disabled (disableAllHooks in ~/.claude/settings.json)")
+    _install(claude_dir)
+    _put(claude_dir / "settings.json", {"disableAllHooks": True})
+    assert "hooks disabled" in claude_plugin.hook_status()
+
+
+def test_status_project_settings_override_user(claude_dir):
+    _install(claude_dir)
+    project = Path.cwd() / ".claude"
+    project.mkdir()
+    _put(project / "settings.json", {"disableAllHooks": True})
+    assert claude_plugin.hook_status() == (
+        "Claude Code hook: hooks disabled (disableAllHooks in "
+        f"{project / 'settings.json'})")
+    _put(project / "settings.local.json", {"disableAllHooks": False})  # local wins
+    assert "plugin agentwatch@agentwatch installed" in claude_plugin.hook_status()
+    _put(project / "settings.json", {"enabledPlugins": {"agentwatch@agentwatch": False}})
+    assert "installed but turned off" in claude_plugin.hook_status()
+    (project / "settings.local.json").write_text("{oops", encoding="utf-8")
+    _put(project / "settings.json", HAND_HOOK)
+    assert claude_plugin.hook_status().startswith("Claude Code hook: could not confirm")
+
+
+def test_status_hook_added_by_hand_in_project_settings(claude_dir):
+    project = Path.cwd() / ".claude"
+    project.mkdir()
+    _put(project / "settings.local.json", HAND_HOOK)
+    assert claude_plugin.hook_status() == (
+        f"Claude Code hook: installed ({project / 'settings.local.json'} hooks)")
 
 
 def test_path_warning(monkeypatch):
