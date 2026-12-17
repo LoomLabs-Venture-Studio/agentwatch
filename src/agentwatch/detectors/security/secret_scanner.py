@@ -297,12 +297,34 @@ _KV_VALUE_CHAR = r"[^\s'\"`]"
 # The value rule above, as look-aheads in front of _SECRET_VALUE. The ones
 # that scan the value are bounded: unbounded, every key in a long run
 # ("token:token:...") scanned to its end (quadratic).
-_KV_VALUE_CHECK = (
-    rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{_KV_VALUE_CHAR}{{0,64}}?\*{{3}})"
-    rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{_KV_VALUE_CHAR}))"
-    rf"(?={_KV_VALUE_CHAR}{{8}})"
-    rf"(?={_KV_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~]"
-    rf"|(?={_KV_VALUE_CHAR}{{0,64}}?\d)(?={_KV_VALUE_CHAR}{{0,64}}?[a-z]))"
+def _kv_value_check(ch: str, lead: str = "") -> str:
+    """The value rule as look-aheads, *ch* one value char (or escape pair),
+    *lead* more starts that are never a value."""
+    return (
+        rf"(?![*<{{%/]{lead}|changeme\b|[\w.]*[(\[]|{ch}{{0,64}}?\*{{3}})"
+        rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{ch}))"
+        rf"(?={ch}{{8}})"
+        rf"(?={ch}{{0,64}}?[!@#^&*+=?~]"
+        rf"|(?={ch}{{0,64}}?\d)(?={ch}{{0,64}}?[a-z]))"
+    )
+
+
+_KV_VALUE_CHECK = _kv_value_check(_KV_VALUE_CHAR)
+# The #261 patterns below read source strings and repr() output, where a
+# value is followed by a literal "\n"/"\t"/"\r" escape and the next line
+# ("PASS=12\nFAIL=0"): their value stops there. Any other escape pair is
+# part of the value, as in _SECRET_VALUE. A home path (OLDPWD=~/x) is never
+# a value. The first two look-aheads are implied by the rule and change no
+# verdict; they come first so a long "pass:pass:..." run fails each key
+# after one 64-char scan, not three.
+_LINE_VALUE_CHAR = r"(?:[^\s'\"`\\]|\\(?-i:[^\snrt'\"`]))"
+_KV_LINE_CHECK = (
+    rf"(?={_LINE_VALUE_CHAR}{{8}})(?={_LINE_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~\d])"
+    + _kv_value_check(_LINE_VALUE_CHAR, r"|~[/\\]")
+)
+_SECRET_LINE_VALUE = (
+    r"(?P<secret>[^\s'\"`$…\[\\]"
+    r"(?:\\(?-i:[^nrt\n])|[^\s'\"`:\\]|:(?=[^\s'\"`]))*+)"
 )
 _KV_SEP = r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
 _p(
@@ -322,7 +344,9 @@ _p(
 # name (ffmpeg highpass=, lowpass=, bandpass=, allpass=). A bare upper-case
 # "PASS:" is a test runner's result line (go test "--- PASS: TestX",
 # automake "PASS: t0001.sh"), never a key; "PASS=", "DB_PASS:", "pass:" and
-# a quoted "PASS": still are.
+# a quoted "PASS": still are. A letter right after a backslash is an
+# escape ("\nPASS: 38", "\nSECRET_KEY="), not a glued prefix: the key starts
+# there, as at a line start.
 _GLUED_KEY = "|".join(
     rf"{w}(?<=[a-z0-9].{{{len(w)}}})" for w in ("password", "passwd", "pwd", "secret", "token")
 )
@@ -331,9 +355,10 @@ _GLUED_KEY = "|".join(
 _PASS_KEY = r"pass(?=[\s'\"_:=-])" + "".join(
     rf"(?<!{w}.{{4}})"
     for w in ("by", "com", "sur", "tres", "over", "under", "high", "low", "band", "all")
-) + r"(?!(?<![\w-].{4})(?<=(?-i:PASS))[^\S\n]*:)"
+) + r"(?!(?:(?<![\w-].{4})|(?<=\\[a-z].{4}))(?<=(?-i:PASS))[^\S\n]*:)"
 _p(
-    rf"(?:{_GLUED_KEY}|{_PASS_KEY})(?:[_-]key)?" + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
+    rf"(?:{_GLUED_KEY}|{_PASS_KEY})(?:[_-]key)?" + _KV_SEP + _KV_LINE_CHECK
+    + _SECRET_LINE_VALUE,
     "key_value_secret",
 )
 # --password VALUE (the "=" form is above). The value is judged like a bare
@@ -341,7 +366,7 @@ _p(
 # --password when asked") would otherwise be secrets; never a next flag
 # (--password --verbose). --password-file / --password-stdin have no space.
 _p(
-    r"--passw(?:or)?d[^\S\n]++['\"]?(?!-)" + _KV_VALUE_CHECK + _SECRET_VALUE,
+    r"--passw(?:or)?d[^\S\n]++['\"]?(?!-)" + _KV_LINE_CHECK + _SECRET_LINE_VALUE,
     "cli_password_flag",
 )
 # Labels whose masked value never reveals its last chars, however long: a

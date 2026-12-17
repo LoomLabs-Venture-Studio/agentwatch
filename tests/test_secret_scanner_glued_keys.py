@@ -72,8 +72,31 @@ def test_added_patterns_are_the_261_ones():
     ("Pass: " + VALUE, "key_value_secret"),
     ("DBPASS: " + VALUE, "key_value_secret"),
     ("openssl enc -aes256 -passin pass:" + VALUE, "key_value_secret"),
+    # real session/CSRF tokens glued to their name
+    ("csrftoken=" + VALUE, "key_value_secret"),
+    ("sessiontoken=" + VALUE, "key_value_secret"),
+    ("resumeToken: " + VALUE, "key_value_secret"),
 ])
 def test_new_forms_detected_and_redacted(text, label):
+    _assert_detected(text, label)
+
+
+# A key right after a "\\n"/"\\t" escape in a source string or repr(): the
+# key starts at the escape (not glued to its letter), the value ends at the
+# next one.
+@pytest.mark.parametrize("text, label", [
+    ('ENV = "HOST=db\\nSECRET_KEY=' + VALUE + '\\nLOG_LEVEL=info"', "key_value_secret"),
+    ('x = "a\\nPASSWORD=' + VALUE + '\\n"', "key_value_secret"),
+    ('x = "a\\tDB_PASS=' + VALUE + '"', "key_value_secret"),
+    ('x = "MYSQLPASSWORD=' + VALUE + '\\nNEXT=1"', "key_value_secret"),
+    ('x = "a\\r\\nPASS=' + VALUE + '\\r\\n"', "key_value_secret"),
+    ("'--password " + VALUE + "\\n--verbose'", "cli_password_flag"),
+])
+def test_escaped_line_breaks_end_the_value(text, label):
+    _assert_detected(text, label)
+
+
+def _assert_detected(text, label):
     claims = list(_claimed_matches(text, None))
     assert [(t, m.group("secret")) for t, _, m in claims] == [(label, VALUE)]
     masked = redact_secrets(text)
@@ -151,6 +174,15 @@ def test_placeholders_like_password_rule(key, value):
     'ffmpeg -i a.wav -af "highpass=f=200,lowpass=f=3000" b.wav',
     "bandpass=f=200x1",
     "allpass=f=1000x2",
+    # QA on #299: escaped line breaks in source strings and repr() output
+    'TEMPLATE = "suite done\\nPASS=12\\nFAIL=0\\n"',
+    'ENV = "HOST=db\\nSECRET_KEY=replace-me\\nLOG_LEVEL=info"',
+    "'summary\\nPASS: 38\\nFAIL: 2\\n'",
+    "'run\\nPASS: Test2Parse\\n'",  # the escape is a boundary: PASS: rule holds
+    "'run\\tPASS: Test2Parse'",
+    # shell-set directories, not secrets
+    "OLDPWD=~/projects/x",
+    "OLDPWD=~/projects/x2",
     "--password-file /run/secrets/db2",
     "docker login --password-stdin < pw2.txt",
     "passwd root",
