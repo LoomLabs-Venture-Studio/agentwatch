@@ -94,6 +94,35 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The context-rot "repeated tool calls" measure (`tool_thrash.py`) counts only real tool
+  calls (`is_tool_call`, as `LoopDetector` does). Claude Code `queue-operation`, `system`
+  and `text_output` entries were tallied as calls, so `watch` showed
+  `'queue-operation' repeated 32x in last 100 actions` as its top signal on a session with
+  background subagents. Calls with no path or command (SendMessage, MCP tools) are now keyed
+  on their input like `LoopDetector`, so 12 messages to different agents are not one call
+  repeated 12x. The evidence now reads `... in last N tool calls`.
+- Copilot CLI token usage is read from 1.0.103's per-call `session.usage_record` events
+  (model, fresh input, output, cache read and cache write; `maxPromptTokens` as the context
+  window). They were ignored, so `check` showed `0% ctx, 0% cache hit` and `report` showed
+  `Tokens 0`; on a real 1.0.103 session `check` now shows 36% context and 94% cache hit, and
+  the totals match Copilot's own session summary. Only these events are read, so a log that
+  also has `session.shutdown` / `session.usage_checkpoint` totals counts each call once.
+  Copilot cost is now unknown (`cost_total: null`, `n/a`) instead of `0.0`: Copilot bills by
+  subscription and `usage.cost` is a premium-request multiplier, not dollars. 1.0.90 logs
+  (no usage records) are parsed as before, with cost unknown. `history` re-reads an
+  affected log only when it changes.
+- Gemini CLI and Cline now record the model id of each model call (Gemini: the message's
+  `model`; Cline: `modelInfo.id`, legacy `modelInfo.modelId`). `report` showed
+  `model: null` for both and `history` stored an empty model. Cost is unchanged: Gemini
+  models have no listed price, and a Cline call is priced only from the cost Cline logged
+  (a logged 0 or no cost stays unknown, never a list-price guess). New: `report` shows the
+  cache savings of Cline calls on a listed model. `history` re-reads an affected log only
+  when it changes.
+- `budget set --session 0` (or `--block 0` / `--day 0`) on the last cap now turns the
+  budget off, like `budget off`, and says so (`agentwatch budget: off (that was the last
+  cap)`). It was refused with "no cap set: give --session, --block or --day" although
+  `--session` was given, and the old cap, even a `deny` cap, stayed in force. `--action`
+  alone with no cap set is still refused.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom
