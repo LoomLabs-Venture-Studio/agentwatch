@@ -94,6 +94,8 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `stats --blocks --format json` prints JSON (it printed the text table; `--json` already
+  worked). `--blocks --format csv` is a usage error, like `--burn` with csv (sweep D C2).
 - `tools` and `ledger` text output say their times are UTC (`Span: ... UTC`, `Calls (times
   UTC):`, `Times: UTC`); the dashboards show local time, and the two read as different
   clocks (round-2 sweep L2).

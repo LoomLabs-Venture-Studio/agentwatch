@@ -2270,12 +2270,16 @@ def stats(
     """
     from agentwatch.cc_stats import compute_stats
 
+    if fmt == "csv" and json_output:
+        raise click.UsageError("--json and --format csv conflict; pick one")
     if blocks:
         if burn or list_trivial or prompts or session_id:
             raise click.UsageError(
                 "--blocks can't be combined with --burn, --list, --prompts or --session"
             )
-        _print_blocks(json_output)
+        if fmt == "csv":
+            raise click.UsageError("--blocks has no --format csv output; use --format json")
+        _print_blocks(json_output or fmt == "json")
         return
 
     # --list / --prompts imply --burn
@@ -2283,8 +2287,6 @@ def stats(
         burn = True
     if prompts:
         list_trivial = True
-    if fmt == "csv" and json_output:
-        raise click.UsageError("--json and --format csv conflict; pick one")
     if fmt == "csv" and burn:
         raise click.UsageError("--burn (or --list/--prompts) has no --format csv output")
 
