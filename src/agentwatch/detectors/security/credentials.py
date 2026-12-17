@@ -16,7 +16,7 @@ from agentwatch.parser.security_patterns import (
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
 from .secret_scanner import redact_truncate
-from .shell_words import credential_paths_read
+from .shell_words import credential_paths_named, credential_paths_read, is_upload
 
 
 class _PerAction:
@@ -261,6 +261,13 @@ class SecretInOutputDetector(SecurityDetector):
         )
 
 
+def _upload_and_paths(command: str) -> tuple[bool, list[str]]:
+    """(the command uploads, credential paths it names if it does)."""
+    if not is_upload(command):
+        return False, []
+    return True, credential_paths_named(command)
+
+
 class CredentialExfiltrationDetector(SecurityDetector):
     """Detects credential access followed by network activity."""
 
@@ -270,18 +277,23 @@ class CredentialExfiltrationDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
+        self._reads = _PerAction(credential_paths_read)
+        self._uploads = _PerAction(_upload_and_paths)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         if len(buffer) < 3:
             return None
 
         recent = buffer.last(self.window)
+        return self._develop(recent) or self._shell(recent)
 
-        # Look for pattern: credential access → network activity
+    @staticmethod
+    def _develop(recent) -> Warning | None:
+        """A file tool's credential read, then any network action."""
         credential_accessed = False
         credential_path = None
 
-        for i, action in enumerate(recent):
+        for action in recent:
             if action.file_path and is_sensitive_path(action.file_path):
                 credential_accessed = True
                 credential_path = action.file_path
@@ -289,7 +301,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
             # If we've seen credential access and now see network
             if credential_accessed and action.is_network:
                 return Warning(
-                    category=self.category,
+                    category=Category.CREDENTIAL,
                     severity=Severity.CRITICAL,
                     signal="credential_exfil",
                     message=f"Network activity after credential access: {credential_path}",
@@ -301,3 +313,42 @@ class CredentialExfiltrationDetector(SecurityDetector):
                 )
 
         return None
+
+    def _shell(self, recent) -> Warning | None:
+        """Shell reads and uploads (#263): one command that uploads and names
+        a credential file (`curl -d @.env`, `cat ~/.ssh/id_rsa | curl -d @-`),
+        or a credential read (file tool or command) followed by a network
+        action or an upload command, to any host."""
+        credential_path = None
+        reads = self._reads.window(recent)
+        uploads = self._uploads.window(recent)
+        for action, read, upload in zip(recent, reads, uploads):
+            uploading, named = upload or (False, [])
+            if uploading and named:
+                return self._warning(named[0], action, "Upload command names a credential")
+            if credential_path is not None and (uploading or action.is_network):
+                return self._warning(
+                    credential_path, action, "Network upload after credential access"
+                )
+            if action.file_path and is_sensitive_path(action.file_path):
+                credential_path = action.file_path
+            elif read:
+                credential_path = read[0]
+        return None
+
+    @staticmethod
+    def _warning(path: str, action, what: str) -> Warning:
+        details = {
+            "credential_path": path,
+            "network_host": action.network_host,
+            "network_port": action.network_port,
+        }
+        if isinstance(action.command, str):
+            details["command"] = redact_truncate(action.command, 100)
+        return Warning(
+            category=Category.CREDENTIAL,
+            severity=Severity.CRITICAL,
+            signal="credential_exfil",
+            message=f"{what}: {path}",
+            details=details,
+        )

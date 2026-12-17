@@ -60,6 +60,7 @@ class TestClassification:
         (privilege.SensitiveDirectoryAccessDetector, {"sensitive_directory": "risk"}),
         (credentials.CredentialAccessDetector, {"credential_access": "risk"}),
         (credentials.CommandCredentialAccessDetector, {"credential_access": "risk"}),
+        (credentials.CredentialExfiltrationDetector, {"credential_exfil": "compromise"}),
         (network.NetworkAnomalyDetector,
          {"suspicious_host": "risk", "suspicious_port": "risk", "data_upload": "risk"}),
         (network.UndeclaredEgressDetector, {"undeclared_egress": "risk"}),
