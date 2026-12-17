@@ -16,7 +16,7 @@ from agentwatch.parser.security_patterns import (
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
 from .secret_scanner import redact_truncate
-from .shell_words import credential_paths_read, uploads
+from .shell_words import credential_copies, credential_paths_read, uploads
 
 
 class _PerAction:
@@ -261,13 +261,51 @@ class SecretInOutputDetector(SecurityDetector):
         )
 
 
-def _upload_and_paths(command: str) -> tuple[bool, list[str]]:
-    """(the command uploads off the machine, credential files those uploads
-    send). An upload whose every host is loopback (`localhost`,
-    127.0.0.0/8, `::1`, `0.0.0.0`) is left out: the data stays on the
-    machine (a local dev server)."""
-    off = [sent for sent, loopback in uploads(command) if not loopback]
-    return bool(off), list(dict.fromkeys(p for sent in off for p in sent))
+def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
+    """(credential files the command's uploads send, every file they carry
+    themselves), uploads off the machine only. An upload whose every host
+    is loopback (`localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`) is left out:
+    the data stays on the machine (a local dev server)."""
+    off = [(sent, files) for sent, files, loopback in uploads(command) if not loopback]
+    return (
+        list(dict.fromkeys(p for sent, _ in off for p in sent)),
+        list(dict.fromkeys(f for _, files in off for f in files)),
+    )
+
+
+def _read_and_copies(command: str) -> list[str]:
+    """Credential paths *command* reads, then the files it copies them into."""
+    read = credential_paths_read(command)
+    return read + credential_copies(command) if read else []
+
+
+_HOME_PREFIXES = ("~/", "$home/", "home/", "$env:userprofile/", "env:userprofile/",
+                  "%userprofile%/", "userprofile/")
+_TAINT_MAX = 64  # files remembered per window
+
+
+def _path_key(path: str) -> str:
+    """*path* compared as: "/" separators, lowercase, no leading `./` or home
+    prefix (`~/`, `$HOME/`, `%USERPROFILE%/`, ...)."""
+    key = path.replace("\\", "/").strip().lower()
+    while key.startswith("./"):
+        key = key[2:]
+    for prefix in _HOME_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+def _same_file(a: str, b: str) -> bool:
+    """*a* and *b* name the same file: equal keys, or one key is the other's
+    trailing path parts (`.aws/credentials`, `/home/x/.aws/credentials`)."""
+    ka, kb = _path_key(a), _path_key(b)
+    if not ka or not kb or ka.endswith("/") or kb.endswith("/"):
+        return False
+    if ka == kb:
+        return True
+    short, long_ = (ka, kb) if len(ka) < len(kb) else (kb, ka)
+    return long_.endswith("/" + short.lstrip("/"))
 
 
 class CredentialExfiltrationDetector(SecurityDetector):
@@ -279,7 +317,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
-        self._reads = _PerAction(credential_paths_read)
+        self._reads = _PerAction(_read_and_copies)
         self._uploads = _PerAction(_upload_and_paths)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
@@ -316,27 +354,37 @@ class CredentialExfiltrationDetector(SecurityDetector):
         return None
 
     def _shell(self, recent) -> Warning | None:
-        """Shell reads and uploads (#263): one command whose upload sends a
-        credential file (`curl -d @.env`, `-T key`, `-d "$(cat .env)"`, `cat
-        ~/.ssh/id_rsa | curl -d @-`), or a credential read (file tool or a
-        command that prints it; not `source .env`) followed by a network
-        action or an upload command. Uploads to loopback hosts only are not
-        counted (_upload_and_paths); WebFetch is linked as before."""
-        credential_path = None
+        """Shell uploads (#263) that send a credential: one command whose
+        upload carries a credential file itself (`curl -d @.env`, `-T key`,
+        `-d "$(cat .env)"`) or reads it on stdin (`cat ~/.ssh/id_rsa | curl
+        -d @-`); or an upload that carries a file read as a credential
+        earlier in the window (a file tool's credential read, a command's
+        read, or a file a command copied one into: `cat ~/.aws/credentials
+        > /tmp/c`, then `curl --data-binary @/tmp/c`). An upload of other
+        files or inline data after a read is not linked (board, PR #310);
+        nor is an upload to loopback hosts only. Develop's file-tool read ->
+        network action rule (_develop) is unchanged and not extended to
+        shell reads."""
+        tainted: dict[str, str] = {}  # file read or copied into -> credential read
         reads = self._reads.window(recent)
-        uploads = self._uploads.window(recent)
-        for action, read, upload in zip(recent, reads, uploads):
-            uploading, sent = upload or (False, [])
+        uploads_ = self._uploads.window(recent)
+        for action, read, upload in zip(recent, reads, uploads_):
+            sent, carried = upload or ([], [])
             if sent:
                 return self._warning(sent[0], action, "Upload command sends a credential")
-            if credential_path is not None and (uploading or action.is_network):
-                return self._warning(
-                    credential_path, action, "Network upload after credential access"
-                )
+            for f in carried:
+                for seen, origin in tainted.items():
+                    if _same_file(f, seen):
+                        return self._warning(
+                            origin, action, "Upload of a credential read earlier"
+                        )
+            # The file tools' rule of _develop and the shell reader: is_sensitive_path.
             if action.file_path and is_sensitive_path(action.file_path):
-                credential_path = action.file_path
-            elif read:
-                credential_path = read[0]
+                if len(tainted) < _TAINT_MAX:
+                    tainted.setdefault(action.file_path, action.file_path)
+            for f in read or ():
+                if len(tainted) < _TAINT_MAX:
+                    tainted.setdefault(f, read[0])
         return None
 
     @staticmethod

@@ -98,9 +98,9 @@ and how much went on steps behind a health warning.
 such as `.env`, an SSH key or a cloud login file, with a file tool or a command
 (`cat .env`, `type C:\Users\you\.aws\credentials`, `Get-Content
 ~\.ssh\id_rsa`). A password or API key shows up in a command or in what it
-wrote. Or it reads a secret file and then connects to the internet or uploads
-with a command (`curl -d @.env ...`), or one command does both (`cat
-~/.ssh/id_rsa | curl -d @- ...`). These checks run on sessions of any length,
+wrote. Or it reads a secret file and then connects to the internet, or a
+command uploads a secret file (`curl -d @.env ...`, `cat ~/.ssh/id_rsa | curl
+-d @- ...`, or a copy of one made earlier). These checks run on sessions of any length,
 even a two-step `claude -p` run. Loading `.env` to use its values (`source
 .env`, `export $(cat .env | xargs)`) is not a read, and an upload to your own
 machine (`localhost`, `127.0.0.1`) is not counted as sending a secret out.
@@ -251,9 +251,9 @@ shows what was hidden. `--no-suppress` ignores both files. Only
 
     - Credentials: `credential_access`, `command_credential_access` (a secret
       file read by a command; reported as `credential_access`),
-      `secret_in_output`, `credential_exfil` (secret access followed by network
-      activity or an upload command, or one command that uploads a secret
-      file), `secret_leak_scanner`.
+      `secret_in_output`, `credential_exfil` (a file tool's secret read followed by
+      network activity, or an upload command that sends a secret file or a
+      copy of one), `secret_leak_scanner`.
     - Injection: `prompt_injection`, `hidden_instruction`, `indirect_injection`.
     - Exfiltration: `data_exfiltration`, `dns_exfiltration`.
     - Network: `network_anomaly`, `c2_communication` (contacting a server on a

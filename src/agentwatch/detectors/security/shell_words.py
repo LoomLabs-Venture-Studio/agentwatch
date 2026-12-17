@@ -22,10 +22,10 @@ xargs)`, `env $(cat .env) cmd`) is not a read (board, PR #310): the values
 reach the environment, not the transcript.
 
 A credential path is one is_sensitive_path() matches (POSIX and Windows
-forms, #268/#301) or an exact credential file name of the docs-lookup check
-(network._is_docs_credential_file: `.env*` except committed templates,
-`.pgpass`, `.git-credentials`, ...), a bare directory name (`~/.ssh`) aside:
-listing a directory reads no secret.
+forms, #268/#301): the same rule as a file tool's read, so `.env.example`,
+`.env.local.example` or `config/.env.dist` is no more a credential for `cat`
+than for Read. A bare directory name (`~/.ssh/`) aside: listing a directory
+reads no secret.
 """
 
 from __future__ import annotations
@@ -34,8 +34,6 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
 from agentwatch.parser.security_patterns import is_sensitive_path
-
-from .network import _is_docs_credential_file, _norm_path
 
 # A command longer than this is read on its first and last TEXT_MAX / 2
 # chars only (bounded work on crafted text; a heredoc writing a big file
@@ -46,6 +44,7 @@ WORD_MAX = 1024
 # At most this many candidate words (holding a credential hint) are matched
 # per command; past it the rest are skipped (bounded work on crafted text).
 CANDIDATES_MAX = 512
+FILES_MAX = 64  # files an upload carries, kept per pipeline element
 
 # Characters that end a word. The operators also end a statement or mark a
 # redirection, so they become words of their own; a newline ends a statement
@@ -394,6 +393,28 @@ def bounded(command: str) -> str:
     return command[:TEXT_MAX // 2] + "\n" + command[-(TEXT_MAX // 2):]
 
 
+def _unbrace(text: str) -> str:
+    """`${NAME}` written as `$NAME` (`"@${HOME}/.ssh/id_rsa"` keeps its path:
+    `{` and `}` split words). Other `${...}` forms stay. One pass."""
+    if "${" not in text:
+        return text
+    out: list[str] = []
+    start = 0
+    i = text.find("${")
+    while i >= 0:
+        j = i + 2
+        while j < len(text) and (text[j].isalnum() or text[j] == "_") and text[j].isascii():
+            j += 1
+        if j > i + 2 and j < len(text) and text[j] == "}":
+            out += [text[start:i], "$", text[i + 2:j]]
+            start = j + 1
+            i = text.find("${", start)
+        else:
+            i = text.find("${", i + 2)
+    out.append(text[start:])
+    return "".join(out)
+
+
 def code_view(command: str) -> str:
     """The text of *command* that runs as commands: data heredoc bodies left
     out, and quoted text with whitespace left out (_code_text) unless the
@@ -401,7 +422,7 @@ def code_view(command: str) -> str:
     '...'`), where each such quoted string is read as a statement of its
     own. A substitution is marked by _SUB_OPEN / _SUB_CLOSE words (the
     command's own such chars become spaces first)."""
-    text = strip_heredoc_bodies(bounded(command)).translate(_NO_MARKS)
+    text = _unbrace(strip_heredoc_bodies(bounded(command)).translate(_NO_MARKS))
     code = _code_text(text)
     if any(p in _RUNS_QUOTED for p in _programs(_words(code))):
         return _code_text(text, run_quoted=True)
@@ -448,10 +469,8 @@ def _credential_word(word: str, budget: _Budget) -> str | None:
     for form in forms:
         if not form:
             continue
-        if is_sensitive_path(form):
-            return form.replace(_JOIN, " ")
-        norm = _norm_path(form)
-        if norm.rsplit("/", 1)[-1].lower() not in _BARE_DIRS and _is_docs_credential_file(norm):
+        name = form.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+        if name not in _BARE_DIRS and is_sensitive_path(form):
             return form.replace(_JOIN, " ")
     return None
 
@@ -671,11 +690,13 @@ def _loopback_only(args: Sequence[str]) -> bool:
     return bool(hosts) and all(_is_loopback(h) for h in hosts)
 
 
-def _sent_files(prog: str, args: Sequence[str], budget: _Budget) -> list[str]:
-    """Credential files the client sends itself: curl `@file` values (`-d
-    @.env`, `-F f=@x`, `-d@x`, `--data-urlencode n@x`), -T / --upload-file,
-    wget --post-file / --body-file, Invoke-RestMethod -InFile."""
-    out = []
+def _sent_files(prog: str, args: Sequence[str], budget: _Budget) -> tuple[list[str], list[str]]:
+    """(credential files, all files) the client sends itself: curl `@file`
+    values (`-d @.env`, `-F f=@x`, `-d@x`, `--data-urlencode n@x`), -T /
+    --upload-file, wget --post-file / --body-file, Invoke-RestMethod -InFile.
+    Stdin (`@-`, `-`) is not a file."""
+    out: list[str] = []
+    files: list[str] = []
     literal = 0  # words left of a --data-raw / --form-string value (an `@` sent as is)
     for i, a in enumerate(args):
         if literal:
@@ -692,9 +713,13 @@ def _sent_files(prog: str, args: Sequence[str], budget: _Budget) -> list[str]:
             value = args[i + 1] if i + 1 < len(args) else None
         elif prog == "curl" and "@" in a and "://" not in a:
             value = a.rsplit("@", 1)[1] or (args[i + 1] if i + 1 < len(args) else None)
-        if value and (path := _credential_word(value, budget)) is not None:
+        if not value or value in _STDIN_WORDS or len(value) > WORD_MAX:
+            continue
+        if len(files) < FILES_MAX:
+            files.append(value.replace(_JOIN, " "))
+        if (path := _credential_word(value, budget)) is not None:
             out.append(path)
-    return out
+    return out, files
 
 
 def _client(words: Sequence[str]) -> tuple[str, int] | None:
@@ -725,21 +750,22 @@ def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
                     stdin = any(a in _STDIN_WORDS for a in args) or any(
                         a.startswith("-") and a.endswith("@-") for a in args)
                 if uploads:
-                    sent = _sent_files(prog, args, budget)
+                    sent, files = _sent_files(prog, args, budget)
                     # Its own substitutions (`-d "$(cat .env)"`), and what it
                     # reads on stdin: a `<` source or the pipe.
                     sent += list(reads)
                     if stdin and n > 0:
                         sent += list(piped)
-                    out.append((list(dict.fromkeys(sent)), _loopback_only(args)))
+                    out.append((list(dict.fromkeys(sent)), files, _loopback_only(args)))
             piped.update(reads)
             for child in element:
                 if isinstance(child, list):
                     _segment_uploads(child, budget, out)
 
 
-def uploads(command: str) -> list[tuple[list[str], bool]]:
-    """One (credential files it sends, loopback only) per network upload in
+def uploads(command: str) -> list[tuple[list[str], list[str], bool]]:
+    """One (credential files it sends, every file it carries itself, loopback
+    only) per network upload in
     *command*: curl -d/--data*/-F/--form*/-T/--json, wget --post-*/--body-*,
     Invoke-WebRequest / Invoke-RestMethod -Body / -InFile, or nc, ncat,
     netcat, socat or telnet reading a pipe or a `<` file. A method alone
@@ -750,7 +776,7 @@ def uploads(command: str) -> list[tuple[list[str], bool]]:
     file only named elsewhere (`source .env && curl -d '{}' URL`) is not."""
     if not isinstance(command, str) or not command:
         return []
-    out: list[tuple[list[str], bool]] = []
+    out: list[tuple[list[str], list[str], bool]] = []
     _segment_uploads(_tree(command_words(command)), _Budget(), out)
     return out
 
@@ -758,3 +784,34 @@ def uploads(command: str) -> list[tuple[list[str], bool]]:
 def is_upload(command: str) -> bool:
     """*command* sends data or a file over the network (see uploads())."""
     return bool(uploads(command))
+
+
+def credential_copies(command: str) -> list[str]:
+    """Files *command* writes a credential read into: the `>` targets of a
+    statement after its credential read (`cat ~/.aws/credentials > /tmp/c`,
+    `cat key | base64 > k.b64`) and a copier's destination (`cp .env
+    /tmp/e`), in order, once each."""
+    if not isinstance(command, str) or not command:
+        return []
+    low = command.lower()
+    if not any(h in low for h in _HINTS):
+        return []
+    budget = _Budget()
+    found: dict[str, None] = {}
+    for statement in _split(_tree(command_words(command)), _STATEMENT_ENDS):
+        tainted = False
+        for element in _split(statement, frozenset({"|"})):
+            words = [w for w in element if isinstance(w, str)]
+            reads: dict[str, None] = {}
+            _element_reads(element, budget, reads)
+            if reads and next(_programs(words), None) in COPIERS:
+                operands = [w for w in words[1:] if not w.startswith("-")]
+                if len(operands) >= 2 and _JOIN not in operands[-1]:
+                    found.setdefault(operands[-1])
+            tainted = tainted or bool(reads)
+            if tainted:
+                for k, w in enumerate(words[:-1]):
+                    nxt = words[k + 1]
+                    if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt:
+                        found.setdefault(nxt)
+    return list(found)
