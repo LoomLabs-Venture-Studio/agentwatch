@@ -237,6 +237,22 @@ class TestIsTrivialBash:
         assert is_trivial_bash("git commit -m 'a; b && c'") is True
         assert is_trivial_bash('echo "x | awk"') is True
 
+    def test_huge_command_is_bounded(self):
+        """#314 QA: a 1 MB command took 1.2 s to split."""
+        import time
+
+        from agentwatch.cc_stats import MAX_TRIVIAL_CHARS, trivial_label
+
+        for cmd in ("ls a; " * 170_000, "echo " + "a" * 1_000_000):
+            t = time.perf_counter()
+            assert is_trivial_bash(cmd) is False  # nobody types 64 KB
+            trivial_label(cmd)
+            assert time.perf_counter() - t < 0.5
+        edge = "ls a; " * (MAX_TRIVIAL_CHARS // 6)
+        t = time.perf_counter()
+        assert is_trivial_bash(edge) is True
+        assert time.perf_counter() - t < 0.5
+
     def test_trivial_label_is_the_effective_command(self):
         from agentwatch.cc_stats import trivial_label
 

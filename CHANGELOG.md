@@ -139,7 +139,8 @@ numbers refer to the GitHub repository.
   setup steps (`cd X &&`, `VAR=x`, `export`, `source`) before judging them, and lists each
   under its real program: `S=/tmp/x; head f` was listed as `scratchpad;` and `cd X && git
   status` as `cd`. Test runs (`pytest`, `npm test`, `python -m pytest`, `make test`, ...)
-  are no longer trivial, so `cd X && pytest` is not either (round-2 sweep M5).
+  are no longer trivial, so `cd X && pytest` is not either (round-2 sweep M5). A command
+  over 64 KB is not trivial and is not split (a 1 MB one took 1.2 s; now about 0.1 s).
 - `check` and the dashboards say which score they show: `check` prints
   `Health (detectors):` (was `Overall:`, or `Health:` with `--security`), the dashboards'
   health bar `Overall (detectors + efficiency + rot)` (was `Health`). The README no longer

@@ -386,6 +386,10 @@ _SUBSTANTIVE_PROGRAMS = frozenset({
 })
 
 
+# Longer commands are not trivial (nobody types 64 KB) and are not split:
+# shlex on a 1 MB command took over a second per call.
+MAX_TRIVIAL_CHARS = 64 * 1024
+
 # Setup steps before the real work: `cd X && pytest` runs pytest.
 _SETUP_PROGRAMS = frozenset({"cd", "pushd", "popd", "export", "source", "."})
 
@@ -425,7 +429,7 @@ def trivial_label(cmd: str) -> str:
     """The program `stats --burn` lists a trivial command under: the last
     real command's (the head of its pipeline: `git log | head` is git), so
     `cd X && make` is make and `S=/tmp/x; head f` is head; `cd` alone is cd."""
-    real = _real_commands(cmd)
+    real = _real_commands(cmd[:MAX_TRIVIAL_CHARS])
     for program, _args, sep in reversed(real):
         if "|" not in sep or "||" in sep:  # not downstream of a pipe
             return program
@@ -450,6 +454,8 @@ def is_trivial_bash(cmd: str) -> bool:
     cmd = cmd.strip()
     if not cmd:
         return True
+    if len(cmd) > MAX_TRIVIAL_CHARS:
+        return False
 
     for program, rest_parts, _sep in _real_commands(cmd):
         # Explicitly substantive programs
