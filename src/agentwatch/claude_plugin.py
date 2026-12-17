@@ -5,7 +5,8 @@ plugin's hook reads, so they say whether that hook looks installed for a
 Claude Code session started in the current folder. Read from each Claude Code
 config dir (``claude_config.config_dirs()``): ``plugins/installed_plugins.json``
 (the plugin's id, ``agentwatch@<market>``; an entry counts when its scope is
-``user``, or ``project`` / ``local`` with ``projectPath`` this folder) and
+``user``, or ``project`` / ``local`` with an absolute ``projectPath`` naming
+this folder) and
 ``settings.json``; plus this folder's ``.claude/settings.json`` and
 ``.claude/settings.local.json``. From the settings: ``enabledPlugins``
 (``false`` = turned off), ``disableAllHooks`` (``true`` = hooks disabled) and
@@ -77,10 +78,12 @@ def _cwd() -> Path | None:
 
 
 def _same_dir(path: Any, cwd: Path | None) -> bool:
+    """*path* is absolute and names *cwd* (a relative one names no folder)."""
     if cwd is None or not isinstance(path, str) or not path:
         return False
     try:
-        return Path(path).expanduser().resolve() == cwd
+        path = Path(path).expanduser()
+        return path.is_absolute() and path.resolve() == cwd
     except (OSError, RuntimeError, ValueError):
         return False
 

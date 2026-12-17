@@ -237,6 +237,15 @@ def test_status_project_install_here(claude_dir, scope):
         "Claude Code hook: plugin agentwatch@agentwatch installed (~/.claude)")
 
 
+@pytest.mark.parametrize("where", [".", "proj", "./"])
+def test_status_relative_project_path_is_could_not_confirm(claude_dir, where):
+    """A relative projectPath names no folder: never "installed" from cwd."""
+    _entries(claude_dir, {"scope": "project", "projectPath": where})
+    status = claude_plugin.hook_status()
+    assert status.startswith("Claude Code hook: could not confirm (agentwatch@agentwatch "
+                             "installed with project scope for ")
+
+
 @pytest.mark.parametrize("plugins", [
     {"agentwatch@agentwatch": [{"installPath": "/q"}]},  # no scope
     {"agentwatch@agentwatch": [{"scope": "galaxy"}]},
