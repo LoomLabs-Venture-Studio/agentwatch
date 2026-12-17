@@ -302,6 +302,36 @@ numbers refer to the GitHub repository.
   the JSONC comment strip for an unparseable JSON file (`"\` repeated: 246 s
   on 100 KB). Each now runs in linear time, under 0.15 s on 100 KB, with the
   same findings; tests check them against the old regexes.
+- `history prune` now sticks: the next `history sync`, `report` or `visual` history
+  refresh added every pruned session back while its log was still on disk. Prune
+  records each removed log's path hash, size and mtime (schema 3, table `pruned`);
+  sync skips such a log until it changes. A log written to again is a live session
+  and is recorded again.
+- `report --agent` rejects a name that is not an agent (exit 2, listing the valid
+  names) instead of printing "No sessions in this period".
+- `check --security` labelled the health and security categories weighed together
+  `Health:` (85% where plain `check` said 100% for the same log). `Health:` is now the
+  plain `check` score and the blend is its own `Combined:` line. Scores and exit codes
+  are unchanged.
+- The Claude Code plugin installed without the `agentwatch` command on PATH did nothing
+  and said nothing. A new SessionStart hook (`plugin/hooks/path-hint.sh`, run with `sh`)
+  shows a systemMessage saying the guard, loop breaker, spend caps and alerts are off
+  and how to install agentwatch, at most once a day (a marker in `CLAUDE_PLUGIN_DATA`);
+  always exit 0, and a silent no-op where there is no `sh` (PowerShell). The tool
+  hooks' commands are unchanged. `.gitattributes` keeps the script's LF line endings.
+- `guard on|status` and `notify on|status` say whether the plugin's hook looks installed
+  (read only: `installed_plugins.json`, `enabledPlugins` and hand-added `agentwatch
+  hook` commands in each Claude Code config dir; otherwise "could not confirm") and
+  warn when `agentwatch` is not on PATH. The check never fails the command.
+- `docs/commands.md` documents `visual`, `tools`, `subagents`, `ledger`, `config-scan`,
+  `guard`, `notify` and `budget`, and its CI section gives the real `check --security`
+  exit rule: a critical destructive or access finding on its own (`sudo rm -rf`) exits 1,
+  not 2, as the old text said.
+- `check` crashed (`ValueError: Unknown color 'orange'`, exit 1) on any session whose
+  health score was 40-59, in every theme: the third band's colour is `orange`, which
+  Textual knows and click does not. With `--security` a compromised session then exited
+  1 instead of 2. Theme colours now go through `themes.click_color()` on every CLI path
+  (`orange` -> 256-colour 208, unknown names -> no colour); the TUI keeps its own names.
 
 
 ## [0.2.2] - 2026-11-12

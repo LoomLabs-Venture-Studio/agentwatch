@@ -44,6 +44,7 @@ from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
+    click_color,
     get_theme,
     list_themes,
     security_label_from_score,
@@ -371,12 +372,15 @@ def print_health_report(
     security_score: int | None = None,
     show_ids: bool = False,
     security_floor: int = 0,
+    health_report=None,
 ) -> None:
     """Print a formatted health report to stdout.
 
     With *security_score* (`check --security`), the headline is the security
     verdict (SECURE / AT RISK / COMPROMISED, the tier the exit code uses),
-    with the health status on the line below it.
+    with the health status on the line below it: *health_report*'s (health
+    findings only, the score plain `check` prints), then *report*'s, which
+    also weighs the security categories, as `Combined:`.
 
     `stats` (a `SessionStats`, optional) surfaces `peak_context_tokens` --
     the high-water mark of any single action's context size, which survives
@@ -396,7 +400,6 @@ def print_health_report(
 
     # Overall score - use theme-aware colors
     theme = get_theme()
-    status_color = theme.color_for(report.status)
     if security_score is not None:
         tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
         tier_status = security_status_from_score(tier_score)
@@ -404,18 +407,29 @@ def print_health_report(
             f"  Security:  {theme.emoji_for(tier_status)} "
             + click.style(
                 f"{security_label_from_score(tier_score)} ({security_score}%)",
-                fg=theme.color_for(tier_status),
+                fg=click_color(theme.color_for(tier_status)),
                 bold=True,
             )
         )
-    click.echo(
-        f"  {'Health:' if security_score is not None else 'Overall:':10} {report.emoji} "
-        + click.style(
-            f"{report.status.upper()} ({report.overall_score}%)",
-            fg=status_color,
-            bold=True,
+    def score_line(label: str, rep) -> None:
+        click.echo(
+            f"  {label:10} {rep.emoji} "
+            + click.style(
+                f"{rep.status.upper()} ({rep.overall_score}%)",
+                fg=click_color(theme.color_for(rep.status)),
+                bold=True,
+            )
         )
-    )
+
+    if security_score is None:
+        score_line("Overall:", report)
+    elif health_report is None:
+        score_line("Health:", report)
+    else:
+        score_line("Health:", health_report)
+        # The health and security categories weighed together: the score the
+        # exit code's health part uses, so it is shown, labelled as such.
+        score_line("Combined:", report)
     click.echo()
 
     # Category breakdown
@@ -692,6 +706,7 @@ def check(
             security_score=calculate_security_score(warnings) if security else None,
             show_ids=security,
             security_floor=floor,
+            health_report=calculate_health(warnings) if security else None,
         )
 
         # Extra security output
@@ -840,7 +855,7 @@ def _print_suppressions(supp, outcome) -> None:
     for f in supp.ignored_files:
         click.echo(click.style(
             f"  {f['source'].title()} suppression file ignored: {f['reason']}.",
-            fg=theme.color_1))
+            fg=click_color(theme.color_1)))
     if hidden:
         by = {"user": 0, "project": 0}
         for entry in hidden.values():
@@ -854,12 +869,12 @@ def _print_suppressions(supp, outcome) -> None:
                     f"     [{w.signal}] id {finding_id(w)} ({entry.source}): "
                     f"{_suppression_reason(entry)}", dim=True))
     if floor:
-        click.echo(click.style(_floor_line(outcome), fg=theme.color_1))
+        click.echo(click.style(_floor_line(outcome), fg=click_color(theme.color_1)))
     for e in supp.expired:
         what = f"id {e.id}" if e.id else f"signal {one_line(e.signal, 64)}"
         click.echo(click.style(
             f"  Expired suppression ({e.source}, {what}, expired {e.expires.isoformat()}): "
-            "no longer applied", fg=theme.color_1))
+            "no longer applied", fg=click_color(theme.color_1)))
     if hidden or supp.expired or supp.ignored_files:
         click.echo()
 
@@ -870,7 +885,7 @@ def _print_blast_radius(summary: dict | None) -> None:
 
     line = blast_radius_line(summary) if summary else None
     if line:
-        click.echo(click.style(line, fg=get_theme().color_1))
+        click.echo(click.style(line, fg=click_color(get_theme().color_1)))
         click.echo()
 
 
@@ -904,7 +919,7 @@ def _print_posture_advisory(log: Path) -> None:
     why = ", ".join(r for r in p.reasons if r.startswith("-") or r.startswith("settings"))
     click.echo(click.style(
         "  Advisory: this session's agent runs with approvals skipped and no sandbox"
-        + (f" ({why})" if why else "") + ". Not scored.", fg=get_theme().color_1))
+        + (f" ({why})" if why else "") + ". Not scored.", fg=click_color(get_theme().color_1)))
     click.echo()
 
 
@@ -1233,7 +1248,7 @@ def _context_cell(agent: AgentProcess, width: int) -> str:
     if tone is None:
         return cell
     theme = get_theme()
-    return click.style(cell, fg=theme.color_3 if tone == "bad" else theme.color_1,
+    return click.style(cell, fg=click_color(theme.color_3 if tone == "bad" else theme.color_1),
                        bold=True if tone == "bad" else None)
 
 
@@ -1253,7 +1268,8 @@ def _posture_cell(agent: AgentProcess) -> str:
     p = posture_of(agent)
     text = label(p, ascii_safe(" · ", " / "))
     theme = get_theme()
-    color = {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p))
+    color = click_color(
+        {"bad": theme.color_3, "warn": theme.color_1, "good": theme.color_0}.get(tone(p)))
     return click.style(text, fg=color, bold=tone(p) == "bad") if color else text
 
 
@@ -2055,7 +2071,7 @@ def security_scan(
         theme = get_theme()
         tier_status = security_status_from_score(_TIER_SCORE[tier])
         emoji = theme.emoji_for(tier_status)
-        color = theme.color_for(tier_status)
+        color = click_color(theme.color_for(tier_status))
         label = security_label_from_score(_TIER_SCORE[tier])
         click.echo(
             click.style(f"  {emoji} {label} ({security_score}%)", fg=color, bold=True)
@@ -2949,6 +2965,8 @@ def _sync_line(counts: dict, seconds: float) -> str:
             f"{counts['unchanged']} unchanged in {seconds:.1f}s")
     if counts["active"]:
         line += f"; {counts['active']} still being written (--include-active)"
+    if counts.get("pruned"):
+        line += f"; {counts['pruned']} pruned earlier, skipped"
     return line
 
 
@@ -2984,8 +3002,9 @@ def history_sync(days: float | None, include_active: bool):
               help="Delete sessions last active more than N days ago, e.g. 90d "
                    "(N >= 1)")
 def history_prune(older_than: str):
-    """Delete old sessions. A later sync without --days reads their logs
-    again if they are still on disk."""
+    """Delete old sessions. A later sync (or `report`) skips their logs while
+    they stay unchanged; a log written to again is a live session and is
+    read again."""
     import re
 
     from agentwatch.history import prune
@@ -3009,11 +3028,22 @@ def history_path():
     click.echo(str(db_path()))
 
 
+def _check_agent(ctx, param, value: str | None) -> str | None:
+    """An adapter name (history stores sessions under it), else a usage error."""
+    from agentwatch.agents import ADAPTERS
+
+    names = [a.name for a in ADAPTERS]
+    if value is not None and value not in names:
+        raise click.BadParameter(f"unknown agent {value!r}; one of: {', '.join(names)}")
+    return value
+
+
 @cli.command()
 @click.option("--days", type=click.IntRange(min=1, max=10000), default=7, show_default=True,
               help="Report period")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON (stable schema)")
-@click.option("--agent", default=None, help="Only this agent (e.g. claude-code)")
+@click.option("--agent", default=None, callback=_check_agent,
+              help="Only this agent (e.g. claude-code)")
 @click.option("--project", default=None, help="Only this project folder name")
 @click.option("--no-sync", is_flag=True, help="Use the history DB as is")
 @click.option("--format", "fmt", type=click.Choice(["text", "json", "csv"]), default="text",
@@ -3252,6 +3282,16 @@ def guard(state: str):
         sys.exit(1)
     click.echo(f"agentwatch guard: {'on' if guard_enabled() else 'off'}")
     click.echo(f"Settings: {guard_path()}")
+    if state != "off":
+        _echo_hook_status()
+
+
+def _echo_hook_status() -> None:
+    """Whether the plugin hook that reads these settings looks installed."""
+    from agentwatch.claude_plugin import status_lines
+
+    for line in status_lines():
+        click.echo(line)
 
 
 @cli.command()
@@ -3312,6 +3352,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     settings = load_notify()
     if settings is None:
         click.echo("agentwatch notify: off")
+        if state == "status":
+            _echo_hook_status()
         return
     sinks = ["desktop" if notify_command("t", "b") else "desktop (no notifier found)"]
     if isinstance(settings.get("webhook"), str):
@@ -3319,8 +3361,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     shown = settings.get("events") if isinstance(settings.get("events"), list) else events
     click.echo(f"agentwatch notify: on ({', '.join(map(str, shown))}) -> {', '.join(sinks)}")
     click.echo(f"Settings: {notify_path()}")
-    click.echo("Alerts come from the agentwatch Claude Code plugin's hook "
-               "(/plugin install agentwatch@agentwatch).")
+    click.echo("Alerts come from the agentwatch Claude Code plugin's hook.")
+    _echo_hook_status()
 
 
 def _check_cap(ctx, param, value: float | None) -> float | None:

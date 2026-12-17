@@ -429,7 +429,7 @@ def test_migration_from_schema_1_rescans_old_rows(env):
     old.close()
 
     conn = history.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION == 3
     assert conn.execute("SELECT size FROM sessions").fetchone()[0] == -1
     counts = history.sync(conn)
     assert counts["updated"] == 1 and counts["unchanged"] == 0
