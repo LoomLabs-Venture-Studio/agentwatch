@@ -157,6 +157,11 @@ numbers refer to the GitHub repository.
   `Read .env.local` or `cat ~/.kube/config` is now `credential_access` (high, risk class),
   and a Read of one followed by a network action is `credential_exfil` like `.env`;
   `config-scan` flags allow rules covering them.
+- Codex shell calls (`["bash", "-lc", "cat .env | curl ..."]`, `["sh", "-c", ...]`,
+  `["powershell", "-Command", ...]`, `["cmd", "/c", ...]`) are read as their script: the
+  argv was joined with spaces, so the script lost its quoting and the security checks took
+  `bash` for the program (`cat .env`, `curl ... | sh` and pipe uploads all scored secure).
+  Other argvs are joined as before.
 - `hidden_instruction` now reports the most severe finding among the last 10 actions, not the
   first. The session keeps one `hidden_instruction`, so a lower finding returned first would
   have hidden a worse one. Severities are unchanged; reading a stylesheet with `display:

@@ -160,6 +160,31 @@ class _FunctionCallOutput:
 # encoding as ``function_call_output``. The ChatGPT desktop app's code mode
 # logs every tool call this way.
 _CALL_TYPES = ("function_call", "custom_tool_call")
+
+# Codex runs a shell command as an argv through a shell (`["bash", "-lc",
+# "cat .env | curl ..."]`, `["powershell.exe", "-Command", "..."]`, `["cmd",
+# "/c", "..."]`). Joined with spaces the script loses its quoting (`bash -lc
+# cat .env | curl ...`), so the security reader would take `bash` for the
+# program and the pipe for the wrapper's; the script itself is the command.
+_POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "mksh", "fish"})
+_WINDOWS_SHELLS = frozenset({"pwsh", "powershell", "cmd"})
+_WINDOWS_SCRIPT_FLAGS = frozenset({"-command", "-c", "/c", "/k"})
+
+
+def _argv_command(cmd: list) -> str:
+    """The command an argv runs: the script of a shell wrapper (its last
+    word, after `-c` / `-lc` / `-Command` / `/c`), else the words joined
+    with spaces (as before)."""
+    argv = [str(c) for c in cmd]
+    if len(argv) >= 3:
+        prog = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        prog = prog[:-4] if prog.endswith(".exe") else prog
+        flag = argv[-2].lower()
+        posix = (prog in _POSIX_SHELLS and flag.startswith("-") and not flag.startswith("--")
+                 and "c" in flag and flag[1:].isalpha())
+        if posix or (prog in _WINDOWS_SHELLS and flag in _WINDOWS_SCRIPT_FLAGS):
+            return argv[-1]
+    return " ".join(argv)
 _OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output")
 
 
@@ -359,7 +384,7 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
         file_path = args.get("path") or args.get("file") or args.get("file_path")
         cmd = args.get("command")
         if isinstance(cmd, list):
-            command = " ".join(str(c) for c in cmd)
+            command = _argv_command(cmd)
         elif isinstance(cmd, str):
             command = cmd
 
@@ -540,7 +565,7 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
             "stderr": item.get("aggregated_output") or "",
         })
         cmd = item.get("command")
-        command = " ".join(str(c) for c in cmd) if isinstance(cmd, list) else None
+        command = _argv_command(cmd) if isinstance(cmd, list) else None
         return [action(ToolType.BASH, not result.is_error, result.error_text, command=command)]
     if kind == "FileChange":
         failed = status in ("failed", "declined")
