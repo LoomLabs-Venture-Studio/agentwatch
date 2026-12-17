@@ -103,3 +103,18 @@ def test_canary_message_types():
         "role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "t0", "is_error": True, "content": "x"}]}}
     assert parse_claude_code_entry(result).tool_name == "tool_result"
+
+
+def test_canary_fixtures_hold_only_known_types():
+    # A new scrubbed Claude Code fixture with an unplaced record type fails
+    # here: put the type in one of the groups above first.
+    from pathlib import Path
+
+    known = set().union(*GROUPS)
+    seen = set()
+    for path in (Path(__file__).parent / "fixtures").glob("claude*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            entry = json.loads(line) if line.strip() else None
+            if isinstance(entry, dict):
+                seen.add(entry.get("type"))
+    assert seen and seen <= known, seen - known
