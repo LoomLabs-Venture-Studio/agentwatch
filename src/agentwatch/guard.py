@@ -92,6 +92,28 @@ The guard also asks before it is turned off: `agentwatch guard off` or
 xargs), and Write/Edit or a Bash `>`, `tee`, `cp`/`mv` onto the settings file
 (coach.guard_path()).
 
+Secrets files (secret_label: .env, SSH private keys, cloud and registry
+credentials, *.pem / *.key) ask on: Read of one; Bash `cat`, `less`, `more`,
+`head`, `tail`, `cp`, `scp` or `bat` of one, a `<` redirect from one, and a curl
+upload of one (`-d @`, `-F x=@`, `-T`); and a Grep with output_mode "content"
+(or any value but "files_with_matches" / "count") whose `path` is one or whose
+`glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*` under a `path` of
+`~/.ssh`; split on spaces and on commas outside braces, as Claude Code
+documents it, then brace-expanded. A glob with a backslash (ripgrep's escape)
+or an unbalanced brace (ripgrep ignores a stray one), and a `path` with a
+backslash outside Windows, ask unchecked, as does a glob over _GLOB_MAX chars,
+_GLOB_ALTS_MAX patterns or _GLOB_BRACKETS_MAX `[`, or a file-name pattern
+over _GLOB_SEG_MAX chars, asks unchecked). Not caught:
+any other program reading one through Bash (`grep KEY .env`, `base64 .env`,
+`sed -n p .env`, `python -c "print(open('.env').read())"`); a Grep in
+files_with_matches or count mode (no line is printed, but each call still tells
+whether a pattern matched: a one-bit-per-call oracle, allowed as a search); a
+Grep over a directory with no glob or a glob of only wildcards (`path: .`,
+`glob: "*"` or `.*`; only a key-file directory such as `~/.ssh` asks then); a
+glob that names a secrets file only through a pattern neither secret_label
+nor _GREP_NAMES matches (`[.]env.staging`); the Glob and
+LS tools (names only); and NotebookRead or MCP tools.
+
 Stdlib only and imported on every PreToolUse: keep it cheap. It lives
 outside `agentwatch.parser`, whose package __init__ imports the watchers
 (~180 ms). Patterns that read command text are linear-time (Sprint 49):
@@ -103,6 +125,8 @@ in tests/test_regex_no_raw_patterns.py GUARD_EXEMPT, each timed on 1 MB).
 
 from __future__ import annotations
 
+import fnmatch
+import os
 import posixpath
 import re
 import shlex
@@ -2712,4 +2736,142 @@ def check(tool_name: str, tool_input: object) -> str | None:
     if tool_name == "Read" and isinstance(tool_input.get("file_path"), str):
         label = secret_label(tool_input["file_path"])
         return REASONS["secret"].format(label) if label else None
+    if tool_name == "Grep":
+        return _grep(tool_input)
+    return None
+
+
+# Claude Code's Grep tool prints matching lines only with output_mode
+# "content". "files_with_matches" (its default) prints file names and "count"
+# per-file counts, so those are allowed: the values never reach the model.
+# (Each such call still tells whether a pattern matched: see "Not caught".)
+# Any other value is checked like "content".
+_GREP_QUIET_MODES = ("files_with_matches", "count")
+# Names a Grep glob is matched against. secret_label decides; the ones that
+# need their parent dir (id_rsa under .ssh, credentials under .aws, ...) count
+# only when the path or the glob's own dirs give it.
+_GREP_NAMES = (".env", ".env.local", ".env.production", ".env.development", ".env.test",
+               "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", ".netrc",
+               "_netrc", ".npmrc", ".pypirc", "config.json", "config", "server.pem",
+               "server.key")
+_GLOB_MAX = 4096  # chars; a longer Grep glob asks unchecked
+_GLOB_ALTS_MAX = 64  # single patterns after splitting and brace expansion
+_GLOB_BRACKETS_MAX = 16  # `[` in a Grep glob; more asks unchecked
+# Chars in one file-name pattern (`*` runs collapsed); longer asks unchecked.
+# Each of up to _GLOB_ALTS_MAX patterns is compiled by fnmatch, so this bounds
+# the work; a file name is at most 255 chars on common file systems.
+_GLOB_SEG_MAX = 256
+
+
+def _braces_balanced(glob: str) -> bool:
+    """True when every `{` in *glob* is closed by a later `}` and every `}`
+    closes one."""
+    depth = 0
+    for ch in glob:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _glob_split(glob: str) -> list[str]:
+    """A Grep `glob` split into patterns as Claude Code documents it: "Spaces,
+    and commas outside braces, separate patterns" (`*.{ts,tsx},.env` is two).
+    One pass, brace depth counted (the caller has checked they balance)."""
+    parts: list[str] = []
+    depth = begin = 0
+    for i, ch in enumerate(glob):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif ch.isspace() or (ch == "," and depth == 0):
+            if i > begin:
+                parts.append(glob[begin:i])
+            begin = i + 1
+    if len(glob) > begin:
+        parts.append(glob[begin:])
+    return parts
+
+
+def _glob_alts(glob: str) -> list[str] | None:
+    """The single patterns of a Grep `glob` (_glob_split), each with `{a,b}`
+    expanded (innermost first). None past _GLOB_ALTS_MAX patterns or with more
+    than _GLOB_BRACKETS_MAX `[` (fnmatch's translate rescans the rest of the
+    pattern for each unclosed `[`: quadratic, 0.8 s on 4096 of them)."""
+    if glob.count("[") > _GLOB_BRACKETS_MAX:
+        return None
+    pending = _glob_split(glob)
+    out: list[str] = []
+    while pending:
+        if len(out) + len(pending) > _GLOB_ALTS_MAX:
+            return None
+        word = pending.pop()
+        close = word.find("}")
+        start = word.rfind("{", 0, close) if close >= 0 else -1
+        if start < 0:
+            if word:
+                out.append(word)
+            continue
+        head, tail = word[:start], word[close + 1:]
+        pending.extend(head + part + tail for part in word[start + 1:close].split(","))
+    return out
+
+
+def _grep(tool_input: dict) -> str | None:
+    """Grep that prints lines of a secrets file asks like Read of it: its `path`
+    is one, or its `glob` names one (joined to `path`: `~/.ssh` + `id_*`). A
+    directory search whose glob names no secrets file is allowed (none, `*`,
+    `**/*`, `*.py`), except in a directory of key files (`~/.ssh`, `~/.aws`,
+    `~/.docker`, `~/.kube`), where a glob of only wildcards names them all."""
+    mode = tool_input.get("output_mode")
+    if mode is None or mode in _GREP_QUIET_MODES:
+        return None
+    path = tool_input.get("path")
+    if not isinstance(path, str) or not path:
+        path = "."
+    if "\\" in path:
+        if os.name != "nt":
+            return REASONS["unchecked"]  # an escape or a file-name char on POSIX
+        path = path.replace("\\", "/")  # a separator on Windows (path only)
+    base = path.rstrip("/") or "/"
+    label = secret_label(base)
+    if label:
+        return REASONS["secret"].format(label)
+    glob = tool_input.get("glob")
+    if not isinstance(glob, str):
+        glob = ""
+    # ripgrep's globs read `\\` as an escape (`.e\\nv` is `.env`) and ignore a
+    # stray brace (`.env}` is `.env`): not modelled, so they ask unchecked.
+    if "\\" in glob or not _braces_balanced(glob) or len(glob) > _GLOB_MAX:
+        return REASONS["unchecked"]
+    alts = _glob_alts(glob)
+    if alts is None:
+        return REASONS["unchecked"]
+    alts = [a for a in alts if not a.startswith("!")] or ["*"]
+    for alt in alts:
+        dirs, _, seg = alt.rpartition("/")
+        seg = seg.lower()
+        while "**" in seg:  # same match; keeps fnmatch's pattern short
+            seg = seg.replace("**", "*")
+        if len(seg) > _GLOB_SEG_MAX:
+            return REASONS["unchecked"]
+        names_one = any(ch.isalnum() for ch in seg)
+        # The glob itself as a name (`.env.staging`, `.env.*`, `*.pem`), also
+        # without trailing wildcards (`.env.staging*`), then the listed names.
+        for lit in {seg, seg.rstrip("*?")} if names_one else ():
+            label = secret_label(f"{base}/{dirs}/{lit}" if dirs else f"{base}/{lit}")
+            if label:
+                return REASONS["secret"].format(label)
+        for name in _GREP_NAMES:
+            if not fnmatch.fnmatchcase(name, seg):
+                continue
+            if not names_one and secret_label(name):
+                continue  # `*` over a project: a search, not a secrets read
+            label = secret_label(f"{base}/{dirs}/{name}" if dirs else f"{base}/{name}")
+            if label:
+                return REASONS["secret"].format(label)
     return None

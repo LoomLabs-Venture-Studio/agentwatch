@@ -343,6 +343,18 @@ numbers refer to the GitHub repository.
   Textual knows and click does not. With `--security` a compromised session then exited
   1 instead of 2. Theme colours now go through `themes.click_color()` on every CLI path
   (`orange` -> 256-colour 208, unknown names -> no colour); the TUI keeps its own names.
+- The coach hook's command guard now asks before Claude Code's Grep tool prints lines of a
+  secrets file, with the same reason as a Read of it. This applies to `output_mode:
+  "content"`, or any mode other than `files_with_matches` or `count`, when the Grep's `path`
+  is a secrets file or its `glob` names one (`.env*`, `*.pem`, `{.env,.env.local}`, `id_*`
+  under `~/.ssh`). A Grep with `path: .env` and `output_mode: content` used to go through.
+  `files_with_matches` (Grep's default) and `count` print only file names or counts and are
+  still allowed, as is a directory search whose glob names no secrets file. Bash readers
+  other than `cat`, `less`, `more`, `head`, `tail`, `cp`, `scp` and `bat` (`grep KEY .env`,
+  `base64 .env`, `python -c "open('.env')"`) are still not caught; guard.py lists them.
+  A Grep glob with a backslash or an unbalanced brace, and a `path` with a backslash
+  outside Windows, ask with "could not check": ripgrep reads `\` as an escape and ignores
+  a stray brace (`.e\nv` and `.env}` both match `.env`).
 
 
 ## [0.2.2] - 2026-11-12
