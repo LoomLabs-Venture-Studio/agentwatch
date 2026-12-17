@@ -333,6 +333,6 @@ def test_security_scan_cli_reports_windows_credential_paths(tmp_path):
     result = CliRunner().invoke(cli, ["security-scan", "--log", str(log), "--json",
                                       "--no-suppress"])
     assert result.exit_code == 2, result.output
-    text = result.output
-    assert "credential_access" in text
-    assert "credential_exfil" in text
+    # the finding signals, not the raw `credential_accesses` counter key
+    signals = {w["signal"] for w in json.loads(result.output)["warnings"]}
+    assert {"credential_access", "credential_exfil"} <= signals
