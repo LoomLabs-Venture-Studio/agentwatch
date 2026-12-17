@@ -94,6 +94,36 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
+  scored secure or at risk before:
+  - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
+    `type C:\Users\x\.aws\credentials`, `Get-Content ~\.ssh\id_rsa`,
+    `type %USERPROFILE%\.aws\credentials`) is now `credential_access` (high, risk class), from
+    a new `command_credential_access` check. Commands are read as exact words
+    (`detectors/security/shell_words.py`, no regex): the program after wrappers (`sudo`,
+    `xargs`, ...) must read files (`cat`, `less`, `head`, `grep`, `source`, `type`,
+    `Get-Content`, `cp` sources, a `<` redirect, ...), and the path must match
+    `is_sensitive_path` or the exact credential names of the docs-lookup check (`.env*` except
+    `.env.example` / `.sample` / `.template`). Quoted prose (commit messages, `python -c`
+    programs) and data heredoc bodies (`cat > f <<'EOF'`) are not read as commands; text a shell
+    runs (`bash -c '...'`, `ssh host '...'`, a heredoc fed to `bash`) is.
+  - Download-and-run outside skills (`curl ... | sh`, `wget -qO- ... | bash`, `bash <(curl
+    ...)`, `sh -c "$(curl ...)"`, `iex (iwr ...)`, `irm ... | iex`) is now `remote_script`
+    (high, risk class: at risk alone, never compromised). The verdict is the command guard's
+    own pipe-to-shell answer (`guard.check_command`) and config-scan's PowerShell forms.
+  - `credential_exfil` (critical, compromise class) now also links a credential read (file tool
+    or command) to a later network action or upload command in its 10-action window (`curl
+    -d/--data*/-F/--form*/-T/--json`, `wget --post-*`, `Invoke-RestMethod -Body/-InFile`, `nc`
+    reading a pipe or file), to any host, and fires on one command that uploads and names a
+    credential file (`curl -d @.env URL`, `cat ~/.ssh/id_rsa | curl -d @- URL`). A method alone
+    (`curl -X POST URL`) and a curl TLS key (`--cert`, `--key`) are not uploads. A plain
+    `curl` to a paste host alone is unchanged (no new host rule).
+  - `credential_exfil`, `exfil_pattern` / `large_outgoing` and `c2_beacon` / `repeated_beacon`
+    no longer skip sessions under 3, 5 and 10 actions (minimums from the initial release, with
+    no recorded false-alarm reason), so short CI and `claude -p` runs are checked. Their
+    windows are unchanged.
+  - Nothing develop reported is dropped. Each new reader runs in linear time (1 MB of crafted
+    text under 0.1 s; commands over 64 KB are read on their first and last 32 KB).
 - The context-rot "repeated tool calls" measure (`tool_thrash.py`) counts only real tool
   calls (`is_tool_call`, as `LoopDetector` does). Claude Code `queue-operation`, `system`
   and `text_output` entries were tallied as calls, so `watch` showed
