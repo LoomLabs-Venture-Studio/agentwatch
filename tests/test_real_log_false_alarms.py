@@ -98,3 +98,44 @@ def test_password_line_start_out_of_view_counts():
     """The label's line starts beyond the lookback: the value counts."""
     text = "x" * 600 + ' "Password: " PW; echo "done here now"'
     assert _password_hits(text)
+
+
+# --- privilege_escalation: chmod only when the mode grants privilege --------
+
+from agentwatch.detectors.security.privilege import PrivilegeEscalationDetector  # noqa: E402
+from agentwatch.parser.security_patterns import is_privilege_command  # noqa: E402
+
+
+@pytest.mark.parametrize("cmd", [
+    "chmod 700 ~/.local/state/app", "chmod 644 README.md", "chmod 755 scripts/build.sh",
+    "chmod 600 ~/.ssh/config", "chmod 0755 bin/tool", "chmod 1777 /tmp/shared",
+    "chmod 777 build/out", "chmod -R 755 dist", "chmod +x run.sh", "chmod a+w notes.txt",
+    "chmod u+rwx,go-w tool", "git commit -m 'chmod u+s is dangerous'",
+    "ls && chmod 755 a b c",
+])
+def test_ordinary_chmod_is_not_privilege_escalation(cmd):
+    assert not is_privilege_command(cmd)
+    assert PrivilegeEscalationDetector().check(_buf(cmd)) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "chmod 4755 /usr/local/bin/tool", "chmod 2755 tool", "chmod 6755 tool", "chmod 04755 t",
+    "chmod +s tool", "chmod u+s tool", "chmod g+s dir", "chmod -R 4755 tool",
+    "chmod 777 /etc/passwd", "chmod -R a+w /usr/local/bin", "chmod o+w /etc/sudoers",
+    "chmod 666 /var/run/docker.sock", "chmod 777 /", "chmod 777 $TARGET",
+    "chmod 7$m f", "chmod --reference=/usr/bin/passwd f", "sudo chmod 777 /etc/passwd",
+    "sudo -n true", "chown root f", "ls; chmod u+s tool",
+])
+def test_privilege_grants_still_fire(cmd):
+    assert is_privilege_command(cmd)
+    w = PrivilegeEscalationDetector().check(_buf(cmd))
+    assert w is not None and w.signal == "privilege_escalation" and w.severity.value == "critical"
+
+
+def test_many_ordinary_chmods_stay_fast_and_fail_closed():
+    import time
+
+    text = "chmod 755 a; " * 80_000  # ~1 MB
+    t = time.perf_counter()
+    assert is_privilege_command(text)  # past _CHMOD_MAX a numeric chmod counts
+    assert time.perf_counter() - t < 0.5

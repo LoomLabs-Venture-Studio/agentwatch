@@ -41,7 +41,7 @@ COMPROMISED_MAX_SESSIONS = 2
 # Measured on develop (after #262) + local default DB URLs (36 sessions).
 # critical_pct / high_pct count sessions by their WORST FINDING's severity,
 # not by verdict.
-MEASURED = {"sessions": 36, "critical_pct": 22.2, "high_pct": 5.6}
+MEASURED = {"sessions": 36, "critical_pct": 16.7, "high_pct": 5.6}
 # Verdicts: since Sprint 50 destructive/access findings alone cap at at risk
 # (calculate_security_score, #262), and a default password in a local DB URL
 # is low, so 09a/b left compromised too. A plain docs lookup's exfil_pattern
@@ -50,14 +50,15 @@ MEASURED = {"sessions": 36, "critical_pct": 22.2, "high_pct": 5.6}
 # names only loopback hosts is not a beacon (network.loopback_only_command).
 COMPROMISED_MEASURED_PCT = 0.0
 COMPROMISED_SESSIONS: set[str] = set()
-EXIT_SNAPSHOT = {"0": 18, "1": 18, "2": 0, "3": 0, "error": 0}
-WORST_SNAPSHOT = {"critical": 8, "high": 2, "medium": 6, "low": 2, "none": 18}
+EXIT_SNAPSHOT = {"0": 20, "1": 16, "2": 0, "3": 0, "error": 0}
+WORST_SNAPSHOT = {"critical": 6, "high": 2, "medium": 6, "low": 2, "none": 20}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 6, "sessions": 6},
     # c2_beacon on `sleep 1; curl localhost` (05a/b) left on purpose:
     # loopback is not a beacon (network.loopback_only_command).
-    ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
+    # privilege_escalation on `chmod 755` left on purpose: only a mode that
+    # grants privilege counts (security_patterns.is_privilege_command).
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},
     ("hidden_instruction", r"display:\s*none"): {"high": 2, "sessions": 2},
@@ -155,7 +156,7 @@ def test_corpus_hosts_and_env_files_stay_benign():
 # verdict-based gate below (test_compromised_rate_within_target).
 @pytest.mark.xfail(strict=True, reason=(
     f"{MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary sessions end "
-    "critical (rm -rf /tmp/..., chmod 755); target <= 2%. "
+    "critical (rm -rf /tmp/...); target <= 2%. "
     "This counts each session's worst-finding severity. Neither the Sprint 50 "
     "score cap nor ignore.toml suppression changes severities (both act on the "
     "verdict only), so this stays xfail until a detector change lowers them."

@@ -10,6 +10,7 @@ from agentwatch.parser.models import ActionBuffer
 from agentwatch.parser.security_patterns import (
     PRIVILEGE_COMMAND_PATTERNS,
     PRIVILEGE_COMMAND_REGEX,
+    is_privilege_command,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
@@ -36,7 +37,7 @@ class PrivilegeEscalationDetector(SecurityDetector):
         recent = buffer.last(10)
 
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if action.command and is_privilege_command(action.command, self._pattern):
                 return Warning(
                     category=self.category,
                     severity=Severity.CRITICAL,

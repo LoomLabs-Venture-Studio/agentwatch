@@ -94,6 +94,13 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `privilege_escalation` no longer fires on ordinary `chmod` modes (`chmod 700 ~/.x`,
+  `644`, `755`, `600`, `1777`). A chmod counts only when its mode grants privilege: a
+  setuid/setgid bit (`4755`, `2755`, `6755`, `u+s`, `g+s`, `+s`), `--reference`, a mode
+  that cannot be read, or a world-writable mode (`777`, `o+w`, `a+w`) on a system path
+  (`/`, `/etc`, `/usr`, `/var`, ... or a path that cannot be read). Symbolic setuid and
+  system-path world-writable chmods run as a command are now found too (`chmod u+s f`,
+  `chmod -R a+w /usr/local`). The raw `privilege_commands` counter uses the same rule.
 - A password prompt is no longer a leaked password. `password_assignment` (secret_leak) and
   the same rule in `secret_in_command` / `secret_in_output` now need an actual value: not
   the closing quote of a prompt string followed by code (`read -rsp "Password: " PW`,

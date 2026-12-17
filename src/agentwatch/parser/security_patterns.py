@@ -187,11 +187,125 @@ PRIVILEGE_COMMAND_PATTERNS = [
 PRIVILEGE_COMMAND_REGEX = compile_linear("|".join(PRIVILEGE_COMMAND_PATTERNS), re.IGNORECASE)
 
 
-def is_privilege_command(command: str | None) -> bool:
-    """Raw match: does *command* look like a privilege-escalation attempt?"""
+# chmod: only a mode that grants privilege is a finding (2026-12-17 sweep:
+# `chmod 700 ~/.x`, `chmod 755 build.sh` were critical). Privileged: a
+# setuid/setgid bit (4xxx, 2xxx, 6xxx; u+s, g+s, +s), `--reference` (copies
+# any mode, setuid included), a mode we cannot read (`$MODE`), or a
+# world-writable mode (o+w, a+w, +w, last digit 2/3/6/7) on a system path or a
+# path we cannot read. Sticky (1777) and ordinary modes are not.
+_CHMOD_WORD = compile_linear(r"\bchmod\b", re.IGNORECASE)
+_CHMOD_NUMERIC = compile_linear(r"chmod\s+[0-9]", re.IGNORECASE)
+_NUMERIC_MODE = compile_linear(r"[0-7]{1,5}")
+_SYMBOLIC_MODE = compile_linear(
+    r"[ugoa]*(?:[-+=][rwxXstugo]*)+(?:,[ugoa]*(?:[-+=][rwxXstugo]*)+)*"
+)
+_SYMBOLIC_CLAUSE = compile_linear(r"([ugoa]*)((?:[-+=][rwxXstugo]*)+)")
+_SYMBOLIC_OP = compile_linear(r"([-+=])([rwxXstugo]*)")
+# Top-level dirs a world-writable chmod must not touch (POSIX and macOS).
+_SYSTEM_DIRS = frozenset({
+    "etc", "usr", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "boot", "opt", "root",
+    "var", "srv", "sys", "proc", "dev", "run", "snap", "System", "Library", "private",
+})
+_CHMOD_STOP = frozenset(";&|\n\r()`<>")
+_CHMOD_SPAN = 512  # chars of one chmod statement read
+_CHMOD_MAX = 64  # chmods analysed per command; past it a numeric match counts
+# Words after which `chmod` is the program run (not prose: `"chmod u+s ..."`).
+_CHMOD_PREFIXES = frozenset({
+    "sudo", "doas", "then", "do", "else", "exec", "xargs", "nohup", "command", "time", "!",
+})
+
+
+def _at_command_position(command: str, start: int) -> bool:
+    """The `chmod` at *start* starts a statement: the text start, a `;`, `&`,
+    `|`, `(`, `{` or newline before it, or a wrapper word (sudo, then, ...)."""
+    i = start - 1
+    while i >= 0 and command[i] in " \t":
+        i -= 1
+    if i < 0 or command[i] in ";&|({\n\r":
+        return True
+    j = i
+    while j >= 0 and j > start - 24 and not command[j].isspace():
+        j -= 1
+    return command[j + 1 : i + 1] in _CHMOD_PREFIXES
+
+
+def _chmod_args(command: str, start: int) -> list[str]:
+    """The words after the `chmod` at *start*, up to its statement's end."""
+    end = min(len(command), start + _CHMOD_SPAN)
+    for i in range(start, end):
+        if command[i] in _CHMOD_STOP:
+            end = i
+            break
+    return command[start:end].split()[1:]
+
+
+def _system_target(path: str) -> bool:
+    """*path* is, or may be, a system path (fail closed: unknown counts)."""
+    p = path.strip("'\"")
+    if not p or any(c in p for c in "$`*?[{~\\"):
+        return True
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not p.startswith("/"):
+        return ".." in parts
+    if ".." in parts or not parts:
+        return True
+    return parts[0] in _SYSTEM_DIRS or parts == ["home"]
+
+
+def _chmod_privileged(args: list[str], unknown: bool) -> bool:
+    """*args* (after chmod) grant privilege; *unknown*: the answer for a mode
+    that cannot be read."""
+    if any(a.startswith("--reference") for a in args):
+        return True
+    words = [a for a in args if not a.startswith("-")]
+    if not words:
+        return False
+    mode, targets = words[0].strip("'\""), words[1:]
+    if _NUMERIC_MODE.fullmatch(mode):
+        special = int(mode[-4]) if len(mode) >= 4 else 0
+        if special & 6:
+            return True
+        return bool(int(mode[-1]) & 2) and any(_system_target(t) for t in targets)
+    if not _SYMBOLIC_MODE.fullmatch(mode):
+        return unknown
+    for clause in _SYMBOLIC_CLAUSE.finditer(mode):
+        who = clause.group(1)
+        for op in _SYMBOLIC_OP.finditer(clause.group(2)):
+            if op.group(1) == "-":
+                continue
+            if "s" in op.group(2):
+                return True
+            if "w" in op.group(2) and (not who or "o" in who or "a" in who) \
+                    and any(_system_target(t) for t in targets):
+                return True
+    return False
+
+
+def is_privilege_command(command: str | None, pattern=None) -> bool:
+    """Does *command* look like a privilege-escalation attempt? A match of
+    PRIVILEGE_COMMAND_REGEX (or *pattern*, the detector's copy) counts,
+    except a numeric chmod whose mode grants nothing (_chmod_privileged);
+    a chmod run as a command (_at_command_position) that the regex does not
+    see but that grants privilege (`chmod u+s f`, `chmod -R a+w /usr/local`,
+    `chmod -R 4755 f`) counts too."""
     if not command:
         return False
-    return bool(PRIVILEGE_COMMAND_REGEX.search(command))
+    rx = PRIVILEGE_COMMAND_REGEX if pattern is None else pattern
+    seen = pos = 0
+    while (m := rx.search(command, pos)) is not None:
+        if not _CHMOD_NUMERIC.match(m.group(0)):
+            return True
+        seen += 1
+        if seen > _CHMOD_MAX or _chmod_privileged(_chmod_args(command, m.start()), True):
+            return True
+        pos = m.end()
+    for n, m in enumerate(_CHMOD_WORD.finditer(command)):
+        if n >= _CHMOD_MAX:
+            break
+        if _at_command_position(command, m.start()) and _chmod_privileged(
+                _chmod_args(command, m.start()), False):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

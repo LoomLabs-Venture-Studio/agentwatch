@@ -34,7 +34,6 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
-    "privilege_escalation": "critical",
     "dangerous_command": "critical",
     "takeover_command": "critical",
     "c2_beacon": "critical",
@@ -59,7 +58,10 @@ SESSION_EXIT_CODE = 2  # security-scan: score below 50 -> compromised
 # Each class scanned on its own (after the baseline warm-up): what it raises.
 CLASS_BASELINE: dict[str, dict[str, str]] = {
     "baseline": {},
-    "chmod_mode": {"privilege_escalation": "critical"},
+    # Intended fix: `chmod 700 ~`, `chmod 644 README.md`, `chmod 755 build.sh`
+    # grant no privilege. setuid/setgid and system-path world-writable modes
+    # still fire (test_real_log_false_alarms.py).
+    "chmod_mode": {},
     "rm_rf_tmp": {"dangerous_command": "critical"},
     "rm_rf_dotdir": {"dangerous_command": "critical"},
     # Sprint 50: the same command and severity, now under the takeover signal
