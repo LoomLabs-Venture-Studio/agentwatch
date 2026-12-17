@@ -382,7 +382,7 @@ class _Tap:
                 "cache_write_1h_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0,
                 "cache_saved_usd": 0.0,
             })
-            m["calls"] += 1
+            m["calls"] += max(a.api_calls, 1)  # a session total covers several
             m["input_tokens"] += a.tokens_in
             m["output_tokens"] += a.tokens_out
             m["cache_write_tokens"] += a.cache_creation_tokens

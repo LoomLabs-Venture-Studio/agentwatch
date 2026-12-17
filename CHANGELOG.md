@@ -121,6 +121,10 @@ numbers refer to the GitHub repository.
   the scrub skill; they now also list the command guard, loop breaker, spend caps,
   attention alerts and the PATH hint. A test keeps the plugin version equal to the
   package version.
+- Copilot CLI 1.0.90 sessions counted 1 call per model in `report` (and its averages) where
+  the session's shutdown summary records 2-4 requests. The call count now comes from
+  `modelMetrics.<model>.requests.count` (1 when it is missing); tokens were already right.
+  Existing history rows are corrected by the schema 4 re-read.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
