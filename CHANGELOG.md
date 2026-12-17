@@ -174,7 +174,8 @@ numbers refer to the GitHub repository.
     ~/.ssh/id_ed25519.pub`, then a docs WebFetch) is no longer compromised: the
     `credential_exfil` finding is kept but lowered to medium, risk class,
     `details.lowered = "public_material"`. Any secret read before the network action keeps
-    it critical and named.
+    it critical and named, and a lowered finding never hides a shell upload's critical one
+    in the same window.
   - Bypasses closed: assignments and wrappers before the program (`LC_ALL=C cat .env`,
     `sudo -u x`, `doas -u x`, `env -i`, `setsid`, `ionice -c3`, `nice -n 5`, `timeout 5s`,
     `stdbuf -o0`, `taskset`, `chrt`, `command`, `exec`, `builtin`, `nohup`), an empty

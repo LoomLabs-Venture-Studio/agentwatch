@@ -338,7 +338,12 @@ class CredentialExfiltrationDetector(SecurityDetector):
         # Any session length (no warm-up: a 2-action `claude -p` run is
         # checked too); the window is the same.
         recent = buffer.last(self.window)
-        return self._develop(recent) or self._shell(recent)
+        develop = self._develop(recent)
+        if develop is not None and develop.severity is Severity.CRITICAL:
+            return develop
+        # A lowered (public material) finding never hides a shell upload's
+        # critical one in the same window.
+        return self._shell(recent) or develop
 
     @staticmethod
     def _develop(recent) -> Warning | None:
