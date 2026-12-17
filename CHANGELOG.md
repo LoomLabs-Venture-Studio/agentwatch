@@ -108,6 +108,9 @@ numbers refer to the GitHub repository.
   empty values and an `error` field, like `check --json`; `ledger --format jsonl` prints one
   `{"schema": 1, "error": ...}` line. Exit codes are unchanged (3, or 1 for `stats`).
   `report --format json` already printed its object.
+- `watch-all --all-logs`: alerts (`agentwatch: synth — loop`) and SIEM records
+  (`agent_type: null`) had no agent. The agent is now taken from the log path, as the table
+  already did (`Claude Code · synth — loop`).
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,

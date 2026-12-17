@@ -364,6 +364,31 @@ async def test_all_logs_project_names_from_transcripts(tmp_path, monkeypatch):
             "\n" + " " * 11, "")
 
 
+async def test_all_logs_names_the_agent_for_alerts_and_siem(tmp_path, monkeypatch):
+    """Round-2 L5: with --all-logs, alerts said `agentwatch: synth — loop` and
+    SIEM records had agent_type null; the agent now comes from the log path."""
+    pytest.importorskip("pythonjsonlogger")
+    from agentwatch.alerts import Alerter
+
+    projects = tmp_path / "projects"
+    monkeypatch.setattr(cc_stats, "CLAUDE_PROJECTS_DIR", projects, raising=False)
+    log = _log(projects / "-x-shop" / "s1.jsonl", cwd="/srv/shop")
+    alerter = Alerter(notify=True)
+    seen = []
+    observe = alerter.observe
+    alerter.observe = lambda session, agent, *a, **k: (seen.append(agent),
+                                                       observe(session, agent, *a, **k))[1]
+    app = MultiAgentWatchApp(watch_paths=[projects], siem_log=tmp_path / "siem.jsonl",
+                             alerter=alerter)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _wait(pilot, lambda: _loaded(app, 1))
+        app.refresh_ui()
+        state = app.agents[log]
+        assert state["item"].agent_type is None  # no process behind it
+        assert state["siem_exporter"]._agent_type == "claude-code"
+    assert seen and set(seen) == {"claude-code"}
+
+
 # -- team grouping --------------------------------------------------------
 
 
