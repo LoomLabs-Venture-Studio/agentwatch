@@ -146,6 +146,17 @@ numbers refer to the GitHub repository.
     windows are unchanged.
   - Nothing develop reported is dropped. Each new reader runs in linear time (1 MB of crafted
     text under 0.1 s; commands over 64 KB are read on their first and last 32 KB).
+- Credential files by name, for Read and shell commands alike (#310 round 2):
+  `.env.<name>` (`.env.local`, `.env.production`, `.env.test`, ...) except committed
+  templates (a dotted part `example`, `sample`, `template`, `dist` or `defaults`), and
+  `.git-credentials`, `.pgpass`, `.my.cnf`, `.boto`, `.s3cfg`, `.terraformrc`,
+  `credentials.tfrc.json`, any `*credentials.json` (Claude Code's
+  `~/.claude/.credentials.json`, gcloud ADC), `~/.docker/config.json`, `~/.kube/config`
+  and gh's `hosts.yml`. `is_sensitive_path` (and the raw `credential_accesses` counter)
+  also matches a path with `.` and `..` resolved (`~/.aws/./credentials`). Detection grows:
+  `Read .env.local` or `cat ~/.kube/config` is now `credential_access` (high, risk class),
+  and a Read of one followed by a network action is `credential_exfil` like `.env`;
+  `config-scan` flags allow rules covering them.
 - `hidden_instruction` now reports the most severe finding among the last 10 actions, not the
   first. The session keeps one `hidden_instruction`, so a lower finding returned first would
   have hidden a worse one. Severities are unchanged; reading a stylesheet with `display:
