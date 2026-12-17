@@ -255,6 +255,16 @@ numbers refer to the GitHub repository.
   `Health:` (85% where plain `check` said 100% for the same log). `Health:` is now the
   plain `check` score and the blend is its own `Combined:` line. Scores and exit codes
   are unchanged.
+- The Claude Code plugin installed without the `agentwatch` command on PATH did nothing
+  and said nothing. A new SessionStart hook (`plugin/hooks/path-hint.sh`, run with `sh`)
+  shows a systemMessage saying the guard, loop breaker, spend caps and alerts are off
+  and how to install agentwatch, at most once a day (a marker in `CLAUDE_PLUGIN_DATA`);
+  always exit 0, and a silent no-op where there is no `sh` (PowerShell). The tool
+  hooks' commands are unchanged. `.gitattributes` keeps the script's LF line endings.
+- `guard on|status` and `notify on|status` say whether the plugin's hook looks installed
+  (read only: `installed_plugins.json`, `enabledPlugins` and hand-added `agentwatch
+  hook` commands in each Claude Code config dir; otherwise "could not confirm") and
+  warn when `agentwatch` is not on PATH. The check never fails the command.
 
 
 ## [0.2.2] - 2026-11-12

@@ -3161,6 +3161,16 @@ def guard(state: str):
         sys.exit(1)
     click.echo(f"agentwatch guard: {'on' if guard_enabled() else 'off'}")
     click.echo(f"Settings: {guard_path()}")
+    if state != "off":
+        _echo_hook_status()
+
+
+def _echo_hook_status() -> None:
+    """Whether the plugin hook that reads these settings looks installed."""
+    from agentwatch.claude_plugin import status_lines
+
+    for line in status_lines():
+        click.echo(line)
 
 
 @cli.command()
@@ -3221,6 +3231,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     settings = load_notify()
     if settings is None:
         click.echo("agentwatch notify: off")
+        if state == "status":
+            _echo_hook_status()
         return
     sinks = ["desktop" if notify_command("t", "b") else "desktop (no notifier found)"]
     if isinstance(settings.get("webhook"), str):
@@ -3228,8 +3240,8 @@ def notify(state: str, webhook: str | None, events: list[str]):
     shown = settings.get("events") if isinstance(settings.get("events"), list) else events
     click.echo(f"agentwatch notify: on ({', '.join(map(str, shown))}) -> {', '.join(sinks)}")
     click.echo(f"Settings: {notify_path()}")
-    click.echo("Alerts come from the agentwatch Claude Code plugin's hook "
-               "(/plugin install agentwatch@agentwatch).")
+    click.echo("Alerts come from the agentwatch Claude Code plugin's hook.")
+    _echo_hook_status()
 
 
 def _check_cap(ctx, param, value: float | None) -> float | None:
