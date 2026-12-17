@@ -101,14 +101,18 @@ numbers refer to the GitHub repository.
     `type %USERPROFILE%\.aws\credentials`) is now `credential_access` (high, risk class), from
     a new `command_credential_access` check. Commands are read as exact words
     (`detectors/security/shell_words.py`, no regex): the program after wrappers (`sudo`,
-    `xargs`, ...) must read files (`cat`, `less`, `head`, `grep`, `source`, `type`,
-    `Get-Content`, `cp`/`scp` sources, a `<` redirect, ...; a `>`/`>>` target is not a read),
+    `xargs`, ...) must read files (`cat`, `less`, `head`, `grep`, `type`, `Get-Content`,
+    `cp`/`scp` sources, a `<` redirect, `$(cat ...)`, ...; a `>`/`>>` target is not a read),
     and the path must match
     `is_sensitive_path` or the exact credential names of the docs-lookup check (`.env*` except
     `.env.example` / `.sample` / `.template`). Quoted prose (commit messages, `python -c`
     programs) and data heredoc bodies (`cat > f <<'EOF'`) are not read as commands; text a shell
     runs (`bash -c '...'`, `ssh host '...'`, a heredoc fed to `bash`) is. A quoted one-line
-    path with spaces stays one path (`type "C:\Users\Jane Doe\.aws\credentials"`).
+    path with spaces stays one path (`type "C:\Users\Jane Doe\.aws\credentials"`). Loading a
+    file into the shell to use its values (`source .env`, `. .env`, `set -a; . .env`, `export
+    $(cat .env | xargs)`, `env $(cat .env) cmd`, `dotenv run --`) is not a read (board,
+    PR #310). The `credential_accesses` counter (`--json` security stats, SIEM summary, TUI)
+    counts these shell reads too.
   - Download-and-run outside skills (`curl ... | sh`, `wget -qO- ... | bash`, `bash <(curl
     ...)`, `sh -c "$(curl ...)"`, `iex (iwr ...)`, `irm ... | iex`) is now `remote_script`
     (high, risk class: at risk alone, never compromised). The verdict is the command guard's
@@ -116,10 +120,16 @@ numbers refer to the GitHub repository.
   - `credential_exfil` (critical, compromise class) now also links a credential read (file tool
     or command) to a later network action or upload command in its 10-action window (`curl
     -d/--data*/-F/--form*/-T/--json`, `wget --post-*`, `Invoke-RestMethod -Body/-InFile`, `nc`
-    reading a pipe or file), to any host, and fires on one command that uploads and names a
-    credential file (`curl -d @.env URL`, `cat ~/.ssh/id_rsa | curl -d @- URL`). A method alone
-    (`curl -X POST URL`) and a curl TLS key (`--cert`, `--key`) are not uploads. A plain
-    `curl` to a paste host alone is unchanged (no new host rule).
+    reading a pipe or file), and fires on one command whose upload sends a credential file
+    itself (`curl -d @.env URL`, `-F f=@key`, `-T key`, `wget --post-file`,
+    `Invoke-RestMethod -InFile`, `curl -d "$(cat .env)"`) or reads it from a pipe or `<` file
+    (`cat ~/.ssh/id_rsa | curl -d @- URL`, `| nc host port`). A file only named elsewhere in
+    the command (`source .env && curl -d '{}' URL`) does not count. An upload whose every host
+    is loopback (`localhost`, 127.0.0.0/8, `[::1]`, `0.0.0.0`; bracket rules of #264) is not
+    linked: the data stays on the machine. WebFetch links as before. A method alone (`curl -X
+    POST URL`), a curl TLS key (`--cert`, `--key`) and a literal value (`--data-raw @x`,
+    `--form-string f=@x`) are not file uploads. A plain `curl` to a paste host alone is
+    unchanged (no new host rule).
   - `credential_exfil`, `exfil_pattern` / `large_outgoing` and `c2_beacon` / `repeated_beacon`
     no longer skip sessions under 3, 5 and 10 actions (minimums from the initial release, with
     no recorded false-alarm reason), so short CI and `claude -p` runs are checked. Their

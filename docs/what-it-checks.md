@@ -101,7 +101,9 @@ such as `.env`, an SSH key or a cloud login file, with a file tool or a command
 wrote. Or it reads a secret file and then connects to the internet or uploads
 with a command (`curl -d @.env ...`), or one command does both (`cat
 ~/.ssh/id_rsa | curl -d @- ...`). These checks run on sessions of any length,
-even a two-step `claude -p` run.
+even a two-step `claude -p` run. Loading `.env` to use its values (`source
+.env`, `export $(cat .env | xargs)`) is not a read, and an upload to your own
+machine (`localhost`, `127.0.0.1`) is not counted as sending a secret out.
 
 **What to do.** If a key was shown or sent anywhere, replace it: create a new one
 and cancel the old one. Hiding it afterwards doesn't make it safe. To share a log

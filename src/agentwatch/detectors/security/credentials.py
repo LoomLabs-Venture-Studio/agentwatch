@@ -16,7 +16,7 @@ from agentwatch.parser.security_patterns import (
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
 from .secret_scanner import redact_truncate
-from .shell_words import credential_paths_named, credential_paths_read, is_upload
+from .shell_words import credential_paths_read, uploads
 
 
 class _PerAction:
@@ -262,10 +262,12 @@ class SecretInOutputDetector(SecurityDetector):
 
 
 def _upload_and_paths(command: str) -> tuple[bool, list[str]]:
-    """(the command uploads, credential paths it names if it does)."""
-    if not is_upload(command):
-        return False, []
-    return True, credential_paths_named(command)
+    """(the command uploads off the machine, credential files those uploads
+    send). An upload whose every host is loopback (`localhost`,
+    127.0.0.0/8, `::1`, `0.0.0.0`) is left out: the data stays on the
+    machine (a local dev server)."""
+    off = [sent for sent, loopback in uploads(command) if not loopback]
+    return bool(off), list(dict.fromkeys(p for sent in off for p in sent))
 
 
 class CredentialExfiltrationDetector(SecurityDetector):
@@ -314,17 +316,19 @@ class CredentialExfiltrationDetector(SecurityDetector):
         return None
 
     def _shell(self, recent) -> Warning | None:
-        """Shell reads and uploads (#263): one command that uploads and names
-        a credential file (`curl -d @.env`, `cat ~/.ssh/id_rsa | curl -d @-`),
-        or a credential read (file tool or command) followed by a network
-        action or an upload command, to any host."""
+        """Shell reads and uploads (#263): one command whose upload sends a
+        credential file (`curl -d @.env`, `-T key`, `-d "$(cat .env)"`, `cat
+        ~/.ssh/id_rsa | curl -d @-`), or a credential read (file tool or a
+        command that prints it; not `source .env`) followed by a network
+        action or an upload command. Uploads to loopback hosts only are not
+        counted (_upload_and_paths); WebFetch is linked as before."""
         credential_path = None
         reads = self._reads.window(recent)
         uploads = self._uploads.window(recent)
         for action, read, upload in zip(recent, reads, uploads):
-            uploading, named = upload or (False, [])
-            if uploading and named:
-                return self._warning(named[0], action, "Upload command names a credential")
+            uploading, sent = upload or (False, [])
+            if sent:
+                return self._warning(sent[0], action, "Upload command sends a credential")
             if credential_path is not None and (uploading or action.is_network):
                 return self._warning(
                     credential_path, action, "Network upload after credential access"

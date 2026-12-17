@@ -12,9 +12,14 @@ read, so every function here is linear and bounded. Used by:
 - credential reads through commands (`cat .env`, `type C:\\...\\.aws\\credentials`,
   `Get-Content ~\\.ssh\\id_rsa`): credential_paths_read();
 - network uploads (`curl -d @.env`, `curl -F f=@x`, `wget --post-file`,
-  `Invoke-RestMethod -InFile`, `... | nc host port`): is_upload();
-- credential paths a command names anywhere (`curl -d @~/.aws/credentials`):
-  credential_paths_named().
+  `Invoke-RestMethod -InFile`, `... | nc host port`), the credential files
+  each sends (its own `@file` / -T / -InFile, its own `$(cat ...)`, or a
+  file an earlier command of its pipeline reads when it reads stdin) and
+  whether its hosts are all loopback: uploads(), is_upload().
+
+Loading a file into the shell (`source .env`, `. .env`, `export $(cat .env |
+xargs)`, `env $(cat .env) cmd`) is not a read (board, PR #310): the values
+reach the environment, not the transcript.
 
 A credential path is one is_sensitive_path() matches (POSIX and Windows
 forms, #268/#301) or an exact credential file name of the docs-lookup check
@@ -51,13 +56,26 @@ _SPLIT = str.maketrans({
     "\n": " ; ", "\r": " ; ",
 })
 _STATEMENT_ENDS = frozenset(";&")
+# A command substitution (`$(...)`, backticks inside double quotes) is kept
+# in place between these two words, so an upload can see what its own
+# arguments run (`curl -d "$(cat ~/.aws/credentials)" URL`).
+_SUB_OPEN, _SUB_CLOSE = "\x02", "\x03"
+_NO_MARKS = str.maketrans({_SUB_OPEN: " ", _SUB_CLOSE: " "})
+# Programs whose substitutions load values into the environment rather than
+# print them (`export $(cat .env | xargs)`, `env $(cat .env) cmd`): the
+# secret reaches variables, not the transcript, like `source .env`.
+_LOADERS = frozenset({
+    "export", "env", "eval", "set", "declare", "typeset", "readonly", "local", "source", ".",
+    "dotenv",
+})
 
-# Programs that print or load a file's text (basename, lowercase, no .exe).
-# PowerShell's Get-Content and its aliases (gc, type, cat) included.
+# Programs that print a file's text (basename, lowercase, no .exe).
+# PowerShell's Get-Content and its aliases (gc, type, cat) included. Not
+# `source` / `.`: they load a file into the shell (see _LOADERS).
 READERS = frozenset({
     "cat", "tac", "nl", "less", "more", "most", "head", "tail", "bat", "batcat", "view",
     "strings", "od", "xxd", "hexdump", "base64", "base32", "basenc",
-    "source", ".", "grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "gawk", "sed",
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "gawk", "sed",
     "cut", "sort", "uniq",
     "type", "get-content", "gc", "select-string", "sls",
 })
@@ -215,10 +233,13 @@ _PREFIXES = frozenset({
 })
 
 
+_PIPE_ENDS = frozenset({"|", _SUB_OPEN, _SUB_CLOSE})
+
+
 def _programs(words: Sequence[str]) -> Iterator[str]:
     """The program of each statement and pipeline element in *words*: its
     first word that is not a _PREFIXES word, an option or a number."""
-    for element in _statements(words, _STATEMENT_ENDS | {"|"}):
+    for element in _statements(words, _STATEMENT_ENDS | _PIPE_ENDS):
         for w in element:
             prog = _program(w)
             if prog in _PREFIXES or w.startswith("-") or w.isdigit():
@@ -335,11 +356,27 @@ def _code_text(text: str, depth: int = 0, run_quoted: bool = False) -> str:
             out += [text[start:i], _quoted(body, run_quoted, "''")]
             i = start = end + 1
             continue
+        if c == "`" or text.startswith("$(", i):
+            # An unquoted substitution: its commands, marked as one.
+            if c == "`":
+                close = text.find("`", i + 1)
+                end = n if close < 0 else close
+                inner, after, head, tail = text[i + 1:end], end + 1, "`", "`"
+            else:
+                end = _substitution_end(text, i)
+                inner, after, head, tail = text[i + 2:end - 1], end, "$(", ")"
+            if depth < _NEST_MAX:
+                inner = _code_text(inner, depth + 1, run_quoted)
+            out += [text[start:i], f"{head} {_SUB_OPEN} {inner} {_SUB_CLOSE} {tail}"]
+            i = start = after
+            continue
         if c == '"':
             literal, code, after = _double_quoted(text, i)
             out += [text[start:i], _quoted(literal, run_quoted, '""')]
             out += [
-                f" ; {_code_text(cmd, depth + 1, run_quoted) if depth < _NEST_MAX else cmd} ; "
+                f" {_SUB_OPEN} "
+                f"{_code_text(cmd, depth + 1, run_quoted) if depth < _NEST_MAX else cmd}"
+                f" {_SUB_CLOSE} "
                 for cmd in code
             ]
             i = start = after
@@ -362,8 +399,9 @@ def code_view(command: str) -> str:
     out, and quoted text with whitespace left out (_code_text) unless the
     command runs a program that runs quoted text (_RUNS_QUOTED: `bash -c
     '...'`), where each such quoted string is read as a statement of its
-    own."""
-    text = strip_heredoc_bodies(bounded(command))
+    own. A substitution is marked by _SUB_OPEN / _SUB_CLOSE words (the
+    command's own such chars become spaces first)."""
+    text = strip_heredoc_bodies(bounded(command)).translate(_NO_MARKS)
     code = _code_text(text)
     if any(p in _RUNS_QUOTED for p in _programs(_words(code))):
         return _code_text(text, run_quoted=True)
@@ -456,40 +494,90 @@ def _read_operands(statement: Sequence[str]) -> Iterator[str]:
             yield statement[i + 1]
 
 
-def credential_paths_read(command: str) -> list[str]:
-    """Credential paths a reader in *command* reads, in order, once each."""
-    if not isinstance(command, str) or not command:
-        return []
-    budget = _Budget()
-    found: dict[str, None] = {}
-    for statement in _statements(command_words(command), _STATEMENT_ENDS | {"|"}):
-        for w in _read_operands(statement):
-            if (path := _credential_word(w, budget)) is not None:
-                found.setdefault(path)
-    return list(found)
+# Deepest substitution kept as its own level; deeper markers are dropped
+# (crafted text: a literal marker word opens nothing past this).
+_TREE_MAX = 8
 
 
-def credential_paths_named(command: str) -> list[str]:
-    """Credential paths named anywhere in *command*, in order, once each,
-    except a curl TLS option's file (`--cert`, `--key`, ...: used for the
-    connection, not sent) and an output redirection target."""
-    if not isinstance(command, str) or not command:
-        return []
-    budget = _Budget()
-    found: dict[str, None] = {}
-    words = command_words(command)
-    skip_next = False
+def _tree(words: Sequence[str]) -> list:
+    """*words* with each substitution as a nested list in its place."""
+    root: list = []
+    stack = [root]
     for w in words:
-        if w in _TLS_FILE_OPTIONS or w == ">":  # `>>`: the target follows the last `>`
-            skip_next = True
-            continue
-        if skip_next:
-            skip_next = False
-            continue
-        if _JOIN in w:  # quoted text holding spaces: prose, not a path sent
-            continue
+        if w == _SUB_OPEN:
+            if len(stack) < _TREE_MAX:
+                child: list = []
+                stack[-1].append(child)
+                stack.append(child)
+        elif w == _SUB_CLOSE:
+            if len(stack) > 1:
+                stack.pop()
+        else:
+            stack[-1].append(w)
+    return root
+
+
+def _split(items: list, ends: frozenset[str]) -> Iterator[list]:
+    """*items* cut at the str items in *ends* (nested lists never cut)."""
+    part: list = []
+    for item in items:
+        if isinstance(item, str) and item in ends:
+            if part:
+                yield part
+            part = []
+        else:
+            part.append(item)
+    if part:
+        yield part
+
+
+def _loads(words: Sequence[str]) -> bool:
+    """The element's program, or a wrapper before it (`env $(cat .env)
+    node app.js`), loads values into the environment (_LOADERS)."""
+    for w in words:
+        prog = _program(w)
+        if prog in _LOADERS:
+            return True
+        if not (prog in _PREFIXES or w.startswith("-") or w.isdigit()):
+            return False
+    return False
+
+
+def _element_reads(element: list, budget: _Budget, found: dict[str, None]) -> None:
+    """Credential paths one pipeline element reads into *found*: its own
+    (_read_operands) and those of its substitutions, unless its program
+    loads them into the environment (_LOADERS)."""
+    words = [w for w in element if isinstance(w, str)]
+    for w in _read_operands(words):
         if (path := _credential_word(w, budget)) is not None:
             found.setdefault(path)
+    if _loads(words):
+        return
+    for child in element:
+        if isinstance(child, list):
+            _segment_reads(child, budget, found)
+
+
+def _segment_reads(segment: list, budget: _Budget, found: dict[str, None]) -> None:
+    for statement in _split(segment, _STATEMENT_ENDS):
+        for element in _split(statement, frozenset({"|"})):
+            _element_reads(element, budget, found)
+
+
+def credential_paths_read(command: str) -> list[str]:
+    """Credential paths *command* prints or copies (a reader's operands, a
+    `<` source, also inside `$(...)`), in order, once each. Loading a file
+    into the shell (`source .env`, `. .env`, `export $(cat .env | xargs)`)
+    is not a read: its values reach the environment, not the transcript."""
+    if not isinstance(command, str) or not command:
+        return []
+    # Every credential word holds a hint, and the words are substrings of
+    # the command (hints hold no char _code_text changes).
+    low = command.lower()
+    if not any(h in low for h in _HINTS):
+        return []
+    found: dict[str, None] = {}
+    _segment_reads(_tree(command_words(command)), _Budget(), found)
     return list(found)
 
 
@@ -518,24 +606,155 @@ def _element_uploads(prog: str, args: Sequence[str]) -> bool:
     return False
 
 
-def is_upload(command: str) -> bool:
-    """*command* sends data or a file over the network: curl's -d / --data* /
-    -F / --form* / -T / --upload-file / --json, wget's --post-* / --body-*,
-    Invoke-WebRequest / Invoke-RestMethod (iwr, irm) -Body / -InFile, or nc,
-    ncat, netcat, socat or telnet reading a pipe or a `<` file. A method alone
-    (`-X POST`) sends no data and does not count."""
-    if not isinstance(command, str) or not command:
-        return False
-    for statement in _statements(command_words(command), _STATEMENT_ENDS):
-        for n, element in enumerate(_statements(statement, frozenset({"|"}))):
-            for k, w in enumerate(element):
-                prog = _program(w)
-                if prog in _HTTP_CLIENTS or prog in _PS_CLIENTS:
-                    if _element_uploads(prog, element[k + 1:]):
-                        return True
-                    break
+# Options whose next word is a file the client sends as it is.
+_FILE_OPTIONS = frozenset({
+    "-T", "--upload-file", "--post-file", "--body-file", "-infile",
+})
+# Words that make an HTTP client read the data it sends from stdin.
+_STDIN_WORDS = frozenset({"@-", "-", "@/dev/stdin", "/dev/stdin"})
+# Options whose value is not where the request goes (a header, method,
+# output file, user, ...): skipped when looking for the target host. Any
+# other option's value is read as a possible target, so an unknown option
+# can only keep a request from counting as loopback.
+_NOT_TARGET_OPTIONS = frozenset({
+    "-o", "--output", "-X", "--request", "-H", "--header", "-u", "--user", "-A",
+    "--user-agent", "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-w",
+    "--write-out", "-m", "--max-time", "--connect-timeout", "-D", "--dump-header",
+    *_TLS_FILE_OPTIONS, "-O", "--output-document", "-U", "--method",
+    "-method", "-headers", "-contenttype", "-outfile", "-usebasicparsing",
+    *_UPLOAD_LONG, *(f"-{c}" for c in _UPLOAD_SHORT), "-body", "-infile",
+})
+# A word that may name a host: these chars only, and a dot, a colon or
+# `localhost` (so `POST`, `/dev/null` or a joined quoted value never do).
+_HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:[]%")
+
+
+def _target_host(word: str) -> str | None:
+    """The host *word* sends to (a URL, `host:port/path`, `[::1]:80`), else
+    None. Bracket and port rules: secret_scanner._url_host (#264)."""
+    from .secret_scanner import _url_host
+
+    if "://" in word:
+        return _url_host(word.split("://", 1)[1])
+    authority = word.split("/", 1)[0]
+    if not authority or not (authority[0].isalnum() or authority[0] == "[") \
+            or not set(authority) <= _HOST_CHARS:
+        return None
+    if "." not in authority and ":" not in authority and authority.lower() != "localhost":
+        return None
+    return _url_host(authority.rsplit("@", 1)[-1])
+
+
+def _is_loopback(host: str) -> bool:
+    from .local_defaults import loopback
+
+    return loopback(host) or host in ("0.0.0.0", "[::1]")
+
+
+def _loopback_only(args: Sequence[str]) -> bool:
+    """Every host the client's arguments name is loopback (`localhost`,
+    127.0.0.0/8, `::1`, `0.0.0.0`), and there is at least one."""
+    hosts = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("-") and "://" not in a:
+            skip = a in _NOT_TARGET_OPTIONS or a.lower() in _NOT_TARGET_OPTIONS
+            continue
+        if a.startswith("@") or _JOIN in a:
+            continue
+        host = _target_host(a)
+        if host is not None:
+            hosts.append(host)
+    return bool(hosts) and all(_is_loopback(h) for h in hosts)
+
+
+def _sent_files(prog: str, args: Sequence[str], budget: _Budget) -> list[str]:
+    """Credential files the client sends itself: curl `@file` values (`-d
+    @.env`, `-F f=@x`, `-d@x`, `--data-urlencode n@x`), -T / --upload-file,
+    wget --post-file / --body-file, Invoke-RestMethod -InFile."""
+    out = []
+    literal = 0  # words left of a --data-raw / --form-string value (an `@` sent as is)
+    for i, a in enumerate(args):
+        if literal:
+            literal -= 1
+            if literal and "@" not in a and i + 1 < len(args) and args[i + 1].startswith("@"):
+                continue  # `--form-string n=@x`: `=` cut it into `n`, `@x`
+            literal = 0
+            continue
+        if a in ("--data-raw", "--form-string"):
+            literal = 2
+            continue
+        value = None
+        if a in _FILE_OPTIONS or a.lower() in _FILE_OPTIONS:
+            value = args[i + 1] if i + 1 < len(args) else None
+        elif prog == "curl" and "@" in a and "://" not in a:
+            value = a.rsplit("@", 1)[1] or (args[i + 1] if i + 1 < len(args) else None)
+        if value and (path := _credential_word(value, budget)) is not None:
+            out.append(path)
+    return out
+
+
+def _client(words: Sequence[str]) -> tuple[str, int] | None:
+    """(network client, its index) of a pipeline element, else None."""
+    for k, w in enumerate(words):
+        prog = _program(w)
+        if prog in _HTTP_CLIENTS or prog in _PS_CLIENTS or prog in _SOCKET_CLIENTS:
+            return prog, k
+    return None
+
+
+def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
+    for statement in _split(segment, _STATEMENT_ENDS):
+        piped: dict[str, None] = {}  # paths earlier elements of this pipeline read
+        for n, element in enumerate(_split(statement, frozenset({"|"}))):
+            words = [w for w in element if isinstance(w, str)]
+            client = _client(words)
+            reads: dict[str, None] = {}
+            _element_reads(element, budget, reads)
+            if client is not None:
+                prog, k = client
+                args = words[k + 1:]
                 if prog in _SOCKET_CLIENTS:
-                    if n > 0 or "<" in element[k + 1:]:
-                        return True
-                    break
-    return False
+                    uploads = n > 0 or "<" in args
+                    stdin = True
+                else:
+                    uploads = _element_uploads(prog, args)
+                    stdin = any(a in _STDIN_WORDS for a in args) or any(
+                        a.startswith("-") and a.endswith("@-") for a in args)
+                if uploads:
+                    sent = _sent_files(prog, args, budget)
+                    # Its own substitutions (`-d "$(cat .env)"`), and what it
+                    # reads on stdin: a `<` source or the pipe.
+                    sent += list(reads)
+                    if stdin and n > 0:
+                        sent += list(piped)
+                    out.append((list(dict.fromkeys(sent)), _loopback_only(args)))
+            piped.update(reads)
+            for child in element:
+                if isinstance(child, list):
+                    _segment_uploads(child, budget, out)
+
+
+def uploads(command: str) -> list[tuple[list[str], bool]]:
+    """One (credential files it sends, loopback only) per network upload in
+    *command*: curl -d/--data*/-F/--form*/-T/--json, wget --post-*/--body-*,
+    Invoke-WebRequest / Invoke-RestMethod -Body / -InFile, or nc, ncat,
+    netcat, socat or telnet reading a pipe or a `<` file. A method alone
+    (`-X POST`) sends no data and does not count. Files sent are those the
+    upload carries itself (`-d @.env`, `-T key`), read by its own
+    substitutions (`-d "$(cat .env)"`), or read by an earlier command of its
+    pipeline when it reads stdin (`cat key | curl -d @- URL`, `| nc`); a
+    file only named elsewhere (`source .env && curl -d '{}' URL`) is not."""
+    if not isinstance(command, str) or not command:
+        return []
+    out: list[tuple[list[str], bool]] = []
+    _segment_uploads(_tree(command_words(command)), _Budget(), out)
+    return out
+
+
+def is_upload(command: str) -> bool:
+    """*command* sends data or a file over the network (see uploads())."""
+    return bool(uploads(command))
