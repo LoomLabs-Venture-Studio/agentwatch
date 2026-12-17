@@ -94,6 +94,9 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `security-scan --audit-log` (and agentguard's `scan`) checks the file before the scan, like
+  `--siem-log`: one `Error: cannot write --audit-log ...` line and exit 2 when it can't be
+  written, instead of a `FileExistsError`/`PermissionError` traceback after the scan.
 - `check --json` and `security-scan --json` (and agentguard's `check`/`scan`) print a JSON
   object when there is nothing to scan (no log found, or a log with no actions), instead of
   empty stdout: the same keys as a real scan, with `overall_score`/`security_score` and

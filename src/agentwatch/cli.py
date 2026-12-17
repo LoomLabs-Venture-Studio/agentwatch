@@ -99,7 +99,7 @@ def _export_siem_log(
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
     except OSError as exc:
-        _siem_write_failed(siem_log, exc)
+        _write_failed("--siem-log", siem_log, exc)
 
 
 def _check_siem_log(siem_log: Path | None) -> None:
@@ -119,15 +119,28 @@ def _check_siem_log(siem_log: Path | None) -> None:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
     except OSError as exc:
-        _siem_write_failed(siem_log, exc)
+        _write_failed("--siem-log", siem_log, exc)
 
 
-def _siem_write_failed(siem_log: Path, exc: OSError) -> NoReturn:
+def _check_audit_log(audit_log: Path | None) -> None:
+    """Fail fast on an --audit-log that can't be written, before the scan:
+    the same mkdir and append-mode open as `_export_audit_log`."""
+    if audit_log is None:
+        return
+    try:
+        audit_log.parent.mkdir(parents=True, exist_ok=True)
+        with audit_log.open("a", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        _write_failed("--audit-log", audit_log, exc)
+
+
+def _write_failed(option: str, path: Path, exc: OSError) -> NoReturn:
     """One line, no traceback, exit 2 (a usage error, like an unreadable --log)."""
     # mkdir(exist_ok=True) on a parent that is a file says "File exists".
     reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
               else exc.strerror or exc)
-    click.echo(f"Error: cannot write --siem-log {siem_log}: {reason}", err=True)
+    click.echo(f"Error: cannot write {option} {path}: {reason}", err=True)
     sys.exit(2)
 
 
@@ -142,12 +155,15 @@ def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffe
     same path accumulate rather than clobber each other.
     """
     session_id = buffer.actions[0].session_id if buffer.actions else None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        for entry in audit_entries:
-            record = dict(entry)
-            record["session_id"] = session_id
-            f.write(json.dumps(record) + "\n")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            for entry in audit_entries:
+                record = dict(entry)
+                record["session_id"] = session_id
+                f.write(json.dumps(record) + "\n")
+    except OSError as exc:
+        _write_failed("--audit-log", path, exc)
 
 
 def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyzer | None:
@@ -1944,6 +1960,7 @@ def security_scan(
     but not scored (--no-suppress counts them).
     """
     _check_siem_log(siem_log)
+    _check_audit_log(audit_log)
     note = None
     if log is None:
         log, note = _default_log()

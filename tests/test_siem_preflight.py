@@ -123,3 +123,50 @@ def test_writable_siem_log_still_works(no_agents, monkeypatch, tmp_path):
     r = CliRunner().invoke(cli, ["watch-all", "--headless", "--siem-log", str(siem)])
     assert r.exit_code == 0, r.output
     assert siem.is_file()  # created (empty) by the startup check
+
+
+# --- --audit-log gets the same up-front check -------------------------------
+
+
+@pytest.mark.parametrize("group,command", [(cli, "security-scan"), (_build_guard_cli(), "scan")],
+                         ids=["security-scan", "agentguard scan"])
+def test_unwritable_audit_log_is_one_line_exit_2(monkeypatch, unwritable, group, command):
+    scanned = []
+    monkeypatch.setattr("agentwatch.cli.parse_file",
+                        lambda *a, **k: scanned.append(True) or iter(()))
+    r = CliRunner().invoke(group, [command, "--log", str(CLEAN),
+                                   "--audit-log", str(unwritable)])
+    assert r.exit_code == 2, r.output
+    assert not scanned  # failed before the scan
+    assert isinstance(r.exception, SystemExit)  # no traceback
+    assert r.stderr.strip() == (f"Error: cannot write --audit-log {unwritable}: "
+                                "a parent is not a directory")
+    assert r.stdout == ""
+
+
+def test_audit_log_export_backstop_on_oserror(monkeypatch, tmp_path):
+    """Writable at startup, failing at export: still one line, exit 2."""
+    import agentwatch.cli as cli_mod
+
+    real_check = cli_mod._check_audit_log
+    audit = tmp_path / "audit.jsonl"
+
+    def check_then_break(path):
+        real_check(path)
+        path.unlink()
+        path.mkdir()  # the export's open("a") now fails
+
+    monkeypatch.setattr(cli_mod, "_check_audit_log", check_then_break)
+    r = CliRunner().invoke(cli, ["security-scan", "--log", str(CLEAN),
+                                 "--audit-log", str(audit)])
+    assert r.exit_code == 2, r.output
+    lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+    assert len(lines) == 1 and lines[0].startswith(f"Error: cannot write --audit-log {audit}: ")
+
+
+def test_writable_audit_log_still_written(tmp_path):
+    audit = tmp_path / "out" / "audit.jsonl"
+    r = CliRunner().invoke(cli, ["security-scan", "--log", str(CLEAN),
+                                 "--audit-log", str(audit)])
+    assert r.exit_code in (0, 1, 2), r.output
+    assert audit.read_text(encoding="utf-8").strip()  # one line per detector
