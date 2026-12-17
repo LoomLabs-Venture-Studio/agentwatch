@@ -94,6 +94,9 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `watch`, `watch-all` and `watch-all --headless` now exit 1 (and say so on stderr, after
+  Textual's traceback) when the app stops on an error such as a crash at startup; they
+  exited 0, so a supervisor or CI job saw success while nothing was being watched.
 - The declared Textual floor is now `textual>=6.2.0` (was `>=0.50.0`). Older Textual
   versions could be installed but never worked: 0.50 to 1.0 fail on CSS errors and 2.0 to
   6.1 crash on `Footer(compact=)` in `watch`, `watch-all` and `watch-all --headless`.

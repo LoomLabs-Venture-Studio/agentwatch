@@ -1028,7 +1028,7 @@ def watch(
         alerter=_make_alerter(notify, notify_min, notify_existing, webhook, budget,
                               notify_done=notify_done),
     )
-    app.run()
+    _run_app(app)
 
 
 def _session_proc(log: Path):
@@ -1755,9 +1755,24 @@ def watch_all(
         # Same engine, Textual's headless driver: no screen I/O; Ctrl+C exits
         # through the app's normal shutdown (on_unmount closes SIEM logs).
         click.echo("agentwatch: watching headless (Ctrl+C to stop)", err=True)
-        app.run(headless=True)
+        _run_app(app, headless=True)
         return
-    app.run()
+    _run_app(app)
+
+
+def _run_app(app, **kwargs) -> None:
+    """Run a Textual app; exit with its return code when it stopped on an error.
+
+    On an unhandled exception (a crash in compose or on mount, say) Textual
+    prints the traceback to stderr and sets `return_code` to 1, but `run()`
+    returns normally: without this the command exited 0, and a supervisor
+    running `watch-all --headless` saw success while nothing was watched.
+    """
+    app.run(**kwargs)
+    code = app.return_code
+    if code:
+        click.echo(f"agentwatch: stopped after an error (exit {code})", err=True)
+        sys.exit(code)
 
 
 @cli.command()
