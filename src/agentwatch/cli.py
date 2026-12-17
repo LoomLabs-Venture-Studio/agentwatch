@@ -3366,6 +3366,7 @@ def budget_set(session: float | None, block: float | None, day: float | None,
     if session is None and block is None and day is None and action is None:
         raise click.UsageError("give at least one of --session, --block, --day, --action")
     settings = load_budget() or {}
+    had_cap = any(name in settings for name in CAPS)
     for name, value in zip(CAPS, (session, block, day)):
         if value == 0:
             settings.pop(name, None)
@@ -3374,7 +3375,11 @@ def budget_set(session: float | None, block: float | None, day: float | None,
     if action is not None:
         settings["action"] = action
     if not any(name in settings for name in CAPS):
-        raise click.UsageError("no cap set: give --session, --block or --day")
+        if 0 not in (session, block, day):
+            raise click.UsageError("no cap set: give --session, --block or --day")
+        # A 0 removed the last cap: the same as `budget off`.
+        _budget_off(" (that was the last cap)" if had_cap else "")
+        return
     try:
         save_budget(settings)
     except OSError as e:
@@ -3386,6 +3391,10 @@ def budget_set(session: float | None, block: float | None, day: float | None,
 @budget.command("off")
 def budget_off():
     """Remove every cap."""
+    _budget_off()
+
+
+def _budget_off(note: str = "") -> None:
     from agentwatch.budget import budget_path, save_budget
 
     try:
@@ -3393,7 +3402,7 @@ def budget_off():
     except OSError as e:
         click.echo(f"agentwatch: cannot write {budget_path()}: {e.strerror or e}", err=True)
         sys.exit(1)
-    click.echo("agentwatch budget: off")
+    click.echo(f"agentwatch budget: off{note}")
 
 
 def _latest_session_spend() -> tuple[str, float, float] | None:
