@@ -120,6 +120,12 @@ _MIGRATIONS: list[list[str]] = [[
         size INTEGER NOT NULL,
         mtime_ns INTEGER NOT NULL
     )""",
+], [
+    # Parser fixes since (Copilot CLI tokens, Gemini/Cline model, Claude Code
+    # call-started records counted twice): re-read every log once, as
+    # migration 2 did. Pruned logs have no row, so they stay out; a row whose
+    # log is gone keeps its numbers.
+    "UPDATE sessions SET size = -1",
 ]]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -523,6 +529,7 @@ def sync(
     days: float | None = None,
     include_active: bool = False,
     now: float | None = None,
+    full: bool = False,
 ) -> dict[str, int]:
     """Bring the store up to date with every agent's logs on disk.
 
@@ -531,7 +538,8 @@ def sync(
     findings replaced (first_seen kept). Logs written in the last ACTIVE_S
     seconds wait unless *include_active*; *days* skips logs not written in
     that many days; a log `prune` removed is skipped until it changes.
-    Returns counts.
+    *full* re-reads every log, changed or not (after a parser fix); the
+    other rules still apply. Returns counts.
     """
     from agentwatch.agents import ADAPTERS
 
@@ -564,7 +572,7 @@ def sync(
                 counts["older"] += 1
             elif tomb and tomb[1] == st.st_mtime_ns and tomb[0] in (st.st_size, -1):
                 counts["pruned"] += 1
-            elif known.get(h) == (st.st_size, st.st_mtime_ns):
+            elif not full and known.get(h) == (st.st_size, st.st_mtime_ns):
                 counts["unchanged"] += 1
             elif not include_active and now - st.st_mtime < ACTIVE_S:
                 counts["active"] += 1

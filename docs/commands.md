@@ -281,11 +281,13 @@ the assistant's replies.
 | `history prune --older-than 90d` | Delete sessions last active more than 90 days ago (at least `1d`) |
 | `history path` | Print where the history file is |
 
-`history sync` takes `--days N` (only logs written in the last N days) and
+`history sync` takes `--days N` (only logs written in the last N days),
 `--include-active` (also logs written in the last minute, from sessions still
-running). A pruned session stays out of the history while its log is unchanged;
-if the assistant writes to that log again, the session counts as active and is
-recorded again.
+running) and `--full` (read every log again, even unchanged ones, for example
+after an agentwatch update that fixed a parser; `--days` and `--include-active`
+still apply). A pruned session stays out of the history while its log is
+unchanged, also with `--full`; if the assistant writes to that log again, the
+session counts as active and is recorded again.
 
 ## Secrets and privacy
 

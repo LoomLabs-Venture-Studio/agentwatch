@@ -94,6 +94,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- An upgraded history DB kept the numbers older parsers wrote (Copilot CLI 0 tokens,
+  Gemini / Cline with no model, Claude Code sessions with `call-started` records counted
+  twice). History schema 4 re-reads every log once on the next `history sync` (or `report`,
+  for its period), like schema 2 did; pruned logs stay out and sessions whose log is gone
+  keep their rows. New `history sync --full` re-reads every log, changed or not, for later
+  parser fixes.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,

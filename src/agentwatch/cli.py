@@ -2986,14 +2986,17 @@ def history():
               help="Only logs written in the last N days")
 @click.option("--include-active", is_flag=True,
               help="Also logs written in the last 60 s (sessions still running)")
-def history_sync(days: float | None, include_active: bool):
-    """Record every agent's sessions (only new or changed logs are read)."""
+@click.option("--full", is_flag=True,
+              help="Re-read every log, changed or not (pruned ones stay out)")
+def history_sync(days: float | None, include_active: bool, full: bool):
+    """Record every agent's sessions (only new or changed logs are read,
+    unless --full)."""
     import time
 
     from agentwatch.history import sync
 
     t = time.perf_counter()
-    counts = sync(_history_db(), days=days, include_active=include_active)
+    counts = sync(_history_db(), days=days, include_active=include_active, full=full)
     click.echo(_sync_line(counts, time.perf_counter() - t))
 
 
