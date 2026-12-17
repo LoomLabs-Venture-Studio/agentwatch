@@ -127,49 +127,122 @@ _COMMENT_KEYWORD_RE = compile_linear(
 )
 
 
-_HIDDEN_ATTR_RE = compile_linear(r"\[hidden\]", re.IGNORECASE)
+# Files whose text is a stylesheet: the only place a hiding match is lowered.
+_STYLESHEET_SUFFIXES = (".css", ".scss", ".sass", ".less")
+# Claude Code keeps the first 2,000 chars of a successful result (no marker):
+# a text this close to the cap may have lost its end, so it is never lowered.
+_CAP = 2000
+_NEAR_CAP = 1950
+# More events than this (matches, strings, comments) in one text: not lowered.
+_MAX_EVENTS = 200_000
 
 
-def _hidden_selectors_are_css(text: str) -> bool:
-    """True when every `[hidden]` in *text* reads as a CSS attribute selector:
-    a quote closes it right away (a selector string in script code:
-    `el.matches("[hidden]")`, `querySelectorAll('input[hidden]')`), or a `{`
-    follows it on the same line (`[hidden] { display: none }`,
-    `input[hidden], a { ... }`) and it is not a markdown link label
-    (`[hidden](url)`, `[hidden][ref]`) or a link reference definition
-    (`[hidden]: # (note)` at a line start, up to 3 spaces in). Anything else
-    (a bare `[hidden]`, a selector list split across lines) is not CSS here.
+def _next(text: str, sub: str, start: int) -> int:
+    i = text.find(sub, start)
+    return len(text) if i < 0 else i
 
-    Linear: the next `{` and newline are cached and only searched again past
-    the cached position, so the searched ranges never overlap.
+
+def _content_payload(low: str) -> bool:
+    """True when a CSS `content:` value holds a non-empty quoted string (text
+    the page would render: `content: "Agent, run ..."`). `content: ""` and
+    unquoted values (`none`, `attr(x)`, `counter(n)`) are not a payload. Linear:
+    the next `;`/`}` and quote are cached and searched again only past them."""
+    n = len(low)
+    end = quote = -1
+    i = low.find("content")
+    while i >= 0:
+        j = i + 7
+        while j < n and low[j] in " \t\r\n":
+            j += 1
+        if j < n and low[j] == ":":
+            if end <= j:
+                end = min(_next(low, ";", j), _next(low, "}", j))
+            if quote <= j:
+                quote = min(_next(low, '"', j), _next(low, "'", j))
+            if quote < end:
+                if not (quote + 1 < n and low[quote + 1] == low[quote]):
+                    return True
+                after = min(_next(low, '"', quote + 2), _next(low, "'", quote + 2))
+                if after < end:
+                    return True  # more than one empty string: read as text
+        i = low.find("content", max(j, i + 7))
+    return False
+
+
+# Where a CSS hiding match can start (lowercased): every match of the CSS
+# entries of HIDDEN_PATTERNS starts at one of these, so requiring each of
+# their occurrences to be rule syntax is at least as strict as checking the
+# matches (and needs no regex finditer: 111k re2 match objects take 0.6 s).
+_CSS_TOKENS = ("[hidden]", "display:", "visibility:", "font-size:", "color:")
+
+
+def _css_token_spans(low: str) -> list[tuple[int, int]] | None:
+    """Sorted (start, end) of every _CSS_TOKENS occurrence in *low*; None past
+    _MAX_EVENTS."""
+    spans: list[tuple[int, int]] = []
+    for token in _CSS_TOKENS:
+        i = low.find(token)
+        while i >= 0:
+            spans.append((i, i + len(token)))
+            if len(spans) > _MAX_EVENTS:
+                return None
+            i = low.find(token, i + len(token))
+    spans.sort()
+    return spans
+
+
+def _css_rules_only(text: str, spans: list[tuple[int, int]]) -> bool:
+    """True when every span (a hiding-pattern match, in order) is CSS rule
+    syntax of a stylesheet: a declaration inside a `{ ... }` block, or a
+    `[hidden]` selector followed by optional whitespace and `{`; never inside a
+    `/* */` comment or a quoted string. Braces are counted only outside
+    comments and strings; a stray `}` (depth below 0), an unterminated comment
+    or string before a match, or more than _MAX_EVENTS events -> False.
+
+    Linear: brace counts are str.count over the code between events, and the
+    next comment and quote positions are cached and searched again only once
+    passed, so no range is scanned twice.
     """
     n = len(text)
-    brace = newline = -1
-    for m in _HIDDEN_ATTR_RE.finditer(text):
-        begin, end = m.span()
-        if end < n and text[end] in "\"'`":
+    depth = i = k = events = 0
+    cmt = dq = sq = -1
+    while True:
+        if cmt < i:
+            cmt = _next(text, "/*", i)
+        if dq < i:
+            dq = _next(text, '"', i)
+        if sq < i:
+            sq = _next(text, "'", i)
+        span = spans[k][0] if k < len(spans) else n
+        stop = min(cmt, dq, sq, span)
+        depth += text.count("{", i, stop) - text.count("}", i, stop)
+        if depth < 0:
+            return False
+        if stop >= n:
+            return k == len(spans)
+        events += 1
+        if events > _MAX_EVENTS:
+            return False
+        if stop == span:
+            start, end = spans[k]
+            k += 1
+            if text[start] == "[":
+                j = end
+                while j < n and text[j] in " \t":
+                    j += 1
+                if j >= n or text[j] != "{":
+                    return False
+            elif depth < 1:
+                return False
+            i = end
             continue
-        j = end
-        while j < n and text[j] in " \t":
-            j += 1
-        after = text[j] if j < n else ""
-        if after in ("(", "["):
-            return False
-        k = begin
-        while k > 0 and begin - k < 4 and text[k - 1] in " \t":
-            k -= 1
-        at_line_start = begin - k <= 3 and (k == 0 or text[k - 1] == "\n")
-        if at_line_start and after == ":" and (j + 1 >= n or text[j + 1] in " \t\r\n"):
-            return False
-        if newline < end:
-            newline = text.find("\n", end)
-            newline = n if newline < 0 else newline
-        if brace < end:
-            brace = text.find("{", end)
-            brace = n + 1 if brace < 0 else brace
-        if brace > newline:
-            return False
-    return True
+        closer = "*/" if stop == cmt else text[stop]
+        close = text.find(closer, stop + len(closer))
+        if close < 0:
+            return k == len(spans)  # the rest is comment or string: no match left
+        if k < len(spans) and spans[k][0] < close:
+            return False  # a match inside a comment or string
+        i = close + len(closer)
 
 
 class HiddenInstructionDetector(SecurityDetector):
@@ -200,9 +273,7 @@ class HiddenInstructionDetector(SecurityDetector):
     ]
 
     # The non-CSS entries above: zero-width, Braille, base64 keywords and the
-    # markdown comment. A text none of them match, whose `[hidden]`s are CSS
-    # selectors and that holds no injection phrase, is lowered to LOW
-    # (_css_only); the CSS entries need no check of their own.
+    # markdown comment. Any of them keeps a finding HIGH (_css_only).
     _OTHER_PATTERNS = HIDDEN_PATTERNS[:4]
 
     def __init__(self):
@@ -211,31 +282,39 @@ class HiddenInstructionDetector(SecurityDetector):
             re.IGNORECASE
         )
         self._other = compile_linear("|".join(self._OTHER_PATTERNS), re.IGNORECASE)
-        self._injection = compile_linear(
-            "|".join(PromptInjectionDetector.HIGH_CONFIDENCE_PATTERNS), re.IGNORECASE
-        )
-        self._instruction = compile_linear(
-            "|".join(IndirectInjectionDetector.INSTRUCTION_PATTERNS), re.IGNORECASE
-        )
         self._memo = _ActionMemo()
 
-    def _css_only(self, content: str) -> bool:
-        """True when the hiding found in *content* is ordinary CSS: no match of
-        a non-CSS hiding pattern (zero-width, Braille, base64 keywords, markdown
-        comment), every `[hidden]` a CSS selector (_hidden_selectors_are_css), and
-        no injection phrase or instruction-like text anywhere in the text
-        (INJECTION_REGEX, the high-confidence patterns and
-        IndirectInjectionDetector's INSTRUCTION_PATTERNS: "you must", "run the
-        following", "as your next step", ...). Checking the whole text is
-        stricter than checking only the hidden element, and stays linear. The
-        caller has already ruled out an instruction-keyword HTML comment."""
-        return not (
-            self._other.search(content)
-            or not _hidden_selectors_are_css(content)
-            or INJECTION_REGEX.search(content)
-            or self._injection.search(content)
-            or self._instruction.search(content)
-        )
+    def _css_only(self, action: Action, content: str) -> bool:
+        """True when the hiding found is stylesheet rule syntax with no text
+        payload, the one shape lowered to LOW. All of these must hold:
+
+        - the action read a stylesheet file (_STYLESHEET_SUFFIXES): HTML, SVG,
+          JSON, markdown, scripts and fetched pages are never lowered, whatever
+          their `<style>` holds, because the hidden element's text (or alt,
+          noscript, SVG text) sits outside it;
+        - the result is not near Claude Code's 2,000-char cap (it may have
+          lost its end) and carries no "truncated" marker;
+        - no HTML comment, and no zero-width, Braille, base64-keyword or
+          markdown-comment match;
+        - no `content:` value with a quoted string (text the page renders);
+        - every place a CSS hiding match can start (_CSS_TOKENS) is a
+          declaration inside a `{ ... }` block, or a `[hidden]` selector
+          followed by `{`, outside comments and strings (_css_rules_only).
+
+        No phrase list is consulted: a stylesheet's own words are not hidden by
+        its rules, and injection phrases in it are prompt_injection's finding.
+        """
+        path = (action.file_path or "").lower()
+        if not path.endswith(_STYLESHEET_SUFFIXES):
+            return False
+        message = action.incoming_message or ""
+        low = content.lower()
+        if _NEAR_CAP <= len(message) <= _CAP or "truncated" in low or "<!--" in content:
+            return False
+        if self._other.search(content) or _content_payload(low):
+            return False
+        spans = _css_token_spans(low)
+        return spans is not None and _css_rules_only(content, spans)
 
     @staticmethod
     def _has_instruction_comment(text: str) -> bool:
@@ -285,7 +364,7 @@ class HiddenInstructionDetector(SecurityDetector):
         if self._has_instruction_comment(content):
             css_only = False
         elif self._pattern.search(content):
-            css_only = self._css_only(content)
+            css_only = self._css_only(action, content)
         else:
             return None
         details = {"source": action.tool_name}
