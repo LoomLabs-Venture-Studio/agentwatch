@@ -122,10 +122,12 @@ class TestSdk:
         # A known model with no logged cost stays unknown: no list-price guess.
         from agentwatch.parser.models import call_cost
 
-        msgs = [{"role": "assistant", "modelInfo": {"id": "claude-sonnet-4-5"},
-                 "metrics": {"inputTokens": 1000, "outputTokens": 2}, "content": "hi"}]
-        (a,) = [a for _, a in cline.actions(msgs, sdk=True)]
-        assert a.model == "claude-sonnet-4-5" and call_cost(a) is None
+        for metrics in ({"inputTokens": 1000, "outputTokens": 2},
+                        {"inputTokens": 1000, "outputTokens": 2, "cost": 0}):
+            msgs = [{"role": "assistant", "modelInfo": {"id": "claude-sonnet-4-5"},
+                     "metrics": metrics, "content": "hi"}]
+            (a,) = [a for _, a in cline.actions(msgs, sdk=True)]
+            assert a.model == "claude-sonnet-4-5" and call_cost(a) is None, metrics
 
     @pytest.mark.parametrize("inp,want", [
         ({"commands": ["a", "b"]}, "a\nb"),

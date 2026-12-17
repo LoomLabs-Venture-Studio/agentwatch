@@ -223,7 +223,9 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         cache_read_tokens=cache_read,
         cache_creation_tokens=cache_write,
         cost_usd=float(cost) if priced else 0.0,
-        unpriced=not priced,
+        # The logged cost is the only price: with a model id set, a call that
+        # logs 0 (or nothing) would otherwise get a list-price guess (call_cost).
+        unpriced=not priced or cost <= 0,
         model=model if isinstance(model, str) and model else None,
         outgoing_data=_assistant_text(msg.get("content")) or None,
         session_id=sid,

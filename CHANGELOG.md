@@ -112,9 +112,11 @@ numbers refer to the GitHub repository.
   (no usage records) are parsed as before, with cost unknown.
 - Gemini CLI and Cline now record the model id of each model call (Gemini: the message's
   `model`; Cline: `modelInfo.id`, legacy `modelInfo.modelId`). `report` showed
-  `model: null` for both and `history` stored an empty model. Cost is unchanged: a call is
-  priced only from the cost the agent logged or a listed model price. `history` re-reads an
-  affected log only when it changes.
+  `model: null` for both and `history` stored an empty model. Cost is unchanged: Gemini
+  models have no listed price, and a Cline call is priced only from the cost Cline logged
+  (a logged 0 or no cost stays unknown, never a list-price guess). New: `report` shows the
+  cache savings of Cline calls on a listed model. `history` re-reads an affected log only
+  when it changes.
 - `budget set --session 0` (or `--block 0` / `--day 0`) on the last cap now turns the
   budget off, like `budget off`, and says so (`agentwatch budget: off (that was the last
   cap)`). It was refused with "no cap set: give --session, --block or --day" although
