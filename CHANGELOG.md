@@ -110,6 +110,11 @@ numbers refer to the GitHub repository.
   Copilot cost is now unknown (`cost_total: null`, `n/a`) instead of `0.0`: Copilot bills by
   subscription and `usage.cost` is a premium-request multiplier, not dollars. 1.0.90 logs
   (no usage records) are parsed as before, with cost unknown.
+- Gemini CLI and Cline now record the model id of each model call (Gemini: the message's
+  `model`; Cline: `modelInfo.id`, legacy `modelInfo.modelId`). `report` showed
+  `model: null` for both and `history` stored an empty model. Cost is unchanged: a call is
+  priced only from the cost the agent logged or a listed model price. `history` re-reads an
+  affected log only when it changes.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom

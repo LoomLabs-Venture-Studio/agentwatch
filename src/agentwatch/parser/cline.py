@@ -210,6 +210,9 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         tokens_in, tokens_out = _int(tokens.get("prompt")), _int(tokens.get("completion"))
     cost = metrics.get("cost")
     priced = isinstance(cost, (int, float)) and not isinstance(cost, bool)
+    # SDK modelInfo {id, provider}; legacy {modelId, providerId, mode}.
+    info = msg.get("modelInfo") if isinstance(msg.get("modelInfo"), dict) else {}
+    model = info.get("id" if sdk else "modelId")
     return Action(
         timestamp=ts,
         tool_name="assistant_message",  # a NON_TOOL_ROLE_LABELS sentinel
@@ -221,6 +224,7 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         cache_creation_tokens=cache_write,
         cost_usd=float(cost) if priced else 0.0,
         unpriced=not priced,
+        model=model if isinstance(model, str) and model else None,
         outgoing_data=_assistant_text(msg.get("content")) or None,
         session_id=sid,
         raw={"id": msg.get("id"), "modelInfo": msg.get("modelInfo")},

@@ -53,6 +53,7 @@ class TestLegacy:
         assert len(usage) == 5
         assert (usage[0].tokens_in, usage[0].tokens_out, usage[0].cost_usd) == (1200, 80, 0.0048)
         assert not usage[0].unpriced
+        assert usage[0].model == "claude-sonnet-4-5"  # legacy modelInfo.modelId
         assert usage[0].outgoing_data == "I'll run the tests first."
         assert usage[0].timestamp is not None
 
@@ -108,12 +109,23 @@ class TestSdk:
         a = usage[0]
         assert (a.tokens_in, a.tokens_out, a.cost_usd) == (500, 60, 0.0031)
         assert (a.cache_read_tokens, a.cache_creation_tokens) == (300, 100)
+        assert a.model == "claude-sonnet-4-5"  # SDK modelInfo.id
 
     def test_missing_cost_is_unpriced(self):
         msgs = [{"role": "assistant", "metrics": {"inputTokens": 1, "outputTokens": 2},
                  "content": "hi"}]
         (a,) = [a for _, a in cline.actions(msgs, sdk=True)]
         assert a.unpriced and a.cost_usd == 0.0 and a.outgoing_data == "hi"
+        assert a.model is None  # no modelInfo
+
+    def test_model_does_not_price_an_unpriced_call(self):
+        # A known model with no logged cost stays unknown: no list-price guess.
+        from agentwatch.parser.models import call_cost
+
+        msgs = [{"role": "assistant", "modelInfo": {"id": "claude-sonnet-4-5"},
+                 "metrics": {"inputTokens": 1000, "outputTokens": 2}, "content": "hi"}]
+        (a,) = [a for _, a in cline.actions(msgs, sdk=True)]
+        assert a.model == "claude-sonnet-4-5" and call_cost(a) is None
 
     @pytest.mark.parametrize("inp,want", [
         ({"commands": ["a", "b"]}, "a\nb"),
