@@ -265,6 +265,10 @@ numbers refer to the GitHub repository.
   (read only: `installed_plugins.json`, `enabledPlugins` and hand-added `agentwatch
   hook` commands in each Claude Code config dir; otherwise "could not confirm") and
   warn when `agentwatch` is not on PATH. The check never fails the command.
+- `docs/commands.md` documents `visual`, `tools`, `subagents`, `ledger`, `config-scan`,
+  `guard`, `notify` and `budget`, and its CI section gives the real `check --security`
+  exit rule: a critical destructive or access finding on its own (`sudo rm -rf`) exits 1,
+  not 2, as the old text said.
 
 
 ## [0.2.2] - 2026-11-12
