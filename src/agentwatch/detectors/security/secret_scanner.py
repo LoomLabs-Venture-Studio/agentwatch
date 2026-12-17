@@ -318,13 +318,20 @@ _p(
 # from every name start would rescan long identifiers. Each branch starts
 # with its key word and looks behind it after (fixed width), so `re` tries
 # only where one begins. PASS is never the end of an English word (bypass,
-# compass, encompass, surpass, trespass, overpass, underpass).
+# compass, encompass, surpass, trespass, overpass, underpass) or a filter
+# name (ffmpeg highpass=, lowpass=, bandpass=, allpass=). A bare upper-case
+# "PASS:" is a test runner's result line (go test "--- PASS: TestX",
+# automake "PASS: t0001.sh"), never a key; "PASS=", "DB_PASS:", "pass:" and
+# a quoted "PASS": still are.
 _GLUED_KEY = "|".join(
     rf"{w}(?<=[a-z0-9].{{{len(w)}}})" for w in ("password", "passwd", "pwd", "secret", "token")
 )
-_PASS_KEY = "pass" + "".join(
-    rf"(?<!{w}.{{4}})" for w in ("by", "com", "sur", "tres", "over", "under")
-)
+# The next-char check comes first: the look-behinds then run only on a PASS
+# a separator follows, not on every one in "PASSPASS...".
+_PASS_KEY = r"pass(?=[\s'\"_:=-])" + "".join(
+    rf"(?<!{w}.{{4}})"
+    for w in ("by", "com", "sur", "tres", "over", "under", "high", "low", "band", "all")
+) + r"(?!(?<![\w-].{4})(?<=(?-i:PASS))[^\S\n]*:)"
 _p(
     rf"(?:{_GLUED_KEY}|{_PASS_KEY})(?:[_-]key)?" + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
     "key_value_secret",

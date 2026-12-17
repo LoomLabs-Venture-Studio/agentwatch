@@ -65,6 +65,13 @@ def test_added_patterns_are_the_261_ones():
     ("--password " + VALUE, "cli_password_flag"),
     ("mysql -u root --password '" + VALUE + "' app", "cli_password_flag"),
     ("psql --passwd " + VALUE, "cli_password_flag"),
+    # PASS keys the test-runner rule below must keep.
+    ("DB_PASS: " + VALUE, "key_value_secret"),
+    ('"PASS": "' + VALUE + '"', "key_value_secret"),
+    ("pass: '" + VALUE + "'", "key_value_secret"),  # nodemailer auth
+    ("Pass: " + VALUE, "key_value_secret"),
+    ("DBPASS: " + VALUE, "key_value_secret"),
+    ("openssl enc -aes256 -passin pass:" + VALUE, "key_value_secret"),
 ])
 def test_new_forms_detected_and_redacted(text, label):
     claims = list(_claimed_matches(text, None))
@@ -132,6 +139,18 @@ def test_placeholders_like_password_rule(key, value):
     "trespass=" + VALUE,
     "overpass: " + VALUE,
     "underpass=" + VALUE,
+    # test runners' result lines: a bare upper-case PASS: is never a key
+    "--- PASS: TestParseV2 (0.00s)",  # go test -v
+    "    --- PASS: TestHandler/case_1 (0.00s)",  # go subtest
+    "PASS: t0001-basic.sh",  # automake make check
+    "ok PASS: Test2Parse",
+    "PASS : Test2Parse",
+    "PASS: " + VALUE,  # so a YAML "PASS: <secret>" is missed (#261 decision)
+    " PASS  src/app2.test.js (1.2 s)",  # jest
+    # audio filter names (ffmpeg -af)
+    'ffmpeg -i a.wav -af "highpass=f=200,lowpass=f=3000" b.wav',
+    "bandpass=f=200x1",
+    "allpass=f=1000x2",
     "--password-file /run/secrets/db2",
     "docker login --password-stdin < pw2.txt",
     "passwd root",
