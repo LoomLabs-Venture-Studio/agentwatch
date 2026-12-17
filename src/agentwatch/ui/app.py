@@ -6,11 +6,13 @@ import textwrap
 from typing import TYPE_CHECKING
 
 from rich.cells import cell_len
+from rich.text import Text
 from textual.app import App
 from textual.reactive import reactive
 from textual.widgets import Static
 
 from agentwatch.health.score import MIN_RATE_MINUTES
+from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.themes import (
     ascii_safe,
     get_theme,
@@ -33,8 +35,16 @@ def hang(line: str, width: int, indent: int) -> str:
     return textwrap.fill(line, width - 1, subsequent_indent=" " * indent)
 
 
-def show(widget: Static, content: str) -> None:
-    """`Static.update` only when the text changed (an update re-lays out)."""
+def show(widget: Static, content: str | Text) -> None:
+    """`Static.update` only when the text changed (an update re-lays out).
+    Terminal control characters from log text never reach the screen
+    (Rich passes ESC through): each becomes a space, lines kept."""
+    if isinstance(content, Text):
+        if content.plain != safe_chars(content.plain, newlines=True):
+            content = content.copy()
+            content.plain = safe_chars(content.plain, newlines=True)  # same length: spans hold
+    else:
+        content = safe_chars(content, newlines=True)
     if content != widget.content:
         widget.update(content)
 
@@ -200,17 +210,19 @@ class WarningsList(Static):
         for w in self._warnings[: self.limit]:
             cost = f"  {w.cost_label}" if w.cost_label else ""
             width = self.size.width
-            lines.append(hang(f"  {w.emoji} [{w.signal:20}] {w.message}{cost}", width, 5))
+            lines.append(hang(f"  {w.emoji} [{w.signal:20}] {safe_text(w.message)}{cost}",
+                              width, 5))
 
             # Show key details inline
-            detail_line = self._format_details(w)
+            detail_line = safe_text(self._format_details(w))
             if detail_line:
                 lines.append(hang(f"     {ascii_safe('→', '->')} {detail_line}", width, 8))
 
             # Show suggestion
             if w.suggestion:  # wrapped (hanging indent), not cut
                 tip = ascii_safe("💡", "[TIP]")
-                lines.append(hang(f"     {tip} {w.suggestion}", width, 5 + cell_len(tip) + 1))
+                lines.append(hang(f"     {tip} {safe_text(w.suggestion)}", width,
+                                  5 + cell_len(tip) + 1))
 
             # Show Tier-2 LLM triage, if --llm assessed this warning
             # (LiveLlmAssessor.stamp() attaches it before we get here)
@@ -225,7 +237,8 @@ class WarningsList(Static):
                     else "unclear"
                 )
                 lines.append(
-                    f"     [Tier-2] {verdict_label} ({verdict.get('confidence', '?')} confidence)"
+                    f"     [Tier-2] {verdict_label} ({safe_text(verdict.get('confidence', '?'))} "
+                    "confidence)"
                 )
 
             lines.append("")  # Blank line between warnings
@@ -262,7 +275,7 @@ class WarningsList(Static):
         else:
             label = "[UNCLEAR]"
 
-        summary = a.get("drift_summary") or "(model response could not be parsed)"
+        summary = safe_text(a.get("drift_summary") or "(model response could not be parsed)")
 
         return [
             "  TIER-2 GOAL ALIGNMENT (advisory, not scored)",
@@ -355,6 +368,9 @@ class StatsPanel(Static):
 
 
 def plain_notify(app: App, message: str, **kwargs) -> None:
-    """`App.notify` defaults to markup; toasts here carry log-derived text."""
+    """`App.notify` defaults to markup; toasts here carry log-derived text,
+    so no markup and no terminal control characters (lines kept)."""
     kwargs.setdefault("markup", False)
-    App.notify(app, message, **kwargs)
+    if isinstance(kwargs.get("title"), str):
+        kwargs["title"] = safe_text(kwargs["title"])
+    App.notify(app, safe_chars(str(message), newlines=True), **kwargs)
