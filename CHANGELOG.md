@@ -94,6 +94,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `hidden_instruction` now reports the most severe finding among the last 10 actions, not the
+  first. The session keeps one `hidden_instruction`, so a lower finding returned first would
+  have hidden a worse one. Severities are unchanged; reading a stylesheet with `display:
+  none` is still high (the false alarm stays open).
 - A `--siem-log` write that fails after the startup check (a full disk, `/dev/full`) no
   longer prints Python logging tracebacks or stops `check`/`security-scan` before the
   report: one `agentwatch: SIEM log write failed: <reason>` line, and the report and exit
