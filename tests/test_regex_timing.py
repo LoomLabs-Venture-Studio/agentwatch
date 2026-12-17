@@ -313,10 +313,10 @@ _FALLBACK_BUDGET_PER_MB: dict[str, float] = {}
 # for one search on `re` (RE2 cannot take it: lookaround in the middle),
 # develop ~1.9 s (no windows). Measured at 256 KB by this file's measure
 # (search + search from the middle + finditer): ~6.5 s per MB; budget 10.
-# #261's glued/PASS key pattern (same label, same value look-aheads) has the
-# same exception on its own keys (`pass:`, `DBPASS:`, `xpassword:`).
-_KV_PROBES = ["apikey:", "pwd:", "token:", "secret:", "a_token:", "pass:", "DBPASS:",
-              "xpassword:", "MYTOKEN:"]
+# #261's env-name key pattern (same label, same value look-aheads) is held
+# to the same budget on its own keys (`a_pass:`, `DB_PASS:`, `SSHPASS:`).
+_KV_PROBES = ["apikey:", "pwd:", "token:", "secret:", "a_token:", "a_pass:", "DB_PASS:",
+              "a_b_pwd:", "SSHPASS:"]
 _KV_BUDGET_PER_MB = 10.0
 
 

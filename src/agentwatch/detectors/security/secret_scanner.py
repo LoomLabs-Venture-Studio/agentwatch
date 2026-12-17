@@ -310,22 +310,6 @@ def _kv_value_check(ch: str, lead: str = "") -> str:
 
 
 _KV_VALUE_CHECK = _kv_value_check(_KV_VALUE_CHAR)
-# The #261 patterns below read source strings and repr() output, where a
-# value is followed by a literal "\n"/"\t"/"\r" escape and the next line
-# ("PASS=12\nFAIL=0"): their value stops there. Any other escape pair is
-# part of the value, as in _SECRET_VALUE. A home path (OLDPWD=~/x) is never
-# a value. The first two look-aheads are implied by the rule and change no
-# verdict; they come first so a long "pass:pass:..." run fails each key
-# after one 64-char scan, not three.
-_LINE_VALUE_CHAR = r"(?:[^\s'\"`\\]|\\(?-i:[^\snrt'\"`]))"
-_KV_LINE_CHECK = (
-    rf"(?={_LINE_VALUE_CHAR}{{8}})(?={_LINE_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~\d])"
-    + _kv_value_check(_LINE_VALUE_CHAR, r"|~[/\\]")
-)
-_SECRET_LINE_VALUE = (
-    r"(?P<secret>[^\s'\"`$…\[\\]"
-    r"(?:\\(?-i:[^nrt\n])|[^\s'\"`:\\]|:(?=[^\s'\"`]))*+)"
-)
 _KV_SEP = r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
 _p(
     r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
@@ -333,38 +317,50 @@ _p(
     + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
     "key_value_secret",
 )
-# Keys the rule above misses (#261), same value rule and label: a key word
-# glued to the name before it (MYSQLPASSWORD, xpassword, GITHUBTOKEN), and
-# PASS as a key word (DB_PASS, DBPASS, SSHPASS, pass). The match starts at the
-# key word, never at the name's start: only the value is masked, and a scan
-# from every name start would rescan long identifiers. Each branch starts
-# with its key word and looks behind it after (fixed width), so `re` tries
-# only where one begins. PASS is never the end of an English word (bypass,
-# compass, encompass, surpass, trespass, overpass, underpass) or a filter
-# name (ffmpeg highpass=, lowpass=, bandpass=, allpass=). A bare upper-case
-# "PASS:" is a test runner's result line (go test "--- PASS: TestX",
-# automake "PASS: t0001.sh"), never a key; "PASS=", "DB_PASS:", "pass:" and
-# a quoted "PASS": still are. A letter right after a backslash is an
-# escape ("\nPASS: 38", "\nSECRET_KEY="), not a glued prefix: the key starts
-# there, as at a line start.
-_GLUED_KEY = "|".join(
-    rf"{w}(?<=[a-z0-9].{{{len(w)}}})" for w in ("password", "passwd", "pwd", "secret", "token")
+# Keys the rule above misses (#261), same value rule and label, and nothing
+# else (the rule is kept narrow on purpose: wider key rules flagged test
+# output and escaped source strings):
+# - an env-style name whose last "_" word is PASS, PWD, PASSWD or PASSWORD
+#   (DB_PASS, REDIS_PWD, APP_DB_PASSWORD; the rule above already has the
+#   PWD/PASSWD/PASSWORD ones);
+# - a documented password env var the name rule misses:
+#   MYSQLPASSWORD (Railway's MySQL variables), PGPASSWORD (libpq
+#   "Environment Variables"), SSHPASS (sshpass(1) -e), MYSQL_PWD (MySQL
+#   "Environment Variables"), REDISCLI_AUTH (redis-cli docs), SQLCMDPASSWORD
+#   (Microsoft sqlcmd docs), BORG_PASSPHRASE (Borg "Environment Variables").
+# The name starts at the text start or after a char that is neither a name
+# char nor a backslash, so "\nDB_PASS" (an escape) and "xDB_PASS" are not
+# keys; one start per name keeps the scan linear. Bare PASS/pass, glued
+# names (xpassword, GITHUBTOKEN) and "-" separators are out.
+#
+# A value here never holds a backslash: it ends at the first one, so an
+# escaped line break of any kind ("\n", "\\n", "\u000a", "\x0a") never joins
+# the next line to it. A home path (OLDPWD=~/x) is never a value. The first
+# two look-aheads are implied by the value rule and change no verdict; they
+# come first so a long "a_pass:a_pass:..." run fails each key after one scan.
+_LINE_VALUE_CHAR = r"[^\s'\"`\\]"
+_KV_LINE_CHECK = (
+    rf"(?={_LINE_VALUE_CHAR}{{8}})(?={_LINE_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~\d])"
+    + _kv_value_check(_LINE_VALUE_CHAR, r"|~[/\\]")
 )
-# The next-char check comes first: the look-behinds then run only on a PASS
-# a separator follows, not on every one in "PASSPASS...".
-_PASS_KEY = r"pass(?=[\s'\"_:=-])" + "".join(
-    rf"(?<!{w}.{{4}})"
-    for w in ("by", "com", "sur", "tres", "over", "under", "high", "low", "band", "all")
-) + r"(?!(?:(?<![\w-].{4})|(?<=\\[a-z].{4}))(?<=(?-i:PASS))[^\S\n]*:)"
+_SECRET_LINE_VALUE = (
+    r"(?P<secret>[^\s'\"`$…\[\\](?:[^\s'\"`:\\]|:(?=[^\s'\"`\\]))*+)"
+)
+_KNOWN_PASSWORD_ENV = (
+    "MYSQLPASSWORD", "PGPASSWORD", "SSHPASS", "MYSQL_PWD", "REDISCLI_AUTH",
+    "SQLCMDPASSWORD", "BORG_PASSPHRASE",
+)
 _p(
-    rf"(?:{_GLUED_KEY}|{_PASS_KEY})(?:[_-]key)?" + _KV_SEP + _KV_LINE_CHECK
-    + _SECRET_LINE_VALUE,
+    r"(?<![a-z0-9_\\])(?:(?:[a-z0-9]++_)++(?:password|passwd|pass|pwd)"
+    rf"|(?-i:{'|'.join(_KNOWN_PASSWORD_ENV)}))"
+    + _KV_SEP + _KV_LINE_CHECK + _SECRET_LINE_VALUE,
     "key_value_secret",
 )
-# --password VALUE (the "=" form is above). The value is judged like a bare
-# key=value one, since "--password TEXT" (help output) and prose ("pass
-# --password when asked") would otherwise be secrets; never a next flag
-# (--password --verbose). --password-file / --password-stdin have no space.
+# --password VALUE / --passwd VALUE (the "=" form is above). The value is
+# judged like a bare key=value one, since "--password TEXT" (help output)
+# and prose ("pass --password when asked") would otherwise be secrets; never
+# a next flag (--password --verbose). --password-file / --password-stdin
+# have no space after the word.
 _p(
     r"--passw(?:or)?d[^\S\n]++['\"]?(?!-)" + _KV_LINE_CHECK + _SECRET_LINE_VALUE,
     "cli_password_flag",
