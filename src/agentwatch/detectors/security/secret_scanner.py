@@ -1272,7 +1272,8 @@ def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> b
         # One char past a DB URL's match: its tail stops at "@" and "\\",
         # which _url_host must see (``@[::1]@evil.com`` is not local).
         rest = m.string[end : m.end() + 1 if label in _URL_LABELS else end + 512]
-        local = _url_host(rest) in _LOCAL_HOSTS
+        # One scheme, no +srv: mongodb+srv://u:root@localhost/ is not local.
+        local = _url_host(rest) in _LOCAL_HOSTS and _local.one_scheme(m.string, start - 1)
         return _is_false_positive(m.string[start:end], file_path, stock_ok=local)
     validator = _PII_VALIDATORS.get(label)
     if validator is not None and not validator(_match_value(m)):

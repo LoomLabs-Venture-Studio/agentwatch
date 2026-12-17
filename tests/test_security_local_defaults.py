@@ -116,6 +116,15 @@ LOWERED = [
     "url: {S}app:dev@[::1]:5432/app",
     "url: {S}app:dev@[::1]/app",
     'url: "{S}app:dev@[::1]"',
+    # a quote that closes the URL
+    'x="{S}root:root@[::1]"',
+    'url: "{S}app:dev@localhost:5432/db"',
+    'url: "{S}app:dev@db"\nnext: 1',
+    'f("{S}app:dev@db", 1)',
+    '["{S}app:dev@db"]',
+    '{"u": "{S}app:dev@db"}',
+    "x='{S}app:dev@db';",
+    "x=`{S}app:dev@db`)",
 ]
 
 
@@ -183,6 +192,21 @@ KEPT = [
     "url: {S}root:root@[::1]\\x.evil.com/app",
     "url: {S}root:root@localhost\\x.evil.com/app",
     "url: {S}app:dev@[::1].evil.com/app",
+    # a quote after the host that a shell joins more host to
+    'url: {S}app:dev@db".evil.com"/app',
+    'url: {S}app:dev@localhost".evil.com"/app',
+    'url: {S}root:root@127.0.0.1".evil.com"/app',
+    'url: {S}app:dev@mongo"-prod.evil.com"/app',
+    'url: {S}app:dev@db"$SUFFIX"/app',
+    'url: {S}app:dev@db"evil"/app',
+    'url: {S}app:dev@db"9"/app',
+    'url: {S}app:dev@db""x/app',
+    "url: {S}app:dev@db'.evil.com'/app",
+    "url: {S}app:dev@db`.evil.com`/app",
+    'url: {S}root:root@[::1]".evil.com"/app',
+    "url: {S}root:root@[::1]'.evil.com'/app",
+    'url: {S}app:dev@db"_x"/app',
+    'url: {S}app:dev@db":5432"/app',
     # the same password also used for a remote host: every match must lower
     "a: {S}postgres:postgres@db:5432/app\nb: {S}postgres:postgres@prod.example.com/x",
 ]
@@ -213,6 +237,13 @@ def test_near_misses_keep_develops_severity(text, scheme, monkeypatch):
     # two schemes in one token, no +srv
     "url: postgres://x://u:root@db/",
     "url: a://b,postgres://app:dev@db/app",
+    # the same token rule on the stock-password (drop) path
+    "url: mongodb+srv://u:root@localhost/",
+    "url: MONGODB+SRV://u:root@localhost/",
+    "url: x+srv://u:root@localhost/",
+    "url: https://evil.com://u:root@localhost/",
+    "url: mongodb+srv://u:postgres@127.0.0.1/",
+    "url: mongodb+srv://u:dev@localhost/",
 ])
 def test_srv_schemes_keep_develops_severity(text, monkeypatch):
     """SRV discovery: the written host is not where it connects. A token
@@ -287,19 +318,12 @@ def test_host_and_lowering_are_linear(junk):
 
 
 @pytest.mark.parametrize("text", [
-    'url: postgres://root:root@[::1]".evil.com"/app',
-    "url: postgresql+psycopg://root:root@[::1]'.evil.com'/app",
-])
-def test_quote_after_bracket_is_not_loopback(text):
-    """A shell joins [::1]".evil.com" into [::1].evil.com: found, never
-    dropped (the severity is local_defaults' own call)."""
-    assert _findings(text)
-
-
-@pytest.mark.parametrize("text", [
     '{"c":"postgres://postgres:postgres@localhost:5432/app\\nX=1"}',
     '{"c":"postgres://postgres:postgres@localhost:5432/app\\"}"}',
     '{"c":"postgres://root:root@[::1]:5432/app\\nX=1"}',
+    # a URL on the line before: the raw \n ends its token
+    '{"c":"API=https://x.com\\nDATABASE_URL=postgres://postgres:postgres@localhost/app"}',
+    '{"c":"A=http://x\\tB=postgres://root:root@127.0.0.1/app"}',
 ])
 def test_raw_json_escape_after_local_path_stays_exempt(text):
     """In raw JSON a newline or quote after the path is a backslash escape:
