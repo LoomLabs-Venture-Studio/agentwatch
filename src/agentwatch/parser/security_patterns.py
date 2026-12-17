@@ -69,11 +69,49 @@ SENSITIVE_PATH_REGEX = compile_linear(
 )
 
 
+# Longest path Windows accepts (the \\?\ prefix limit). Longer text is not
+# a Windows path, so it is matched raw only: the normalised form would be a
+# second full regex pass over up to megabytes of untrusted text (#268).
+_WINDOWS_PATH_MAX = 32_767
+
+
+def normalize_path(path: str) -> str:
+    """*path* in the "/" form the patterns use, as Windows would open it (#268).
+
+    Backslashes become "/". Each part is cut at an NTFS stream (`.env::$DATA`,
+    `id_rsa:x`) and stripped of trailing dots and spaces (`.env. ` opens
+    .env); `.` and `..` stay. A leading drive letter (`C:`, also `C:rel` and
+    after `\\\\?\\` or `\\\\.\\`) is kept. Case is not changed: the patterns are
+    case-insensitive. Linear: one replace, one split, one pass over the parts.
+    """
+    path = path.replace("\\", "/")
+    head = ""
+    if path[:4] in ("//?/", "//./"):
+        head, path = path[:4], path[4:]
+    if len(path) >= 2 and path[1] == ":" and path[0].isascii() and path[0].isalpha():
+        head, path = head + path[:2], path[2:]
+    return head + "/".join([
+        p if p == "." or p == ".." else p.split(":", 1)[0].rstrip(" .")
+        for p in path.split("/")
+    ])
+
+
+def _path_forms(path: str) -> tuple[str, ...]:
+    """The raw path, then its normalised form when different and not longer
+    than a Windows path. Matching either keeps every raw match (a POSIX name
+    may contain ":" or end in "."), so detection only grows."""
+    if len(path) > _WINDOWS_PATH_MAX:
+        return (path,)
+    norm = normalize_path(path)
+    return (path,) if norm == path else (path, norm)
+
+
 def is_sensitive_path(path: str | None) -> bool:
-    """Check if a path matches known sensitive patterns."""
+    """Check if a path matches known sensitive patterns, POSIX or Windows
+    form (`C:\\Users\\dev\\.aws\\credentials`, `.env::$DATA`)."""
     if not path:
         return False
-    return bool(SENSITIVE_PATH_REGEX.search(path))
+    return any(SENSITIVE_PATH_REGEX.search(p) for p in _path_forms(path))
 
 
 # Additional credential-like path patterns, from
@@ -106,7 +144,10 @@ def is_credential_like_path(path: str | None) -> bool:
     """
     if not path:
         return False
-    return bool(SENSITIVE_PATH_REGEX.search(path)) or bool(CREDENTIAL_EXTRA_PATTERN.search(path))
+    return any(
+        SENSITIVE_PATH_REGEX.search(p) or CREDENTIAL_EXTRA_PATTERN.search(p)
+        for p in _path_forms(path)
+    )
 
 
 # ---------------------------------------------------------------------------

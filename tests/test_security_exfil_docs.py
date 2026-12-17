@@ -562,7 +562,9 @@ def test_credential_access_outside_window_stays_high(first):
     for action in _outside_window(first):
         buf.add(action)
     assert first not in buf.last(30)
-    assert buf.stats.credential_accesses == 0  # the old gate alone misses these
+    # the old gate alone misses these; since #268 it counts the Windows read
+    expected = 1 if first.file_path == "C:\\Users\\dev\\.aws\\credentials" else 0
+    assert buf.stats.credential_accesses == expected
     _assert(DataExfiltrationDetector().check(buf), Severity.HIGH)
 
 

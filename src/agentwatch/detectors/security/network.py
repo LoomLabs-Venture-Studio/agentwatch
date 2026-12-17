@@ -11,7 +11,7 @@ from collections import Counter
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
-from agentwatch.parser.security_patterns import is_credential_like_path, is_sensitive_path
+from agentwatch.parser.security_patterns import is_credential_like_path
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
@@ -173,17 +173,18 @@ _DOCS_COMMAND_MAX = 64 * 1024  # one command or Grep/Glob field, before splittin
 
 
 def _is_credential_text(text: str) -> bool:
-    """The parser's sensitive list and credential_access's extra patterns on
-    the raw text and on the normalised path (a POSIX name may contain ":", so
-    the cut alone could hide a match), and the exact names above on the
-    normalised path. Text over _DOCS_TOKEN_MAX counts as a hit (no regex)."""
+    """credential_access's patterns (is_credential_like_path, which also
+    matches the Windows form of every part, #268) on the raw text and on
+    _norm_path's form (directory parts kept whole, so nothing matched before
+    #268 is lost), and the exact names above on _norm_path's form. Text over
+    _DOCS_TOKEN_MAX counts as a hit (no regex)."""
     if len(text) > _DOCS_TOKEN_MAX:
         return True
     norm = _norm_path(text)
     if _is_docs_credential_file(norm):
         return True
     forms = (text,) if norm == text else (text, norm)
-    return any(is_sensitive_path(t) or is_credential_like_path(t) for t in forms)
+    return any(is_credential_like_path(t) for t in forms)
 
 
 # A shell command can reach the network without a network_host (the Claude
