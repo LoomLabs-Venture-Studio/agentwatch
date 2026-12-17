@@ -42,7 +42,7 @@ import sys
 import time
 from datetime import timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ACTIVE_S = 60  # a log written this recently is still being written
 _POOL_MIN = 8  # parse in worker processes from this many changed logs
@@ -523,6 +523,7 @@ def sync(
     days: float | None = None,
     include_active: bool = False,
     now: float | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
     """Bring the store up to date with every agent's logs on disk.
 
@@ -531,7 +532,8 @@ def sync(
     findings replaced (first_seen kept). Logs written in the last ACTIVE_S
     seconds wait unless *include_active*; *days* skips logs not written in
     that many days; a log `prune` removed is skipped until it changes.
-    Returns counts.
+    *progress*(done, total) is called once the logs to read are known and
+    after each one is stored. Returns counts.
     """
     from agentwatch.agents import ADAPTERS
 
@@ -575,6 +577,11 @@ def sync(
     def store(i: int, res: dict[str, Any]) -> None:
         adapter, path, h, st = todo[i]
         _store(conn, h, adapter.name, *adapter.history_meta(path), st, res, now)
+        if progress is not None:
+            progress(i + 1, len(todo))
+
+    if progress is not None:
+        progress(0, len(todo))
 
     jobs = [(a.name, str(p)) for a, p, _, _ in todo]
     done = 0

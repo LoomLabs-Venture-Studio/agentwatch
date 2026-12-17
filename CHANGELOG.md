@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The first `report` / `history sync` no longer sits silent for up to a minute: when stderr
+  is a terminal and more than 20 logs are to be read, a one-line `reading N logs... (k/N)`
+  on stderr, updated at most every 0.5 s and cleared at the end (never with `report --json`
+  / `--format json|csv`). `history.sync()` takes a `progress(done, total)` callback
+  (round-2 sweep M6).
 - `stats --burn` reads commands like the guard does (shlex: quotes, `;`, `&&`, `|`) and skips
   setup steps (`cd X &&`, `VAR=x`, `export`, `source`) before judging them, and lists each
   under its real program: `S=/tmp/x; head f` was listed as `scratchpad;` and `cd X && git

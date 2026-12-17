@@ -2988,6 +2988,45 @@ def _history_db():
         sys.exit(1)
 
 
+SYNC_PROGRESS_MIN = 20  # more logs than this to read: a progress line on a TTY
+SYNC_PROGRESS_EVERY_S = 0.5
+
+
+def _stderr_is_tty() -> bool:
+    try:
+        return sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+class _SyncProgress:
+    """history.sync's progress callback: `reading N logs... (k/N)` on stderr,
+    rewritten in place at most every 0.5 s and cleared by close(). Only on a
+    TTY and only when more than 20 logs are to be read (a first sync can
+    take a minute)."""
+
+    def __init__(self) -> None:
+        self.on = _stderr_is_tty()
+        self.width = 0  # of the line on screen; 0 = nothing shown
+        self.last = 0.0
+
+    def __call__(self, done: int, total: int) -> None:
+        if not self.on or total <= SYNC_PROGRESS_MIN:
+            return
+        now = time.monotonic()
+        if self.width and now - self.last < SYNC_PROGRESS_EVERY_S:
+            return
+        self.last = now
+        text = f"reading {total} logs... ({done}/{total})"
+        click.echo("\r" + text.ljust(self.width), nl=False, err=True)
+        self.width = max(self.width, len(text))
+
+    def close(self) -> None:
+        if self.width:
+            click.echo("\r" + " " * self.width + "\r", nl=False, err=True)
+            self.width = 0
+
+
 def _sync_line(counts: dict, seconds: float) -> str:
     scanned = counts["new"] + counts["updated"]
     line = (f"Synced {scanned} log(s) ({counts['new']} new, {counts['updated']} updated), "
@@ -3022,7 +3061,12 @@ def history_sync(days: float | None, include_active: bool):
     from agentwatch.history import sync
 
     t = time.perf_counter()
-    counts = sync(_history_db(), days=days, include_active=include_active)
+    progress = _SyncProgress()
+    try:
+        counts = sync(_history_db(), days=days, include_active=include_active,
+                      progress=progress)
+    finally:
+        progress.close()
     click.echo(_sync_line(counts, time.perf_counter() - t))
 
 
@@ -3093,7 +3137,13 @@ def report(days: int, json_output: bool, agent: str | None, project: str | None,
     fmt = "json" if json_output else fmt
     conn = _history_db()
     if not no_sync:
-        counts = sync(conn, days=2 * days)
+        # The progress line only in text mode: --json/--format csv print nothing extra.
+        progress = _SyncProgress() if fmt == "text" else None
+        try:
+            counts = sync(conn, days=2 * days, progress=progress)
+        finally:
+            if progress is not None:
+                progress.close()
         if counts["new"] + counts["updated"] and fmt == "text":
             click.echo(f"(synced {counts['new'] + counts['updated']} log(s))", err=True)
     rep = build(conn, days=days, agent=agent, project=project)
