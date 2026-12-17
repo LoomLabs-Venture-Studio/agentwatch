@@ -94,6 +94,71 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- A `--siem-log` write that fails after the startup check (a full disk, `/dev/full`) no
+  longer prints Python logging tracebacks or stops `check`/`security-scan` before the
+  report: one `agentwatch: SIEM log write failed: <reason>` line, and the report and exit
+  code are the same as without `--siem-log`. In `watch-all --headless` the line is printed
+  once per session, and Ctrl+C no longer crashes (exit 1) on closing the SIEM log.
+  The no-data JSON of `security-scan --json` and `check --security --json` now has the
+  `suppressions` block too (nothing suppressed), so its keys match a real scan.
+- `security-scan --audit-log` (and agentguard's `scan`) checks the file before the scan, like
+  `--siem-log`: one `Error: cannot write --audit-log ...` line and exit 2 when it can't be
+  written, instead of a `FileExistsError`/`PermissionError` traceback after the scan.
+- `check --json` and `security-scan --json` (and agentguard's `check`/`scan`) print a JSON
+  object when there is nothing to scan (no log found, or a log with no actions), instead of
+  empty stdout: the same keys as a real scan, with `overall_score`/`security_score` and
+  `status` null (not the 100 an empty scan computes) and `error` giving the reason. The exit
+  code stays 3 and the message is still on stderr.
+- `--siem-log` is checked before anything runs, in `check`, `security-scan`, `watch` and
+  `watch-all` (and agentguard's aliases): without the `siem` extra they stop with the
+  `pip install "agentwatch-monitor[siem]"` message and exit 1; a file that can't be written
+  stops with one `Error: cannot write --siem-log ...` line and exit 2, the usage-error code.
+  `watch-all --headless` used to run on, writing no SIEM file and reporting nothing (the
+  error went to a toast it never shows), and `check`/`security-scan` printed a
+  `PermissionError` traceback. A SIEM write that fails later in a headless run is also
+  printed to stderr once.
+- `watch`, `watch-all` and `watch-all --headless` now exit 1 (and say so on stderr, after
+  Textual's traceback) when the app stops on an error such as a crash at startup; they
+  exited 0, so a supervisor or CI job saw success while nothing was being watched.
+- The declared Textual floor is now `textual>=6.2.0` (was `>=0.50.0`). Older Textual
+  versions could be installed but never worked: 0.50 to 1.0 fail on CSS errors and 2.0 to
+  6.1 crash on `Footer(compact=)` in `watch`, `watch-all` and `watch-all --headless`.
+- The context-rot "repeated tool calls" measure (`tool_thrash.py`) counts only real tool
+  calls (`is_tool_call`, as `LoopDetector` does). Claude Code `queue-operation`, `system`
+  and `text_output` entries were tallied as calls, so `watch` showed
+  `'queue-operation' repeated 32x in last 100 actions` as its top signal on a session with
+  background subagents. Calls with no path or command (SendMessage, MCP tools) are now keyed
+  on their input like `LoopDetector`, so 12 messages to different agents are not one call
+  repeated 12x. The evidence now reads `... in last N tool calls`.
+- Copilot CLI 1.0.90 sessions (no per-call `session.usage_record`) now count tokens from
+  their `session.shutdown` totals, one usage entry per model (fresh input split from cache
+  read and write as for usage records). They showed 0 tokens. On the 5 real sessions
+  checked, totals match each session's own shutdown summary. Shutdown totals are never
+  used when usage records exist, a session still running shows no tokens until it shuts
+  down, and the totals do not count as one call's context (no false peak context).
+  Cost stays unknown. `history` re-reads an affected log only when it changes.
+- Copilot CLI token usage is read from 1.0.103's per-call `session.usage_record` events
+  (model, fresh input, output, cache read and cache write; `maxPromptTokens` as the context
+  window). They were ignored, so `check` showed `0% ctx, 0% cache hit` and `report` showed
+  `Tokens 0`; on a real 1.0.103 session `check` now shows 36% context and 94% cache hit, and
+  the totals match Copilot's own session summary. Only these events are read, so a log that
+  also has `session.shutdown` / `session.usage_checkpoint` totals counts each call once.
+  Copilot cost is now unknown (`cost_total: null`, `n/a`) instead of `0.0`: Copilot bills by
+  subscription and `usage.cost` is a premium-request multiplier, not dollars. 1.0.90 logs
+  (no usage records) are parsed as before, with cost unknown. `history` re-reads an
+  affected log only when it changes.
+- Gemini CLI and Cline now record the model id of each model call (Gemini: the message's
+  `model`; Cline: `modelInfo.id`, legacy `modelInfo.modelId`). `report` showed
+  `model: null` for both and `history` stored an empty model. Cost is unchanged: Gemini
+  models have no listed price, and a Cline call is priced only from the cost Cline logged
+  (a logged 0 or no cost stays unknown, never a list-price guess). New: `report` shows the
+  cache savings of Cline calls on a listed model. `history` re-reads an affected log only
+  when it changes.
+- `budget set --session 0` (or `--block 0` / `--day 0`) on the last cap now turns the
+  budget off, like `budget off`, and says so (`agentwatch budget: off (that was the last
+  cap)`). It was refused with "no cap set: give --session, --block or --day" although
+  `--session` was given, and the old cap, even a `deny` cap, stayed in force. `--action`
+  alone with no cap set is still refused.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom
@@ -244,6 +309,36 @@ numbers refer to the GitHub repository.
   the JSONC comment strip for an unparseable JSON file (`"\` repeated: 246 s
   on 100 KB). Each now runs in linear time, under 0.15 s on 100 KB, with the
   same findings; tests check them against the old regexes.
+- `history prune` now sticks: the next `history sync`, `report` or `visual` history
+  refresh added every pruned session back while its log was still on disk. Prune
+  records each removed log's path hash, size and mtime (schema 3, table `pruned`);
+  sync skips such a log until it changes. A log written to again is a live session
+  and is recorded again.
+- `report --agent` rejects a name that is not an agent (exit 2, listing the valid
+  names) instead of printing "No sessions in this period".
+- `check --security` labelled the health and security categories weighed together
+  `Health:` (85% where plain `check` said 100% for the same log). `Health:` is now the
+  plain `check` score and the blend is its own `Combined:` line. Scores and exit codes
+  are unchanged.
+- The Claude Code plugin installed without the `agentwatch` command on PATH did nothing
+  and said nothing. A new SessionStart hook (`plugin/hooks/path-hint.sh`, run with `sh`)
+  shows a systemMessage saying the guard, loop breaker, spend caps and alerts are off
+  and how to install agentwatch, at most once a day (a marker in `CLAUDE_PLUGIN_DATA`);
+  always exit 0, and a silent no-op where there is no `sh` (PowerShell). The tool
+  hooks' commands are unchanged. `.gitattributes` keeps the script's LF line endings.
+- `guard on|status` and `notify on|status` say whether the plugin's hook looks installed
+  (read only: `installed_plugins.json`, `enabledPlugins` and hand-added `agentwatch
+  hook` commands in each Claude Code config dir; otherwise "could not confirm") and
+  warn when `agentwatch` is not on PATH. The check never fails the command.
+- `docs/commands.md` documents `visual`, `tools`, `subagents`, `ledger`, `config-scan`,
+  `guard`, `notify` and `budget`, and its CI section gives the real `check --security`
+  exit rule: a critical destructive or access finding on its own (`sudo rm -rf`) exits 1,
+  not 2, as the old text said.
+- `check` crashed (`ValueError: Unknown color 'orange'`, exit 1) on any session whose
+  health score was 40-59, in every theme: the third band's colour is `orange`, which
+  Textual knows and click does not. With `--security` a compromised session then exited
+  1 instead of 2. Theme colours now go through `themes.click_color()` on every CLI path
+  (`orange` -> 256-colour 208, unknown names -> no colour); the TUI keeps its own names.
 - The coach hook's command guard now asks before Claude Code's Grep tool prints lines of a
   secrets file, with the same reason as a Read of it. This applies to `output_mode:
   "content"`, or any mode other than `files_with_matches` or `count`, when the Grep's `path`

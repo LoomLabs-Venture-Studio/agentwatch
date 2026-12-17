@@ -146,6 +146,8 @@ class TestParse:
         assert (t1.tokens_in, t1.cache_read_tokens, t1.tokens_out) == (200, 1000, 50)
         assert (t2.tokens_in, t2.cache_read_tokens, t2.tokens_out) == (1500, 0, 10)
         assert t2.outgoing_data == "Done."
+        # The message's model id is recorded for history/report (was None).
+        assert (t1.model, t2.model) == ("gemini-2.5-pro", "gemini-2.5-pro")
 
     def test_checkpoint_set_messages_does_not_duplicate(self, tmp_path):
         p = _write(tmp_path / "s.jsonl",

@@ -117,6 +117,24 @@ def test_days_above_max_is_usage_error():
     assert "Traceback" not in out.output and "--days" in out.output
 
 
+def test_unknown_agent_is_usage_error_listing_the_agents(tmp_path, monkeypatch):
+    """Sweep A bug 6: a misspelt --agent said "No sessions in this period"."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
+    out = CliRunner().invoke(cli, ["report", "--no-sync", "--agent", "bogus"])
+    assert out.exit_code == 2 and "Traceback" not in out.output
+    assert "unknown agent 'bogus'" in out.output
+    assert "claude-code" in out.output and "copilot" in out.output and "cline" in out.output
+    assert not (tmp_path / "data").exists()  # refused before the DB is opened
+
+
+def test_known_agent_is_accepted(tmp_path, monkeypatch, conn):
+    monkeypatch.setattr(history, "db_path", lambda: tmp_path / "h.db")
+    out = CliRunner().invoke(cli, ["report", "--no-sync", "--json", "--agent", "codex"])
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.stdout)["filters"]["agent"] == "codex"
+
+
 def test_days_at_max_succeeds(tmp_path, monkeypatch):
     # an empty data dir and no agent logs: the sync and the report both run
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))

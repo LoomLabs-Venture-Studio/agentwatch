@@ -416,6 +416,53 @@ def test_prune_and_path(env):
     assert runner.invoke(cli, ["history", "prune", "--older-than", "soon"]).exit_code == 2
 
 
+def test_prune_sticks_across_sync_and_report(env):
+    """Sweep A bug 4: a sync (or report's own sync) added every pruned session
+    back. The fixture's last action (2026-10-01) is older than its file's
+    mtime (an hour ago): a cutoff on mtime would not have kept it out."""
+    log = write_log(env / "a.jsonl")
+    runner = CliRunner()
+    assert runner.invoke(cli, ["history", "sync"]).exit_code == 0
+    out = runner.invoke(cli, ["history", "prune", "--older-than", "10d"])
+    assert "Removed 1 session" in out.output
+    out = runner.invoke(cli, ["history", "sync"])
+    assert "Synced 0 log(s)" in out.output and "1 pruned earlier, skipped" in out.output
+    assert runner.invoke(cli, ["report", "--days", "365", "--json"]).exit_code == 0
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(0,)]
+    assert runner.invoke(cli, ["history", "prune", "--older-than", "10d"]).output.startswith(
+        "Removed 0 session")
+
+    write_log(log, attempts=2, start=8)  # written to again: a live session
+    assert history.sync(conn)["new"] == 1
+    assert _rows(conn, "SELECT count(*) FROM pruned") == [(0,)]
+
+
+def test_prune_tombstone_of_a_row_marked_for_reread(env):
+    """A row migration 2 marked (size -1) is matched on its mtime alone."""
+    log = write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET size = -1")
+    conn.commit()
+    assert history.prune(conn, 10) == 1
+    assert history.sync(conn)["pruned"] == 1
+    os.utime(log, (time.time() - 60, time.time() - 60))
+    assert history.sync(conn)["new"] == 1
+
+
+def test_migration_3_keeps_existing_sessions(env):
+    write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("DROP TABLE pruned")
+    conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(1,)]
+    assert history.prune(conn, 10) == 1 and history.sync(conn)["pruned"] == 1
+
+
 @pytest.mark.parametrize("value", ["0d", "0", "00d"])
 def test_prune_zero_days_is_refused(env, value):
     write_log(env / "a.jsonl")

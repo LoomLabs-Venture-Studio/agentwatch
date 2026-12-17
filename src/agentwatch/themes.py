@@ -314,6 +314,27 @@ def get_status_emoji(status: str) -> str:
     return get_theme().emoji_for(status)
 
 
+# Colour names click.style() accepts; themes also use names Textual knows
+# but click does not ("orange"), which made click.style() raise ValueError.
+_CLICK_COLORS = frozenset(
+    {"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "reset"}
+    | {f"bright_{c}" for c in ("black", "red", "green", "yellow", "blue", "magenta",
+                                "cyan", "white")}
+)
+# Non-click theme colours -> the nearest click colour. 208 is orange in the
+# 256-colour palette (click passes an int through as a 256-colour code).
+_CLICK_FALLBACK: dict[str, str | int] = {"orange": 208}
+
+
+def click_color(color: str | None) -> str | int | None:
+    """A theme colour as a click.style() ``fg``: as is when click knows it,
+    mapped when it is a Textual-only name, else None (no colour), never an
+    error. The Textual UI keeps the theme's own names."""
+    if color in _CLICK_COLORS:
+        return color
+    return _CLICK_FALLBACK.get(color) if isinstance(color, str) else None
+
+
 def get_status_color(status: str) -> str:
     """Get color for status using current theme."""
     return get_theme().color_for(status)

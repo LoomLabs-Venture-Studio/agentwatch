@@ -14,14 +14,33 @@ call is split across two events correlated by ``data.toolCallId``:
   failure, ``result.content`` on success
 
 So, like ``CodexParser``, calls are buffered by id until their completion
-arrives. Token usage is only written as session totals in
-``session.shutdown``, not per call, so actions carry no token counts.
+arrives.
+
+Token usage: 1.0.90 writes only session totals (``session.shutdown``,
+``session.usage_checkpoint``; see below). 1.0.103 (seen as
+``1.0.103-unstable`` builds, 2026-12) also writes one ``session.usage_record``
+per model call: ``data.usage`` with ``model``, ``inputTokens``,
+``outputTokens``, ``cacheReadTokens``, ``cacheWriteTokens``,
+``maxPromptTokens`` and ``accounting.usageId``. Each becomes a usage record
+action (``USAGE_RECORD``, like Codex ``token_count``); with them, the
+session totals are not read, so each call counts once. ``usage.cost`` is a
+premium-request multiplier, not dollars, and Copilot bills by subscription,
+so every action is ``unpriced``: cost shows as unknown, never $0.00.
+
+A log with no ``session.usage_record`` before its ``session.shutdown``
+(1.0.90) gets the shutdown's ``modelMetrics.<model>.usage`` totals instead
+(same field names), one usage record per model, marked ``session_total``
+(no single call's context). Once a usage record was seen, shutdown totals are
+never read. A session still running (no shutdown yet) shows no tokens.
+ponytail: a resumed session can write a second shutdown; its per-model
+records share a message id, so the larger total counts (right if totals are
+cumulative, an undercount if they are per run; not verified).
 """
 
 from __future__ import annotations
 
 from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
-from .models import TURN_END, Action, ToolType
+from .models import TURN_END, USAGE_RECORD, Action, ToolType
 
 
 class CopilotParser:
@@ -31,8 +50,15 @@ class CopilotParser:
         self.session_id = session_id
         self._pending: dict[str, Action] = {}
         self._replied = False  # this model turn's assistant.message asked for no tools
+        self._per_call_usage = False  # a session.usage_record was seen
 
     def parse_line(self, entry: dict) -> list[Action]:
+        actions = self._parse(entry)
+        for action in actions:
+            action.unpriced = True  # see the module docstring
+        return actions
+
+    def _parse(self, entry: dict) -> list[Action]:
         event_type = entry.get("type")
         data = entry.get("data")
         if not isinstance(data, dict):
@@ -72,6 +98,14 @@ class CopilotParser:
                 session_id=self.session_id,
                 turn_end=True,
             )] if replied else []
+
+        if event_type == "session.usage_record":
+            self._per_call_usage = True
+            usage = _usage_record(entry, data.get("usage"), self.session_id)
+            return [usage] if usage is not None else []
+
+        if event_type == "session.shutdown" and not self._per_call_usage:
+            return self._shutdown_totals(entry, data)
 
         call_id = data.get("toolCallId")
         if event_type == "tool.execution_start" and call_id:
@@ -117,8 +151,65 @@ class CopilotParser:
 
         return []
 
+    def _shutdown_totals(self, entry: dict, data: dict) -> list[Action]:
+        """One session-total usage record per model in ``modelMetrics``."""
+        metrics = data.get("modelMetrics")
+        out = []
+        for model, per_model in metrics.items() if isinstance(metrics, dict) else ():
+            if not isinstance(per_model, dict) or not isinstance(model, str):
+                continue
+            usage = per_model.get("usage")
+            if isinstance(usage, dict):
+                usage = {**usage, "model": model}
+            action = _usage_record(entry, usage, self.session_id)
+            if action is not None:
+                action.message_id = f"copilot-shutdown:{model}"
+                action.session_total = True
+                out.append(action)
+        return out
+
     def flush(self) -> list[Action]:
         """Emit calls that never completed. Batch reads only, like CodexParser.flush()."""
         remaining = list(self._pending.values())
         self._pending.clear()
+        for action in remaining:
+            action.unpriced = True
         return remaining
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _usage_record(entry: dict, usage, session_id: str | None) -> Action | None:
+    """Usage from a ``session.usage_record``'s ``data.usage`` (one model call)
+    or a shutdown's ``modelMetrics.<model>.usage`` (same field names)."""
+    if not isinstance(usage, dict):
+        return None
+    cache_read = _count(usage.get("cacheReadTokens"))
+    cache_write = _count(usage.get("cacheWriteTokens"))
+    # inputTokens includes both cache parts: a real 1.0.103 shutdown's
+    # modelMetrics had inputTokens 2458223 = cache read 2273356 + cache write
+    # 184780 + tokenDetails.input 87. Keep fresh input only, as codex.py and
+    # cline.py do. outputTokens already includes reasoningTokens
+    # (tokenDetails.output == outputTokens).
+    tokens_in = max(_count(usage.get("inputTokens")) - cache_read - cache_write, 0)
+    model = usage.get("model")
+    accounting = usage.get("accounting")
+    usage_id = accounting.get("usageId") if isinstance(accounting, dict) else None
+    message_id = usage_id if isinstance(usage_id, str) and usage_id else entry.get("id")
+    return Action(
+        timestamp=_parse_timestamp(entry),
+        tool_name=USAGE_RECORD,
+        tool_type=ToolType.UNKNOWN,
+        success=True,
+        tokens_in=tokens_in,
+        tokens_out=_count(usage.get("outputTokens")),
+        cache_read_tokens=cache_read,
+        cache_creation_tokens=cache_write,
+        context_window=_count(usage.get("maxPromptTokens")),
+        model=model if isinstance(model, str) and model else None,
+        message_id=message_id if isinstance(message_id, str) and message_id else None,
+        session_id=session_id,
+        raw=entry,
+    )
