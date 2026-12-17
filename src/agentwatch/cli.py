@@ -95,11 +95,16 @@ def _export_siem_log(
                 report_type, score, len(warnings), security_stats=security_stats,
                 security_status=security_status,
             )
+        error = siem.error
     except SiemExportError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
     except OSError as exc:
-        _write_failed("--siem-log", siem_log, exc)
+        error = exc
+    if error is not None:
+        # Checked at startup, so the disk filled or the path went away since:
+        # say so once, and keep the report and exit code (SIEM is a side copy).
+        click.echo(f"agentwatch: SIEM log write failed: {error.strerror or error}", err=True)
 
 
 def _check_siem_log(siem_log: Path | None) -> None:
@@ -109,7 +114,8 @@ def _check_siem_log(siem_log: Path | None) -> None:
     append-mode open as the export itself are tried: a missing `siem` extra
     exits 1 (as `_export_siem_log` always has), an unwritable path exits 2,
     the usage-error code. The live `watch`/`watch-all` export only reported
-    these in a toast, which `--headless` never shows.
+    these in a toast, which `--headless` never shows. A write that fails
+    later (a full disk) is reported once and does not stop the run.
     """
     if siem_log is None:
         return
@@ -619,7 +625,8 @@ def check(
         log, note = _default_log()
         if log is None:
             _no_data("No log files found. Specify a path with --log",
-                     _check_no_data_json if json_output else None, note)
+                     _check_no_data_json(security, no_suppress) if json_output else None,
+                     note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run checks over the whole session
@@ -636,7 +643,7 @@ def check(
 
     if len(buffer) == 0:
         _no_data("No actions found in log file",
-                 _check_no_data_json if json_output else None, note)
+                 _check_no_data_json(security, no_suppress) if json_output else None, note)
     ledger_summary = _ledger_summary(log, actions)  # informational: never scored
 
     # Suppressed security findings stay in the output but are not scored.
@@ -921,23 +928,38 @@ def _no_data(message: str, json_payload=None, note: str | None = None) -> NoRetu
     sys.exit(EXIT_NO_DATA)
 
 
-def _check_no_data_json(message: str, note: str | None) -> dict:
-    """`check --json` keys for an empty scan. Scores are null, not the
-    100 an empty scan would compute, and `error` says why (the wording
-    `visual` already uses)."""
-    buffer = ActionBuffer()
-    output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
-                         buffer, note)
-    output.update(overall_score=None, status=None, categories={}, efficiency=None,
-                  ledger_summary=None, error=message)
-    return output
+def _empty_suppressions_json(no_suppress: bool) -> dict:
+    """The `suppressions` block of a scan that suppressed nothing."""
+    from agentwatch import suppress
+
+    return _suppressions_json(suppress.Suppressions(enabled=not no_suppress),
+                              suppress.unsuppressed([]))
 
 
-def _security_no_data_json(message: str, note: str | None) -> dict:
+def _check_no_data_json(security: bool, no_suppress: bool):
+    """`check --json` keys for an empty scan (a payload for _no_data). Scores
+    are null, not the 100 an empty scan would compute, and `error` says why
+    (the wording `visual` already uses); --security adds `suppressions`."""
+    def payload(message: str, note: str | None) -> dict:
+        buffer = ActionBuffer()
+        output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
+                             buffer, note)
+        output.update(overall_score=None, status=None, categories={}, efficiency=None,
+                      ledger_summary=None, error=message)
+        if security:
+            output["suppressions"] = _empty_suppressions_json(no_suppress)
+        return output
+    return payload
+
+
+def _security_no_data_json(no_suppress: bool):
     """`security-scan --json` keys for an empty scan; see _check_no_data_json."""
-    output = _security_json([], ActionBuffer(), note)
-    output.update(security_score=None, status=None, error=message)
-    return output
+    def payload(message: str, note: str | None) -> dict:
+        output = _security_json([], ActionBuffer(), note)
+        output.update(security_score=None, status=None, error=message,
+                      suppressions=_empty_suppressions_json(no_suppress))
+        return output
+    return payload
 
 
 def _check_webhook(ctx, param, value: str | None) -> str | None:
@@ -1966,7 +1988,7 @@ def security_scan(
         log, note = _default_log()
         if log is None:
             _no_data("No log files found. Specify a path with --log",
-                     _security_no_data_json if json_output else None, note)
+                     _security_no_data_json(no_suppress) if json_output else None, note)
         click.echo(f"Using log: {log}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
@@ -1982,7 +2004,7 @@ def security_scan(
 
     if len(buffer) == 0:
         _no_data("No actions found in log file",
-                 _security_no_data_json if json_output else None, note)
+                 _security_no_data_json(no_suppress) if json_output else None, note)
 
     # Suppressed findings stay in the output but are not scored.
     supp, outcome = _suppress_step(log, actions, all_warnings, no_suppress)

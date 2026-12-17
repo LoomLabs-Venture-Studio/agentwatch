@@ -328,7 +328,9 @@ can tell a missing log from a warning; `subagents` exits 3 only when no log is
 found. Exit 1 also means a file they can open but can't parse or don't
 recognize as an agent log, such as a text file. A `--log` file that doesn't
 exist or can't be read is a usage error and exits 2, and so is a `--siem-log`
-file that can't be written (checked before the scan starts).
+or `--audit-log` file that can't be written (checked before the scan starts).
+If a `--siem-log` write fails later, for example on a full disk, AgentWatch
+says so in one line and the report and exit code stay the same.
 
 ```yaml
 - name: Check the agent's session

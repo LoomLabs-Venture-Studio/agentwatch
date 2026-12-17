@@ -251,7 +251,7 @@ class TestPerAgentFailureModes:
             app.refresh_ui()
             app.refresh_ui()
         err = capfd.readouterr().err
-        assert err.count("agentwatch: SIEM export failed:") == 1
+        assert err.count("agentwatch: SIEM log write failed:") == 1
         assert "No space left on device" in err
 
     async def test_llm_unavailable_notifies_once_per_agent(self, tmp_path, monkeypatch):

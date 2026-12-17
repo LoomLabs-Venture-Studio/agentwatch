@@ -84,14 +84,13 @@ def _strict_json(text: str) -> dict:
     return json.loads(text, parse_constant=refuse)
 
 
-def _scan_keys(command: list[str]) -> set[str]:
-    """Top-level JSON keys of a real (non-empty) scan."""
+def _real_scan(command: list[str]) -> dict:
+    """The JSON of a real (non-empty) scan."""
     r = CliRunner().invoke(cli, [*command, "--log", str(CLEAN), "--json"])
     assert r.exit_code in (0, 1, 2), r.output
-    return set(_strict_json(r.stdout))
+    return _strict_json(r.stdout)
 
 
-# check --security --json adds `suppressions` on a real scan; not for nothing.
 _JSON_COMMANDS = [["check"], ["check", "--security"], ["security-scan"]]
 
 
@@ -105,7 +104,13 @@ def test_json_empty_log_prints_json_and_exits_3(empty_log, command):
     assert out["warnings"] == [] and out["status"] is None
     score = "security_score" if command == ["security-scan"] else "overall_score"
     assert out[score] is None  # not the 100 an empty scan would compute
-    assert set(out) == (_scan_keys(command) - {"suppressions"}) | {"error"}
+    real = _real_scan(command)
+    assert set(out) == set(real) | {"error"}  # every key of a real scan
+    if "suppressions" in real:  # security-scan, check --security
+        assert set(out["suppressions"]) == set(real["suppressions"])
+        assert out["suppressions"]["enabled"] is True
+        assert out["suppressions"]["suppressed"] == 0
+        assert out["suppressions"]["floor"] is None
 
 
 @pytest.mark.parametrize("command", _JSON_COMMANDS, ids=" ".join)
@@ -114,6 +119,13 @@ def test_json_no_log_prints_json_and_exits_3(empty_home, command):
     assert r.exit_code == EXIT_NO_DATA, r.output
     out = _strict_json(r.stdout)
     assert out["error"].startswith("No log files found")
+
+
+def test_json_empty_log_no_suppress_marks_suppressions_off(empty_log):
+    r = CliRunner().invoke(cli, ["security-scan", "--no-suppress", "--json",
+                                 "--log", str(empty_log)])
+    assert r.exit_code == EXIT_NO_DATA
+    assert _strict_json(r.stdout)["suppressions"]["enabled"] is False
 
 
 def test_agentguard_scan_json_empty_log_prints_json(empty_log):

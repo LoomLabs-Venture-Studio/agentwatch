@@ -94,9 +94,10 @@ def test_missing_siem_extra_fails_fast_exit_1(no_agents, monkeypatch, no_siem_ex
 
 
 @pytest.mark.usefixtures("needs_siem")
-def test_export_backstop_on_oserror(monkeypatch, tmp_path):
-    """A path that passes the startup check but fails at export (it vanished,
-    disk full) is still one line, exit 2."""
+def test_export_open_failure_keeps_report_and_exit(monkeypatch, tmp_path):
+    """A path that passes the startup check but can't be opened at export (it
+    went away since): one line, and the report and exit code as if SIEM were
+    off."""
     import agentwatch.cli as cli_mod
 
     calls = {"n": 0}
@@ -108,11 +109,72 @@ def test_export_backstop_on_oserror(monkeypatch, tmp_path):
             raise PermissionError(13, "Permission denied")
         return real(*args, **kwargs)
 
+    plain = CliRunner().invoke(cli, ["security-scan", "--log", str(CLEAN)])
     monkeypatch.setattr(cli_mod, "SiemLogger", flaky)
     siem = tmp_path / "siem.jsonl"
     r = CliRunner().invoke(cli, ["security-scan", "--log", str(CLEAN), "--siem-log", str(siem)])
-    assert r.exit_code == 2, r.output
-    assert r.stderr.strip() == f"Error: cannot write --siem-log {siem}: Permission denied"
+    assert r.exit_code == plain.exit_code, r.output
+    assert r.stdout == plain.stdout
+    assert r.stderr.strip() == "agentwatch: SIEM log write failed: Permission denied"
+
+
+_DEV_FULL = Path("/dev/full")
+needs_dev_full = pytest.mark.skipif(not _DEV_FULL.exists(), reason="no /dev/full")
+
+
+@needs_dev_full
+@pytest.mark.usefixtures("needs_siem")
+@pytest.mark.parametrize("command", [
+    ["check", "--log", str(CLEAN)],
+    ["check", "--security", "--log", str(CLEAN)],
+    ["security-scan", "--log", str(CLEAN)],
+    ["security-scan", "--json", "--log", str(CLEAN)],
+], ids=" ".join)
+def test_full_disk_siem_log_one_line_report_unchanged(command):
+    plain = CliRunner().invoke(cli, command)
+    r = CliRunner().invoke(cli, [*command, "--siem-log", str(_DEV_FULL)])
+    assert r.exit_code == plain.exit_code, r.output
+    assert r.stdout == plain.stdout  # the full report, as if SIEM were off
+    assert "Traceback" not in r.stderr and "Logging error" not in r.stderr
+    assert r.stderr.count("agentwatch: SIEM log write failed:") == 1
+    assert "No space left on device" in r.stderr
+
+
+@needs_dev_full
+@pytest.mark.usefixtures("needs_siem")
+def test_full_disk_siem_logger_never_raises(capfd):
+    from agentwatch.detectors.base import Category, Severity, Warning
+    from agentwatch.siem import SiemLogger
+
+    w = Warning(category=Category.CREDENTIAL, severity=Severity.HIGH,
+                signal="credential_access", message="x")
+    siem = SiemLogger(_DEV_FULL)
+    siem.log_warning(w)
+    siem.log_warning(w)
+    siem.close()  # the final flush fails too: kept, not raised
+    assert siem.error is not None and siem.error.errno == 28
+    assert capfd.readouterr().err == ""  # no `--- Logging error ---` dump
+
+
+@needs_dev_full
+@pytest.mark.usefixtures("needs_siem")
+def test_full_disk_live_exporter_reports_once_and_closes(capfd):
+    """watch-all --headless closes every SIEM exporter on unmount (Ctrl+C); a
+    failed final flush used to raise there (traceback, exit 1)."""
+    from agentwatch.detectors.base import Category, Severity, Warning
+    from agentwatch.ui.live_integrations import LiveSiemExporter
+
+    def warning(signal):
+        return Warning(category=Category.CREDENTIAL, severity=Severity.HIGH,
+                       signal=signal, message=signal)
+
+    exporter = LiveSiemExporter(_DEV_FULL, agent_type="claude-code")
+    first = exporter.export_new([warning("a")])
+    assert first is not None and "No space left on device" in first
+    assert exporter.export_new([warning("b")]) is None  # reported once
+    exporter.close()  # must not raise
+    err = capfd.readouterr().err
+    assert "Traceback" not in err and "Logging error" not in err
 
 
 @pytest.mark.usefixtures("needs_siem")

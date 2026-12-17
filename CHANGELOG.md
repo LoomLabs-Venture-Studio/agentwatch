@@ -94,6 +94,13 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- A `--siem-log` write that fails after the startup check (a full disk, `/dev/full`) no
+  longer prints Python logging tracebacks or stops `check`/`security-scan` before the
+  report: one `agentwatch: SIEM log write failed: <reason>` line, and the report and exit
+  code are the same as without `--siem-log`. In `watch-all --headless` the line is printed
+  once per session, and Ctrl+C no longer crashes (exit 1) on closing the SIEM log.
+  The no-data JSON of `security-scan --json` and `check --security --json` now has the
+  `suppressions` block too (nothing suppressed), so its keys match a real scan.
 - `security-scan --audit-log` (and agentguard's `scan`) checks the file before the scan, like
   `--siem-log`: one `Error: cannot write --audit-log ...` line and exit 2 when it can't be
   written, instead of a `FileExistsError`/`PermissionError` traceback after the scan.

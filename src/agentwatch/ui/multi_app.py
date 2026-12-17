@@ -1871,7 +1871,7 @@ class MultiAgentWatchApp(App):
             if error:
                 label = self._agent_label(agent_data)
                 if self.is_headless:  # no toast is ever shown headless
-                    print(f"agentwatch: SIEM export failed: [{label}] {error}",
+                    print(f"agentwatch: SIEM log write failed: [{label}] {error}",
                           file=sys.__stderr__, flush=True)
                 self.notify(
                     f"[{label}] {error}", title="SIEM export failed", severity="error", timeout=10
