@@ -121,6 +121,9 @@ class Action:
     completed_at: datetime | None = None  # when the merged tool result was logged
     # The agent finished its turn here and waits for the user (see turn_ended).
     turn_end: bool = False
+    # Usage summed over many API calls (Copilot CLI 1.0.90's session.shutdown
+    # totals): counted in totals, but not one call's prompt (context_tokens).
+    session_total: bool = False
 
     # Security-relevant fields
     incoming_message: str | None = None  # For prompt injection detection
@@ -246,7 +249,10 @@ class SessionStats:
 
 def context_tokens(action: Action) -> int:
     """The context window fill of the API call *action* reports: its whole
-    prompt (fresh input + cache written + cache read). 0 = no usage."""
+    prompt (fresh input + cache written + cache read). 0 = no usage, or a
+    session total (no single call's prompt)."""
+    if action.session_total:
+        return 0
     return action.tokens_in + action.cache_creation_tokens + action.cache_read_tokens
 
 

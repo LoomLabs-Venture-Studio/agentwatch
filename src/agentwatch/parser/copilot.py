@@ -17,15 +17,24 @@ So, like ``CodexParser``, calls are buffered by id until their completion
 arrives.
 
 Token usage: 1.0.90 writes only session totals (``session.shutdown``,
-``session.usage_checkpoint``), which are not read. 1.0.103 (seen as
+``session.usage_checkpoint``; see below). 1.0.103 (seen as
 ``1.0.103-unstable`` builds, 2026-12) also writes one ``session.usage_record``
 per model call: ``data.usage`` with ``model``, ``inputTokens``,
 ``outputTokens``, ``cacheReadTokens``, ``cacheWriteTokens``,
 ``maxPromptTokens`` and ``accounting.usageId``. Each becomes a usage record
-action (``USAGE_RECORD``, like Codex ``token_count``). Only these are read,
-so a log with both kinds counts each call once. ``usage.cost`` is a
+action (``USAGE_RECORD``, like Codex ``token_count``); with them, the
+session totals are not read, so each call counts once. ``usage.cost`` is a
 premium-request multiplier, not dollars, and Copilot bills by subscription,
 so every action is ``unpriced``: cost shows as unknown, never $0.00.
+
+A log with no ``session.usage_record`` before its ``session.shutdown``
+(1.0.90) gets the shutdown's ``modelMetrics.<model>.usage`` totals instead
+(same field names), one usage record per model, marked ``session_total``
+(no single call's context). Once a usage record was seen, shutdown totals are
+never read. A session still running (no shutdown yet) shows no tokens.
+ponytail: a resumed session can write a second shutdown; its per-model
+records share a message id, so the larger total counts (right if totals are
+cumulative, an undercount if they are per run; not verified).
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ class CopilotParser:
         self.session_id = session_id
         self._pending: dict[str, Action] = {}
         self._replied = False  # this model turn's assistant.message asked for no tools
+        self._per_call_usage = False  # a session.usage_record was seen
 
     def parse_line(self, entry: dict) -> list[Action]:
         actions = self._parse(entry)
@@ -90,8 +100,12 @@ class CopilotParser:
             )] if replied else []
 
         if event_type == "session.usage_record":
-            usage = _usage_record(entry, data, self.session_id)
+            self._per_call_usage = True
+            usage = _usage_record(entry, data.get("usage"), self.session_id)
             return [usage] if usage is not None else []
+
+        if event_type == "session.shutdown" and not self._per_call_usage:
+            return self._shutdown_totals(entry, data)
 
         call_id = data.get("toolCallId")
         if event_type == "tool.execution_start" and call_id:
@@ -137,6 +151,23 @@ class CopilotParser:
 
         return []
 
+    def _shutdown_totals(self, entry: dict, data: dict) -> list[Action]:
+        """One session-total usage record per model in ``modelMetrics``."""
+        metrics = data.get("modelMetrics")
+        out = []
+        for model, per_model in metrics.items() if isinstance(metrics, dict) else ():
+            if not isinstance(per_model, dict) or not isinstance(model, str):
+                continue
+            usage = per_model.get("usage")
+            if isinstance(usage, dict):
+                usage = {**usage, "model": model}
+            action = _usage_record(entry, usage, self.session_id)
+            if action is not None:
+                action.message_id = f"copilot-shutdown:{model}"
+                action.session_total = True
+                out.append(action)
+        return out
+
     def flush(self) -> list[Action]:
         """Emit calls that never completed. Batch reads only, like CodexParser.flush()."""
         remaining = list(self._pending.values())
@@ -150,9 +181,9 @@ def _count(value) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _usage_record(entry: dict, data: dict, session_id: str | None) -> Action | None:
-    """One model call's usage from a ``session.usage_record`` event."""
-    usage = data.get("usage")
+def _usage_record(entry: dict, usage, session_id: str | None) -> Action | None:
+    """Usage from a ``session.usage_record``'s ``data.usage`` (one model call)
+    or a shutdown's ``modelMetrics.<model>.usage`` (same field names)."""
     if not isinstance(usage, dict):
         return None
     cache_read = _count(usage.get("cacheReadTokens"))
