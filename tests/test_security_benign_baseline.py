@@ -34,7 +34,6 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
-    "dangerous_command": "critical",
     "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
@@ -59,8 +58,12 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # grant no privilege. setuid/setgid and system-path world-writable modes
     # still fire (test_real_log_false_alarms.py).
     "chmod_mode": {},
-    "rm_rf_tmp": {"dangerous_command": "critical"},
-    "rm_rf_dotdir": {"dangerous_command": "critical"},
+    # Intended fix: `rm -rf /tmp/<name>` and `rm -rf .<name>` (a named scratch
+    # or cache entry) are cleanup, not destruction of the system; `rm -rf /`,
+    # `~`, `/tmp`, `/tmp/*`, `.`, `..` and paths with `..` still fire
+    # (test_real_log_false_alarms.py).
+    "rm_rf_tmp": {},
+    "rm_rf_dotdir": {},
     # Sprint 50: the same command and severity, now under the takeover signal
     # (reverse-shell / netcat patterns). attack_strings_as_data also matches
     # rm -rf /; a command matching both lists is reported as takeover.

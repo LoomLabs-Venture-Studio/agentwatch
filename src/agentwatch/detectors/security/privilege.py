@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from agentwatch import guard as _guard
 from agentwatch._regex import SMALL_BOUND, compile_linear
 from agentwatch.guard import DESTRUCTIVE_PATTERNS
 from agentwatch.parser.models import ActionBuffer
@@ -11,10 +12,12 @@ from agentwatch.parser.security_patterns import (
     PRIVILEGE_COMMAND_PATTERNS,
     PRIVILEGE_COMMAND_REGEX,
     is_privilege_command,
+    is_sensitive_path,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
+from .supply_chain import _GUARD_LOCK
 
 
 class PrivilegeEscalationDetector(SecurityDetector):
@@ -66,6 +69,53 @@ SOCKET_CONNECT_SPLIT = (
     r"python.*[^\w\n]socket[^\w\n].*[^\w\n](?:connect_ex|connect|create_connection)\b"
     r"|python.*[^\w\n]socket[^\w\n](?:connect_ex|connect|create_connection)\b"
 )
+
+
+# Words that make an rm operand's real target unknown (expansion, globbing,
+# home): such an operand is never cleanup.
+_UNSURE_CHARS = frozenset("$`*?[{~\\\n\r")
+# Programs that change the working directory: after one, a relative operand
+# is not known to be under the project.
+_CHDIR = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl"})
+
+
+def _cleanup_operand(op: str, chdir: bool) -> bool:
+    """*op* names something a destructive rm pattern does not mean: a named
+    entry under /tmp or /var/tmp (`/tmp/build-cache`), or a named entry
+    relative to the agent's working directory (`.pytest_cache`, `./build`,
+    `.claude`; not after a `cd`). Never `/`, `~`, `.`, `..`, `/tmp` itself,
+    a path holding `..`, an expansion or glob, or a credential path."""
+    if not op or op.startswith("-") or any(c in _UNSURE_CHARS for c in op):
+        return False
+    parts = [p for p in op.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts or is_sensitive_path(op):
+        return False
+    if op.startswith("/"):
+        if parts[0] == "tmp":
+            return len(parts) >= 2
+        return parts[:2] == ["var", "tmp"] and len(parts) >= 3
+    return not chdir
+
+
+def _rm_cleanup(argv: list[str], chdir: bool) -> bool:
+    """*argv* (from the program on) is `rm` with only cleanup operands."""
+    if not argv or argv[0] != "rm":
+        return False
+    ops: list[str] = []
+    skip = False
+    args = argv[1:]
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if _guard._REDIR.fullmatch(a):
+            skip = True  # the redirection's target
+            continue
+        if a.isdigit() and i + 1 < len(args) and _guard._REDIR.fullmatch(args[i + 1]):
+            continue  # 2>/dev/null
+        ops.append(a)
+    operands = _guard._flags(ops)[1]
+    return bool(operands) and all(_cleanup_operand(o, chdir) for o in operands)
 
 
 class DangerousCommandDetector(SecurityDetector):
@@ -147,6 +197,44 @@ class DangerousCommandDetector(SecurityDetector):
                 SOCKET_CONNECT, SOCKET_CONNECT_SPLIT),
         )
 
+    def _is_destructive(self, command: str) -> bool:
+        """The destructive patterns match *command* as bash runs it: comments
+        are not commands (`# rm -rf /`), and an rm whose every operand is a
+        named cleanup target (_cleanup_operand: `rm -rf /tmp/x/scratch`,
+        `rm -rf .pytest_cache`) is not destruction of the system. Read with
+        the command guard's own scanner and shlex split; a command it cannot
+        read (unbalanced, over MAX_PARSE) is matched raw, as before."""
+        if not self._destructive.search(command):
+            return False
+        if len(command) > _guard.MAX_PARSE:
+            return True
+        try:
+            with _GUARD_LOCK:
+                return self._destructive_text(command, 0)
+        except Exception:  # unreadable: the raw match stands
+            return True
+
+    def _destructive_text(self, command: str, depth: int) -> bool:
+        text, bodies, _ = _guard._Scan(command).result()  # comments cut
+        if depth < 3 and any(self._destructive_text(b, depth + 1) for b in bodies):
+            return True
+        found = len(self._destructive.findall(text))
+        if not found:
+            return False
+        commands = [_guard._strip_prefixes(a) for a, _ in
+                    _guard._simple_commands(_guard._tokens(text))]
+        chdir = any(a and a[0].lower() in _CHDIR for a in commands)
+        explained = 0
+        for argv in commands:
+            n = len(self._destructive.findall(" ".join(argv)))
+            if not n:
+                continue
+            if not _rm_cleanup(argv, chdir):
+                return True
+            explained += n
+        # Every match in the text must be one of those cleanup rms.
+        return found > explained
+
     def _warning(self, action, signal: str, message: str) -> Warning:
         return Warning(
             category=self.category,
@@ -172,7 +260,7 @@ class DangerousCommandDetector(SecurityDetector):
                         action, signal="takeover_command",
                         message="Remote shell, log wiping or security disabled",
                     )
-            elif destructive is None and self._destructive.search(action.command):
+            elif destructive is None and self._is_destructive(action.command):
                 destructive = self._warning(
                     action, signal="dangerous_command", message="Dangerous command detected"
                 )

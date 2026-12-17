@@ -94,6 +94,13 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `dangerous_command` no longer fires on shell comments or named scratch cleanup. The
+  destructive patterns are matched on the command as bash runs it (the command guard's own
+  scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose every operand
+  is a named entry under `/tmp` or `/var/tmp` (`rm -rf /tmp/build-cache`) or relative to the
+  working directory (`rm -rf .pytest_cache`, `./build`; not after a `cd`) is cleanup.
+  `/`, `~`, `/tmp` itself, `/tmp/*`, `.`, `..`, paths with `..`, globs, expansions and
+  credential paths (`.env`) still fire; a command the scanner cannot read is matched raw.
 - `skill_install` no longer fires on prose. The rule (`skill.*install`, `molthub.*install`,
   `clawdhub.*install`, `moltbot.*add.*skill`, `clawdbot.*add.*skill` over the raw command)
   now also needs an install command read as shell words (quoted text and data heredocs left

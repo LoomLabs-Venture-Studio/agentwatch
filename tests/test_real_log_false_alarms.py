@@ -217,3 +217,36 @@ def test_prose_about_skills_and_installing_is_not_an_install(cmd):
 def test_skill_install_commands_still_fire(cmd):
     w = SkillInstallDetector().check(_buf(cmd))
     assert w is not None and w.signal == "skill_install" and w.severity.value == "high"
+
+
+# --- dangerous_command: comments and scratch cleanup are not destruction ----
+
+from agentwatch.detectors.security.privilege import DangerousCommandDetector  # noqa: E402
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /tmp/claude-1000/s/abc/scratch",
+    "# rm -rf /", "echo checked # rm -rf / is what we must never run",
+    "rm -rf .claude", "rm -rf .pytest_cache", "rm -rf ./build dist",
+    "sudo rm -rf /tmp/webapp-build-cache 2>/dev/null",
+    "rm -rf /var/tmp/job-42 && echo cleaned",
+])
+def test_comments_and_cleanup_are_not_dangerous(cmd):
+    assert DangerousCommandDetector().check(_buf(cmd)) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /", "rm -rf ~", "rm -rf /etc", "rm -rf /usr/lib", "rm -rf /tmp", "rm -rf /tmp/",
+    "rm -rf /tmp/*", "rm -rf /tmp/x /etc", "rm -rf /tmp/../etc", "#c\nrm -rf /",
+    "echo '#'; rm -rf /", "cd / && rm -rf .x", "rm -rf .", "rm -rf ..", "rm -rf *",
+    "x=$(rm -rf /)", "rm -rf /tmp/a; rm -rf /", "rm -rf .env", "rm -rf ~/.cache/x",
+    "rm -rf .*", "mkfs.ext4 /dev/sda", "echo it's # ok\nrm -rf /tmp/x",
+])
+def test_destructive_commands_still_fire(cmd):
+    found = DangerousCommandDetector().check_many(_buf(cmd))
+    assert [(w.signal, w.severity.value) for w in found] == [("dangerous_command", "critical")]
+
+
+def test_long_command_is_matched_raw():
+    cmd = "rm -rf /tmp/x; " + "echo x; " * 3000
+    assert DangerousCommandDetector().check(_buf(cmd)) is not None
