@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `report` counts a Claude Code subagent log in the session that started it, its cost kept
+  there (`Sessions` said 39 for 1 session + 38 subagents, `stats --all` 32). History now
+  stores a subagent log under its parent session's id (was `agent-<id>`); schema 4 marks
+  rows stored the old way for a re-read on the next sync. Error-type session counts
+  follow the same rule (sweep D).
 - `stats --blocks --format json` prints JSON (it printed the text table; `--json` already
   worked). `--blocks --format csv` is a usage error, like `--burn` with csv (sweep D C2).
 - `tools` and `ledger` text output say their times are UTC (`Span: ... UTC`, `Calls (times

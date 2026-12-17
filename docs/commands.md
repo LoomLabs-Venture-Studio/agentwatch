@@ -254,6 +254,10 @@ agentwatch report
 agentwatch report --days 30
 ```
 
+A Claude Code subagent's log counts in the session that started it, cost
+included, not as a session of its own. The first run reads every log, which can
+take a minute; on a terminal it shows `reading N logs...` while it does.
+
 ### stats
 
 Claude Code token use, broken down by tool and by kind of command.

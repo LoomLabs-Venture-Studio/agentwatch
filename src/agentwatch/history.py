@@ -120,6 +120,10 @@ _MIGRATIONS: list[list[str]] = [[
         size INTEGER NOT NULL,
         mtime_ns INTEGER NOT NULL
     )""",
+], [
+    # A Claude Code subagent log is now stored under its parent session's id
+    # (it was `agent-<id>`): re-read those rows on the next sync.
+    "UPDATE sessions SET size = -1 WHERE agent = 'claude-code' AND session_id LIKE 'agent-%'",
 ]]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
