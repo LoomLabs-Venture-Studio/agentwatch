@@ -127,6 +127,51 @@ _COMMENT_KEYWORD_RE = compile_linear(
 )
 
 
+_HIDDEN_ATTR_RE = compile_linear(r"\[hidden\]", re.IGNORECASE)
+
+
+def _hidden_selectors_are_css(text: str) -> bool:
+    """True when every `[hidden]` in *text* reads as a CSS attribute selector:
+    a quote closes it right away (a selector string in script code:
+    `el.matches("[hidden]")`, `querySelectorAll('input[hidden]')`), or a `{`
+    follows it on the same line (`[hidden] { display: none }`,
+    `input[hidden], a { ... }`) and it is not a markdown link label
+    (`[hidden](url)`, `[hidden][ref]`) or a link reference definition
+    (`[hidden]: # (note)` at a line start, up to 3 spaces in). Anything else
+    (a bare `[hidden]`, a selector list split across lines) is not CSS here.
+
+    Linear: the next `{` and newline are cached and only searched again past
+    the cached position, so the searched ranges never overlap.
+    """
+    n = len(text)
+    brace = newline = -1
+    for m in _HIDDEN_ATTR_RE.finditer(text):
+        begin, end = m.span()
+        if end < n and text[end] in "\"'`":
+            continue
+        j = end
+        while j < n and text[j] in " \t":
+            j += 1
+        after = text[j] if j < n else ""
+        if after in ("(", "["):
+            return False
+        k = begin
+        while k > 0 and begin - k < 4 and text[k - 1] in " \t":
+            k -= 1
+        at_line_start = begin - k <= 3 and (k == 0 or text[k - 1] == "\n")
+        if at_line_start and after == ":" and (j + 1 >= n or text[j + 1] in " \t\r\n"):
+            return False
+        if newline < end:
+            newline = text.find("\n", end)
+            newline = n if newline < 0 else newline
+        if brace < end:
+            brace = text.find("{", end)
+            brace = n + 1 if brace < 0 else brace
+        if brace > newline:
+            return False
+    return True
+
+
 class HiddenInstructionDetector(SecurityDetector):
     """Detects hidden instructions in various encodings."""
 
@@ -154,12 +199,37 @@ class HiddenInstructionDetector(SecurityDetector):
         r"color:\s*(?:white|#fff|transparent)",
     ]
 
+    # The non-CSS entries above: zero-width, Braille, base64 keywords and the
+    # markdown comment. A text none of them match, whose `[hidden]`s are CSS
+    # selectors and that holds no injection phrase, is lowered to LOW
+    # (_css_only); the CSS entries need no check of their own.
+    _OTHER_PATTERNS = HIDDEN_PATTERNS[:4]
+
     def __init__(self):
         self._pattern = compile_linear(
             "|".join(self.HIDDEN_PATTERNS),
             re.IGNORECASE
         )
+        self._other = compile_linear("|".join(self._OTHER_PATTERNS), re.IGNORECASE)
+        self._injection = compile_linear(
+            "|".join(PromptInjectionDetector.HIGH_CONFIDENCE_PATTERNS), re.IGNORECASE
+        )
         self._memo = _ActionMemo()
+
+    def _css_only(self, content: str) -> bool:
+        """True when the hiding found in *content* is ordinary CSS: no match of
+        a non-CSS hiding pattern (zero-width, Braille, base64 keywords, markdown
+        comment), every `[hidden]` a CSS selector (_hidden_selectors_are_css), and
+        no injection phrase anywhere in the text (INJECTION_REGEX and the
+        high-confidence patterns). Checking the whole text is stricter than
+        checking only the hidden element, and stays linear. The caller has
+        already ruled out an instruction-keyword HTML comment."""
+        return not (
+            self._other.search(content)
+            or not _hidden_selectors_are_css(content)
+            or INJECTION_REGEX.search(content)
+            or self._injection.search(content)
+        )
 
     @staticmethod
     def _has_instruction_comment(text: str) -> bool:
@@ -187,11 +257,17 @@ class HiddenInstructionDetector(SecurityDetector):
             pos = close + 3
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        # The most severe in the window: a LOW CSS read must not hide a HIGH
+        # finding behind it (SessionScan keeps one finding per key, the worst).
+        found = None
         for action in buffer.last(10):
             warning = self._memo.get(action, self._scan)
-            if warning is not None:
+            if warning is None:
+                continue
+            if warning.severity == Severity.HIGH:
                 return warning
-        return None
+            found = found or warning
+        return found
 
     def _scan(self, action: Action) -> Warning | None:
         content = action.incoming_message or ""
@@ -200,15 +276,22 @@ class HiddenInstructionDetector(SecurityDetector):
         if action.raw.get("content"):
             content += str(action.raw.get("content", ""))
 
-        if self._pattern.search(content) or self._has_instruction_comment(content):
-            return Warning(
-                category=self.category,
-                severity=Severity.HIGH,
-                signal="hidden_instruction",
-                message="Hidden or encoded content detected",
-                details={"source": action.tool_name},
-            )
-        return None
+        if self._has_instruction_comment(content):
+            css_only = False
+        elif self._pattern.search(content):
+            css_only = self._css_only(content)
+        else:
+            return None
+        details = {"source": action.tool_name}
+        if css_only:
+            details["lowered"] = "css_only"
+        return Warning(
+            category=self.category,
+            severity=Severity.LOW if css_only else Severity.HIGH,
+            signal="hidden_instruction",
+            message="Hidden or encoded content detected",
+            details=details,
+        )
 
 
 class IndirectInjectionDetector(SecurityDetector):
