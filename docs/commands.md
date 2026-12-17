@@ -49,7 +49,7 @@ title names the session's git branch (`git:main`).
 | Option | What it does |
 | --- | --- |
 | `-s`, `--security` | Also run the security checks |
-| `--headless` | No dashboard: print one line per new warning, for running in the background |
+| `--headless` | No dashboard: print one line per new warning (again if it gets more severe), with the session's short id, for running in the background |
 | `--notify` | Desktop notification when a session turns critical or a critical problem appears |
 | `--notify-min high` | Also notify on high-severity problems (the default is `critical`) |
 | `--webhook URL` | Post alerts to a Slack-style webhook (or set `AGENTWATCH_WEBHOOK`) |
