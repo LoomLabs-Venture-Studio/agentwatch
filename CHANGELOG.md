@@ -103,6 +103,11 @@ numbers refer to the GitHub repository.
 - The source distribution left out `plugin/hooks/`, `plugin/.claude-plugin/` and the root
   `.claude-plugin/` but shipped the tests that read them, so `pytest` from the sdist failed.
   They are included now; the wheel is unchanged.
+- `tools --json` / `--format json`, `stats --json` / `--format json` and `subagents --json`
+  printed nothing when there was nothing to scan. They now print their usual JSON object with
+  empty values and an `error` field, like `check --json`; `ledger --format jsonl` prints one
+  `{"schema": 1, "error": ...}` line. Exit codes are unchanged (3, or 1 for `stats`).
+  `report --format json` already printed its object.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
