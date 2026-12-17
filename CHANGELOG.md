@@ -94,6 +94,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The `ascii` theme's CLI chrome is ASCII: `check`/`security-scan` banners (`=`), `ps` and
+  `detect` boxes (`+===+`), `stats` rules (`-`) and bars (`#.`), the `ps` team tree
+  (`|-- `) and `audit`'s severity and tip markers (`[!]`, `[i]`, `[TIP]`). `stats --burn`'s
+  summary lines use `:` instead of `—`. A warning's own message text is printed as the
+  detector wrote it (round-2 sweep L10).
 - `watch-all --headless` lines name their session by a short id after the project
   (`Claude Code · proj (7c76a1b2) [loop] ...`: the first 8 hex of the session's UUID, else
   its file stem or OpenCode session id), so several sessions in one project can be told

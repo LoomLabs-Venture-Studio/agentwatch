@@ -363,6 +363,17 @@ def _waste_line(waste: dict) -> str:
     return f"  Waste: {amount} on {n} finding{'s' if n != 1 else ''}{share}"
 
 
+def _rule(char: str = "═", width: int = 50) -> str:
+    """A horizontal line: `═` (`=`) or `─` (`-`) under the ascii theme."""
+    return ascii_safe(char, "-" if char == "─" else "=") * width
+
+
+def _box(edge: str, width: int = 50) -> str:
+    """A banner box's top or bottom edge (`+===+` under the ascii theme)."""
+    left, right = ("╔", "╗") if edge == "top" else ("╚", "╝")
+    return ascii_safe(left, "+") + _rule("═", width) + ascii_safe(right, "+")
+
+
 def print_health_report(
     report,
     security_mode: bool = False,
@@ -388,12 +399,12 @@ def print_health_report(
     Purely informational: not folded into `report.overall_score`.
     """
     click.echo()
-    click.echo("═" * 50)
+    click.echo(_rule())
     if security_mode:
         click.echo("  SECURITY REPORT")
     else:
         click.echo("  HEALTH REPORT")
-    click.echo("═" * 50)
+    click.echo(_rule())
     if note:
         click.echo(click.style(f"  Fallback: {note}", fg="yellow"))
     click.echo()
@@ -1319,9 +1330,9 @@ def ps(json_output: bool):
         return
 
     click.echo()
-    click.echo("╔══════════════════════════════════════════════════╗")
+    click.echo(_box("top"))
     click.echo("  ACTIVE AGENTS")
-    click.echo("╚══════════════════════════════════════════════════╝")
+    click.echo(_box("bottom"))
     click.echo()
 
     if not agents:
@@ -1368,9 +1379,9 @@ def detect(json_output: bool):
         return
 
     click.echo()
-    click.echo("╔══════════════════════════════════════════════════╗")
+    click.echo(_box("top"))
     click.echo("  AI IN USE ON THIS MACHINE")
-    click.echo("╚══════════════════════════════════════════════════╝")
+    click.echo(_box("bottom"))
     click.echo()
 
     all_domains = sum(len(d) for d in ai_detect.AI_PROVIDERS.values())
@@ -1737,7 +1748,7 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
                 prefix = ""
                 role = click.style("root", fg="green")
             else:
-                prefix = "  " * a.depth + "├── "
+                prefix = "  " * a.depth + ascii_safe("├── ", "|-- ")
                 role = click.style(f"L{a.depth}", fg="cyan")
 
             project = a.project_name or "---"
@@ -2083,9 +2094,9 @@ def security_scan(
         click.echo(json.dumps(output, indent=2))
     else:
         click.echo()
-        click.echo("═" * 50)
+        click.echo(_rule())
         click.echo("  SECURITY SCAN RESULTS")
-        click.echo("═" * 50)
+        click.echo(_rule())
         if note:
             click.echo(click.style(f"  Fallback: {note}", fg="yellow"))
         click.echo()
@@ -2336,9 +2347,9 @@ def stats(
 
 
 def _make_bar(fraction: float, width: int = 40) -> str:
-    """Render a unicode bar chart."""
+    """Render a unicode bar chart (`#` and `.` under the ascii theme)."""
     filled = int(fraction * width)
-    return "\u2588" * filled + "\u2591" * (width - filled)
+    return ascii_safe("\u2588", "#") * filled + ascii_safe("\u2591", ".") * (width - filled)
 
 
 def _fmt_tokens(n: int) -> str:
@@ -2375,7 +2386,7 @@ def _print_blocks(json_output: bool) -> None:
 
     click.echo()
     click.echo("  USAGE BLOCKS (5-hour windows, all projects, local time)")
-    click.echo("  " + "\u2500" * 96)
+    click.echo("  " + _rule("─", 96))
     click.echo(
         f"  {'Start':<17} {'Msgs':>5} {'Input':>10} {'Output':>10} {'Cache wr':>12}"
         f" {'Cache rd':>14} {'Total':>14} {'Cost':>9}  Models"
@@ -2406,7 +2417,7 @@ def _print_blocks(json_output: bool) -> None:
         return f"{m // 60}h {m % 60:02d}m"
 
     click.echo("  ACTIVE BLOCK *")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Started:   {local(active.start)}    Resets: "
         + click.style(active.end.astimezone().strftime("%H:%M"), bold=True)
@@ -2434,9 +2445,9 @@ def _print_stats_report(report) -> None:
     from agentwatch.cc_stats import ToolCategory
 
     click.echo()
-    click.echo("\u2554" + "\u2550" * 50 + "\u2557")
+    click.echo(_box("top"))
     click.echo("  TOKEN USAGE STATS")
-    click.echo("\u255a" + "\u2550" * 50 + "\u255d")
+    click.echo(_box("bottom"))
     click.echo()
 
     # Session info
@@ -2451,7 +2462,7 @@ def _print_stats_report(report) -> None:
     # Totals
     est_cost = report.totals.estimated_cost_usd()
     click.echo("  TOTALS")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Input:   {_fmt_tokens(report.totals.input_tokens):>12}"
         f"    Cache write: {_fmt_tokens(report.totals.cache_write_tokens):>12}"
@@ -2469,7 +2480,7 @@ def _print_stats_report(report) -> None:
     # Breakdown by tool
     if report.by_tool:
         click.echo("  BREAKDOWN BY TOOL")
-        click.echo("  " + "\u2500" * 50)
+        click.echo("  " + _rule("─"))
 
         total = report.totals.total_tokens or 1
         sorted_tools = sorted(
@@ -2499,7 +2510,7 @@ def _print_stats_report(report) -> None:
     # Bash sub-breakdown
     if report.by_bash_category:
         click.echo("  BASH COMMAND BREAKDOWN")
-        click.echo("  " + "\u2500" * 50)
+        click.echo("  " + _rule("─"))
 
         bash_total = sum(
             b.total_tokens for b in report.by_bash_category.values()
@@ -2522,7 +2533,7 @@ def _print_stats_report(report) -> None:
 
     # Cache efficiency
     click.echo("  CACHE EFFICIENCY")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     ratio = report.cache_hit_ratio
     click.echo(f"  Hit ratio: {ratio * 100:.1f}%  {_make_bar(ratio)}")
     click.echo()
@@ -2531,9 +2542,9 @@ def _print_stats_report(report) -> None:
 def _print_burn_report(report) -> None:
     """Print trivial vs substantive token burn analysis."""
     click.echo()
-    click.echo("\u2554" + "\u2550" * 50 + "\u2557")
+    click.echo(_box("top"))
     click.echo("  TOKEN BURN ANALYSIS")
-    click.echo("\u255a" + "\u2550" * 50 + "\u255d")
+    click.echo(_box("bottom"))
     click.echo()
 
     click.echo(f"  Project:  {report.project_name}")
@@ -2559,7 +2570,7 @@ def _print_burn_report(report) -> None:
         + click.style("TRIVIAL", fg="yellow", bold=True)
         + "  (commands you could run yourself)"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Calls: {triv.call_count:>6,}"
         f"    Tokens: {_fmt_tokens(triv.total_tokens):>12}"
@@ -2590,7 +2601,7 @@ def _print_burn_report(report) -> None:
         + click.style("SUBSTANTIVE", fg="green", bold=True)
         + "  (AI reasoning, code generation, search)"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Calls: {sub.call_count:>6,}"
         f"    Tokens: {_fmt_tokens(sub.total_tokens):>12}"
@@ -2604,7 +2615,7 @@ def _print_burn_report(report) -> None:
 
     # Verdict
     click.echo("  VERDICT")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     if triv_pct > 30:
         click.echo(
             "  "
@@ -2621,7 +2632,7 @@ def _print_burn_report(report) -> None:
         click.echo(
             "  "
             + click.style(
-                f"{triv_pct:.0f}% of tokens on trivial ops — room to improve.",
+                f"{triv_pct:.0f}% of tokens on trivial ops: room to improve.",
                 fg="yellow",
             )
         )
@@ -2629,7 +2640,7 @@ def _print_burn_report(report) -> None:
         click.echo(
             "  "
             + click.style(
-                f"Only {triv_pct:.0f}% trivial — good token efficiency.",
+                f"Only {triv_pct:.0f}% trivial: good token efficiency.",
                 fg="green",
             )
         )
@@ -2653,7 +2664,7 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
     click.echo(
         f"  TRIVIAL CALLS ({len(calls)})"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
 
     from agentwatch.detectors.security.secret_scanner import redact_truncate
 
@@ -3818,8 +3829,8 @@ def _print_audit_report(
         if not group:
             continue
         emoji = {
-            "CRITICAL": "\U0001f6a8", "HIGH": "\u26a0\ufe0f ", "MEDIUM": "\u2139\ufe0f ",
-            "LOW": "\u2139\ufe0f ",
+            "CRITICAL": ascii_safe("\U0001f6a8", "[!]"), "HIGH": ascii_safe("\u26a0\ufe0f ", "[!]"),
+            "MEDIUM": ascii_safe("\u2139\ufe0f ", "[i]"), "LOW": ascii_safe("\u2139\ufe0f ", "[i]"),
         }[label]
         click.echo(
             f"  {emoji} "
@@ -3868,9 +3879,8 @@ def _print_audit_report(
                     )
                 )
 
-            click.echo(
-                click.style(f"        \U0001f4a1 {f.remediation}", dim=True)
-            )
+            tip = ascii_safe("\U0001f4a1", "[TIP]")
+            click.echo(click.style(f"        {tip} {f.remediation}", dim=True))
             click.echo()
 
     # Summary: sessions with no findings
