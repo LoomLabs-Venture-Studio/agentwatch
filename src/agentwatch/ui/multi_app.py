@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -1869,6 +1870,9 @@ class MultiAgentWatchApp(App):
             error = siem_exporter.export_new(warnings, session_id=session_id)
             if error:
                 label = self._agent_label(agent_data)
+                if self.is_headless:  # no toast is ever shown headless
+                    print(f"agentwatch: SIEM export failed: [{label}] {error}",
+                          file=sys.__stderr__, flush=True)
                 self.notify(
                     f"[{label}] {error}", title="SIEM export failed", severity="error", timeout=10
                 )

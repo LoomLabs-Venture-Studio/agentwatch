@@ -94,6 +94,14 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `--siem-log` is checked before anything runs, in `check`, `security-scan`, `watch` and
+  `watch-all` (and agentguard's aliases): without the `siem` extra they stop with the
+  `pip install "agentwatch-monitor[siem]"` message and exit 1; a file that can't be written
+  stops with one `Error: cannot write --siem-log ...` line and exit 2, the usage-error code.
+  `watch-all --headless` used to run on, writing no SIEM file and reporting nothing (the
+  error went to a toast it never shows), and `check`/`security-scan` printed a
+  `PermissionError` traceback. A SIEM write that fails later in a headless run is also
+  printed to stderr once.
 - `watch`, `watch-all` and `watch-all --headless` now exit 1 (and say so on stderr, after
   Textual's traceback) when the app stops on an error such as a crash at startup; they
   exited 0, so a supervisor or CI job saw success while nothing was being watched.

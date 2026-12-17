@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import click
 
@@ -97,6 +98,37 @@ def _export_siem_log(
     except SiemExportError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    except OSError as exc:
+        _siem_write_failed(siem_log, exc)
+
+
+def _check_siem_log(siem_log: Path | None) -> None:
+    """Fail fast on a --siem-log that can't be used, before any scan or watch.
+
+    Opens (and closes) the real `SiemLogger`, so the same import, mkdir and
+    append-mode open as the export itself are tried: a missing `siem` extra
+    exits 1 (as `_export_siem_log` always has), an unwritable path exits 2,
+    the usage-error code. The live `watch`/`watch-all` export only reported
+    these in a toast, which `--headless` never shows.
+    """
+    if siem_log is None:
+        return
+    try:
+        SiemLogger(siem_log).close()
+    except SiemExportError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except OSError as exc:
+        _siem_write_failed(siem_log, exc)
+
+
+def _siem_write_failed(siem_log: Path, exc: OSError) -> NoReturn:
+    """One line, no traceback, exit 2 (a usage error, like an unreadable --log)."""
+    # mkdir(exist_ok=True) on a parent that is a file says "File exists".
+    reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
+              else exc.strerror or exc)
+    click.echo(f"Error: cannot write --siem-log {siem_log}: {reason}", err=True)
+    sys.exit(2)
 
 
 def _export_audit_log(path: Path, audit_entries: list[dict], buffer: ActionBuffer) -> None:
@@ -564,6 +596,7 @@ def check(
     but not scored (--no-suppress counts them).
     3 = no log found, or nothing in it to check.
     """
+    _check_siem_log(siem_log)
     # Find log file
     note = None
     if log is None:
@@ -1003,6 +1036,7 @@ def watch(
 ):
     """Watch one agent session in real-time (the watch-all dashboard, opened
     on that session)."""
+    _check_siem_log(siem_log)
     # Import here to avoid slow startup for non-watch commands
     from agentwatch.ui.multi_app import MultiAgentWatchApp
 
@@ -1711,6 +1745,7 @@ def watch_all(
     """
     if since is not None and not all_logs:
         raise click.UsageError("--since applies to --all-logs only")
+    _check_siem_log(siem_log)
     alerter = _make_alerter(notify, notify_min, notify_existing, webhook, budget, headless,
                             notify_done)
     from agentwatch.parser.logs import DEFAULT_SEARCH_PATHS
@@ -1879,6 +1914,7 @@ def security_scan(
     to scan. Findings listed in an ignore.toml suppression file are shown
     but not scored (--no-suppress counts them).
     """
+    _check_siem_log(siem_log)
     note = None
     if log is None:
         log, note = _default_log()

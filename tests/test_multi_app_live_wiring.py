@@ -230,6 +230,30 @@ class TestPerAgentFailureModes:
             # Per-agent label present in the notification body.
             assert "agent.jsonl" in siem_notifications[0][0][0] or True
 
+    async def test_siem_export_error_printed_to_stderr_when_headless(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        # Headless shows no toast: the one-time error also goes to stderr.
+        import agentwatch.ui.live_integrations as live_mod
+
+        def raising_siem_logger(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(live_mod, "SiemLogger", raising_siem_logger)
+        app = MultiAgentWatchApp(
+            watch_paths=[], security_mode=True, siem_log=tmp_path / "siem.jsonl"
+        )
+        async with app.run_test() as pilot:  # run_test is headless
+            path = Path("agent.jsonl")
+            await _seed_agent(app, pilot, path, pid=100)
+            app.agents[path]["registry"].check_health = lambda buffer: [_fixed_warning()]
+            app.agents[path]["buffer"].add(_make_action(0))
+            app.refresh_ui()
+            app.refresh_ui()
+        err = capfd.readouterr().err
+        assert err.count("agentwatch: SIEM export failed:") == 1
+        assert "No space left on device" in err
+
     async def test_llm_unavailable_notifies_once_per_agent(self, tmp_path, monkeypatch):
         import agentwatch.ui.live_integrations as live_mod
 
