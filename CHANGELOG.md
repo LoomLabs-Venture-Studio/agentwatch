@@ -101,6 +101,15 @@ numbers refer to the GitHub repository.
   background subagents. Calls with no path or command (SendMessage, MCP tools) are now keyed
   on their input like `LoopDetector`, so 12 messages to different agents are not one call
   repeated 12x. The evidence now reads `... in last N tool calls`.
+- Copilot CLI token usage is read from 1.0.103's per-call `session.usage_record` events
+  (model, fresh input, output, cache read and cache write; `maxPromptTokens` as the context
+  window). They were ignored, so `check` showed `0% ctx, 0% cache hit` and `report` showed
+  `Tokens 0`; on a real 1.0.103 session `check` now shows 36% context and 94% cache hit, and
+  the totals match Copilot's own session summary. Only these events are read, so a log that
+  also has `session.shutdown` / `session.usage_checkpoint` totals counts each call once.
+  Copilot cost is now unknown (`cost_total: null`, `n/a`) instead of `0.0`: Copilot bills by
+  subscription and `usage.cost` is a premium-request multiplier, not dollars. 1.0.90 logs
+  (no usage records) are parsed as before, with cost unknown.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom

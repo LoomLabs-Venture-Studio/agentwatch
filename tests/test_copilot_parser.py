@@ -198,3 +198,85 @@ def test_web_fetch_sets_hostname_only(tmp_path):
                              _done("c1", "56.500")]
     [fetch] = _tools(_write(tmp_path / "events.jsonl", entries))
     assert fetch.network_host == "api.example.com"
+
+
+# --- token usage (Copilot CLI 1.0.103 session.usage_record) ------------------------
+# Synthetic: field names from real 1.0.103-unstable events.jsonl files (2026-12-17),
+# values made up. inputTokens includes cache read + cache write.
+
+def _usage(model, inp, out, cache_read, cache_write, usage_id, ts, max_prompt=128000):
+    return _ev("session.usage_record", {"usage": {
+        "model": model, "modelDisplayName": model.upper(),
+        "inputTokens": inp, "outputTokens": out, "cacheReadTokens": cache_read,
+        "cacheWriteTokens": cache_write, "reasoningTokens": 40, "cost": 1.0,
+        "maxPromptTokens": max_prompt, "initiator": "agent",
+        "accounting": {"sourceSessionId": SID, "sequence": 1, "usageId": usage_id},
+        "copilotUsage": {"tokenDetails": [], "totalNanoAiu": 561704000},
+    }}, ts)
+
+
+# Session totals Copilot also writes (1.0.90 and 1.0.103): never read, so a log
+# with both kinds counts each call once.
+_TOTALS = {"inputTokens": 999999, "outputTokens": 99999, "cacheReadTokens": 99999,
+           "cacheWriteTokens": 9999}
+USAGE_SESSION = [
+    {**SESSION[0], "data": {**SESSION[0]["data"], "copilotVersion": "1.0.103-unstable"}},
+    SESSION[1],
+    _ev("model.model_call_success", {"modelCall": {"model": "router-mini"}, "responseChunk": {
+        "usage": {"prompt_tokens": 158, "completion_tokens": 11, "total_tokens": 169}}},
+        "53.500"),
+    _usage("model-a", 1000, 50, 600, 100, "u1", "55.900"),
+    SESSION[2], SESSION[4],
+    _usage("model-b", 2000, 70, 1500, 0, "u2", "57.200", max_prompt=272000),
+    _ev("session.usage_checkpoint", {"accountingSnapshot": {"tokenDetails": {
+        "input": {"tokenCount": 5}}}, "totalNanoAiu": 1}, "59.000"),
+    _ev("session.shutdown", {"shutdownType": "routine",
+                             "modelMetrics": {"model-a": {"usage": _TOTALS}},
+                             "tokenDetails": {"input": {"tokenCount": 77777}}}, "59.950"),
+]
+
+
+def _buffer(actions):
+    from agentwatch.parser.models import ActionBuffer
+
+    buffer = ActionBuffer()
+    for a in actions:
+        buffer.add(a)
+    return buffer
+
+
+def test_usage_record_tokens_counted_once(tmp_path):
+    from agentwatch.parser.models import USAGE_RECORD, is_tool_call
+
+    actions = list(parse_file(_write(tmp_path / "events.jsonl", USAGE_SESSION)))
+    usage = [a for a in actions if a.tool_name == USAGE_RECORD]
+    assert [(a.model, a.tokens_in, a.tokens_out, a.cache_read_tokens,
+             a.cache_creation_tokens, a.context_window, a.message_id) for a in usage] == [
+        ("model-a", 300, 50, 600, 100, 128000, "u1"),  # 1000 - 600 - 100 fresh
+        ("model-b", 500, 70, 1500, 0, 272000, "u2"),
+    ]
+    assert not any(is_tool_call(a) for a in usage)
+    assert [a.tool_name for a in actions if is_tool_call(a)] == ["view"]
+
+    stats = _buffer(actions).stats
+    assert (stats.total_input_tokens, stats.total_output_tokens) == (800, 120)
+    assert (stats.total_cache_read, stats.total_cache_creation) == (2100, 100)
+    assert stats.activity_count == 2  # user prompt + view; usage records are not activity
+    assert stats.context_window == 272000
+    # usage.cost is a premium-request multiplier, not USD: cost stays unknown.
+    assert stats.estimated_cost is None
+
+
+def test_cost_unknown_without_usage_records(tmp_path):
+    # Copilot CLI 1.0.90 writes no per-call usage: unknown cost, never $0.00.
+    actions = list(parse_file(_write(tmp_path / "events.jsonl", SESSION)))
+    assert _buffer(actions).stats.estimated_cost is None
+    assert all(a.unpriced for a in actions)
+
+
+def test_usage_record_without_usage_is_skipped():
+    from agentwatch.parser.copilot import CopilotParser
+
+    parser = CopilotParser()
+    assert parser.parse_line(_ev("session.usage_record", {}, "55.000")) == []
+    assert parser.parse_line(_ev("session.usage_record", {"usage": "x"}, "55.000")) == []
