@@ -94,31 +94,35 @@ xargs), and Write/Edit or a Bash `>`, `tee`, `cp`/`mv` onto the settings file
 agentwatch's other controls (_control, is_state_path): `budget off`, `budget
 set`, `notify on|off` (any args: `on` replaces the settings) and `hook` (unless
 -h/--help), also through those launchers and through any path to the binary
-(`.venv/bin/agentwatch`), or with the program name built at run time
-(`$(which agentwatch)`, a backtick, `$x`) when the command names agentwatch or
-agentguard anywhere; and on Write/Edit/MultiEdit/NotebookEdit of, or a Bash
-write to or delete of, agentwatch's state: user_state_dir() (guard, budget,
-notify, the state-dir pointer, the coach state files) and state_dir()
+(`.venv/bin/agentwatch`), or with the program name built at run time (`$(which
+agentwatch)`, a backtick, `$x`) when the command names agentwatch or agentguard
+anywhere; and on Write/Edit/MultiEdit/NotebookEdit of, or a Bash write to or
+delete of, agentwatch's state: user_state_dir() (guard, budget, notify, the
+state-dir pointer, the coach state files) and state_dir()
 (`$CLAUDE_PLUGIN_DATA/coach`), matched as any path ending in `agentwatch/coach`
 or under `plugins/data/agentwatch*/coach`, or under the hook's own resolved
 dirs, case-insensitive, with `~`, `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA`
 read and a relative path read against the payload's cwd (both as written and
 normalised). Bash writes are redirections (`>`, `>>`, `>|`, `&>`, `&>>`), `rm`,
 `unlink`, `rmdir`, `shred`, `mv` (any operand), `tee`, `truncate`, `chmod`,
-`chown`, `chgrp`, `cp`/`install`/`ln`/`rsync` onto one (last operand or -t
-DIR), `sed -i` and `dd of=`; a delete also counts on the dir above
-(`rm -rf ~/.cache/agentwatch`, `$CLAUDE_PLUGIN_DATA`). These newer asks (and
+`chown`, `chgrp`, `cp`/`install`/`ln`/`rsync` onto one (last operand or -t DIR),
+`sed -i` and `dd of=`; a delete or a copy also counts on the dir above (`rm -rf
+~/.cache/agentwatch`, `cp -r x ~/.cache/agentwatch/`, `$CLAUDE_PLUGIN_DATA`).
+Any dir whose path ends in `agentwatch/coach` counts (`mv src/agentwatch/coach
+x` asks: a deliberate over-ask, as for the guard file). These newer asks (and
 `guard off` through a built name or a new writer: install, ln, dd, rm, ...) are
 given only when nothing else asks (_defer), so a command that asked before keeps
 its reason. Unparsed text that names agentwatch and holds `budget off|set`,
-`notify on|off` or an `agentwatch/coach` path asks too (_CONTROL_RAW). Reads stay allowed
-(`cat`, Read, Grep, `budget status`). Not caught: writes by any other program
-or language (`python -c "open(p, 'w')"`, `perl`, `node`, a script file), a
-`cd` into the state dir followed by a relative path in the same command, a
-path or program name built from variables the command does not show
+`notify on|off` or an `agentwatch/coach` path asks too (_CONTROL_RAW). Reads
+stay allowed (`cat`, Read, Grep, `budget status`). Not caught: writes by any
+other program or language (`python -c "open(p, 'w')"`, `perl`, `node`, a script
+file), a `cd` into the state dir followed by a relative path in the same
+command, a path or program name built from variables the command does not show
 (`$AW budget off` with AW set elsewhere, `${d}watch/coach`), an agentwatch
 imported as a library (`python -c "from agentwatch.cli import main; ..."`),
-symlinks made elsewhere that point into the state dir, Claude Code's own
+`hook` through a built program name, agentwatch's suppression file
+(`~/.config/agentwatch/ignore.toml`, which can hide findings, monitor_tamper
+too), symlinks made elsewhere that point into the state dir, Claude Code's own
 settings (hooks, plugins: `claude plugin disable`, an `env` entry) and
 uninstalling agentwatch. The guard is a seatbelt, not a sandbox.
 
@@ -1069,15 +1073,19 @@ def _state_writes(prog: str, args: list[str], ops: list[str]) -> None:
         targets = [(op, True) for op in ops]
     elif prog in _WRITERS:
         targets = [(op, False) for op in ops]
-    elif prog in _COPIERS:
-        targets = [(op, False) for op in ops[-1:]]
+    elif prog in _COPIERS:  # onto the dir above too: `cp -r x ~/.cache/agentwatch/`
+        targets = [(op, True) for op in ops[-1:]]
         for i, a in enumerate(args):
-            if a in ("-t", "--target-directory") and i + 1 < len(args):
-                targets.append((args[i + 1], False))
+            # -t DIR, also grouped (-rt DIR); rsync's -t keeps times, not a dir.
+            if (a == "--target-directory" or (prog != "rsync" and a.startswith("-")
+                                             and not a.startswith("--") and a.endswith("t"))) \
+                    and i + 1 < len(args):
+                targets.append((args[i + 1], True))
             elif a.startswith("--target-directory="):
-                targets.append((a.split("=", 1)[1], False))
-            elif a.startswith("-t") and len(a) > 2 and not a.startswith("--"):
-                targets.append((a[2:], False))
+                targets.append((a.split("=", 1)[1], True))
+            elif prog != "rsync" and a.startswith("-t") and len(a) > 2 \
+                    and not a.startswith("--"):
+                targets.append((a[2:], True))
     elif prog == "sed" and any(a.startswith(("-i", "--in-place")) or (
             a.startswith("-") and not a.startswith("--") and "i" in a[1:]) for a in args):
         targets = [(op, False) for op in ops]

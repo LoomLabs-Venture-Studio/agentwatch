@@ -185,6 +185,12 @@ def test_bash_writes_to_state_files_ask(template, name):
     "rm ~/.claude/plugins/data/agentwatch-agentwatch/coach/sess-1.json",
     "rm -rf ~/.claude/plugins/data/agentwatch-agentwatch",
     "mv ~/.cache/agentwatch /tmp/aw",
+    "cp -r /tmp/fake ~/.cache/agentwatch/",
+    "rsync -a /tmp/fake/ ~/.cache/agentwatch",
+    "cp -rt ~/.cache/agentwatch /tmp/coach",
+    # A deliberate over-ask: any dir whose path ends in agentwatch/coach counts,
+    # as any path ending in agentwatch/coach/guard did for the guard file.
+    "mv src/agentwatch/coach src/agentwatch/coach_old",
 ])
 def test_bash_state_dir_changes_ask(command):
     assert _reason({"command": command}) == CONTROLS
@@ -225,6 +231,9 @@ def test_relative_paths_read_against_the_payload_cwd(tmp_path):
     f"grep cost {STATE}/sess-1.json",
     "rm -rf ~/.cache",
     "rm -rf ~/.cache/pip",
+    "cp -r dist ~/.cache/pip/",
+    "cp -r build/agentwatch /tmp/out/",
+    f"rsync -avt {STATE}/ /tmp/backup/",
     "rm -rf build dist",
     "echo x > /dev/null",
     "sed -i 's/a/b/' src/agentwatch/coach.py",
