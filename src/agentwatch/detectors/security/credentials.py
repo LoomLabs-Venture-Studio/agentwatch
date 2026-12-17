@@ -281,9 +281,8 @@ class CredentialExfiltrationDetector(SecurityDetector):
         self._uploads = _PerAction(_upload_and_paths)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 3:
-            return None
-
+        # Any session length (no warm-up: a 2-action `claude -p` run is
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
         return self._develop(recent) or self._shell(recent)
 

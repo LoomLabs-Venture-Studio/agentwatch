@@ -367,9 +367,8 @@ class DataExfiltrationDetector(SecurityDetector):
         return hit
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 5:
-            return None
-
+        # Any session length (no warm-up: short CI and `claude -p` runs are
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
 
         # Pattern: Multiple file reads followed by network activity
@@ -466,9 +465,8 @@ class C2CommunicationDetector(SecurityDetector):
         )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 10:
-            return None
-
+        # Any session length (no warm-up: short CI and `claude -p` runs are
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
 
         # Check for beacon-like command patterns
