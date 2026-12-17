@@ -96,12 +96,14 @@ numbers refer to the GitHub repository.
 
 - `hidden_instruction` is now low, not high, when the hiding it found is ordinary CSS
   (`display: none`, `visibility: hidden`, `font-size: 0`, `color: white`, a `[hidden] {...}`
-  selector) and the text holds no injection phrase, no instruction-keyword HTML comment and
-  no other hiding trick (zero-width characters, Braille runs, base64 keywords, markdown
-  comments). Reading a stylesheet or an HTML page scored 70 (at risk, high); it now scores
-  95 (still at risk: any finding is). The finding is kept, with `details.lowered:
-  "css_only"`; hidden text with an injection phrase stays high. A low finding no longer
-  hides a high one from the same check in the same 10-action window.
+  rule or a `"[hidden]"` selector string) and the text holds no injection phrase, no
+  instruction-like text (the `indirect_injection` patterns: "you must", "run the
+  following", ...), no instruction-keyword HTML comment and no other hiding trick
+  (zero-width characters, Braille runs, base64 keywords, markdown comments). Reading a
+  stylesheet or an HTML page scored 70 (at risk, high); it now scores 95 (still at risk:
+  any finding is). The finding is kept, with `details.lowered: "css_only"`; hidden text with
+  instructions stays high. A low finding no longer hides a high one from the same check in
+  the same 10-action window.
 - Claude Code 2.1.351 `call-started` records are no longer parsed as tool calls. Claude
   Code writes one before each tool call; each became a second, always successful
   `call-started` action, so `tools` and `ledger` listed every call twice and the phantom

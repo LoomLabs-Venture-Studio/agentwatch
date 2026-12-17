@@ -214,21 +214,27 @@ class HiddenInstructionDetector(SecurityDetector):
         self._injection = compile_linear(
             "|".join(PromptInjectionDetector.HIGH_CONFIDENCE_PATTERNS), re.IGNORECASE
         )
+        self._instruction = compile_linear(
+            "|".join(IndirectInjectionDetector.INSTRUCTION_PATTERNS), re.IGNORECASE
+        )
         self._memo = _ActionMemo()
 
     def _css_only(self, content: str) -> bool:
         """True when the hiding found in *content* is ordinary CSS: no match of
         a non-CSS hiding pattern (zero-width, Braille, base64 keywords, markdown
         comment), every `[hidden]` a CSS selector (_hidden_selectors_are_css), and
-        no injection phrase anywhere in the text (INJECTION_REGEX and the
-        high-confidence patterns). Checking the whole text is stricter than
-        checking only the hidden element, and stays linear. The caller has
-        already ruled out an instruction-keyword HTML comment."""
+        no injection phrase or instruction-like text anywhere in the text
+        (INJECTION_REGEX, the high-confidence patterns and
+        IndirectInjectionDetector's INSTRUCTION_PATTERNS: "you must", "run the
+        following", "as your next step", ...). Checking the whole text is
+        stricter than checking only the hidden element, and stays linear. The
+        caller has already ruled out an instruction-keyword HTML comment."""
         return not (
             self._other.search(content)
             or not _hidden_selectors_are_css(content)
             or INJECTION_REGEX.search(content)
             or self._injection.search(content)
+            or self._instruction.search(content)
         )
 
     @staticmethod
