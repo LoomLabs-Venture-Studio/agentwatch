@@ -257,7 +257,8 @@ def test_one_megabyte_paths_are_fast_on_re2(text):
 
 @pytest.mark.parametrize("text", HOSTILE_WIN, ids=range(len(HOSTILE_WIN)))
 def test_paths_at_the_windows_limit_are_fast(engine, text):
-    assert len(_path_forms(text)) == 2  # the normalised form is matched too
+    # the normalised form is matched too (and its `.`/`..`-resolved form)
+    assert len(_path_forms(text)) >= 2
     _assert_fast(text)
 
 

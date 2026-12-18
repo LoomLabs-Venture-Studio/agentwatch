@@ -563,8 +563,10 @@ def test_credential_access_outside_window_stays_high(first):
         buf.add(action)
     assert first not in buf.last(30)
     # the old gate alone misses these; since #268 it counts the Windows read,
-    # since PR #310 a shell read (`cat .env`)
-    counted = first.file_path == "C:\\Users\\dev\\.aws\\credentials" or first.command == "cat .env"
+    # since PR #310 a shell read (`cat .env`), since #310 round 2 `.pgpass`
+    # (a credential file by name, is_sensitive_path)
+    counted = first.file_path in ("C:\\Users\\dev\\.aws\\credentials", "/home/dev/.pgpass") \
+        or first.command == "cat .env"
     expected = 1 if counted else 0
     assert buf.stats.credential_accesses == expected
     _assert(DataExfiltrationDetector().check(buf), Severity.HIGH)

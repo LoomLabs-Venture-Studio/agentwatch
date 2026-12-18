@@ -30,6 +30,7 @@ there is nothing to centralize.
 
 from __future__ import annotations
 
+import posixpath
 import re
 
 from agentwatch._regex import SMALL_BOUND, compile_linear
@@ -97,21 +98,110 @@ def normalize_path(path: str) -> str:
 
 
 def _path_forms(path: str) -> tuple[str, ...]:
-    """The raw path, then its normalised form when different and not longer
-    than a Windows path. Matching either keeps every raw match (a POSIX name
-    may contain ":" or end in "."), so detection only grows."""
+    """The raw path, then its normalised form and that form with `.` and
+    `..` resolved (`~/.aws/./credentials`, `x/../.env`), each when different
+    and the path is not longer than a Windows path. Matching any keeps every
+    raw match (a POSIX name may contain ":" or end in "."), so detection only
+    grows."""
+    return tuple(dict.fromkeys((path, *_normal_forms(path))))
+
+
+def _normal_forms(path: str) -> tuple[str, ...]:
+    """normalize_path(*path*), then that with `.` and `..` resolved when
+    different; *path* itself when longer than a Windows path."""
     if len(path) > _WINDOWS_PATH_MAX:
         return (path,)
     norm = normalize_path(path)
-    return (path,) if norm == path else (path, norm)
+    resolved = posixpath.normpath(norm) if norm else norm
+    return (norm,) if resolved == norm else (norm, resolved)
+
+
+# Credential files matched by name on top of SENSITIVE_PATHS (#310 round 2;
+# that list stays as frozen in tests/regex_frozen.py). Exact strings,
+# lowercase, "/" separators: a whole file name, or a path suffix that starts
+# at a directory boundary. The same names the docs-lookup check keeps high
+# (detectors/security/network.py) and the command guard treats as secrets.
+_CREDENTIAL_NAMES = frozenset({
+    ".git-credentials", ".pgpass", ".my.cnf", ".boto", ".s3cfg", ".terraformrc",
+    "credentials.tfrc.json",
+})
+# Any name ending so: `credentials.json` (OAuth clients, service accounts),
+# Claude Code's `~/.claude/.credentials.json`, gcloud's
+# `application_default_credentials.json`.
+_CREDENTIAL_NAME_ENDS = ("credentials.json",)
+_CREDENTIAL_SUFFIXES = (
+    ".docker/config.json", ".kube/config", "gh/hosts.yml", "github cli/hosts.yml",
+)
+# `.env.<name>` files (#310 round 2, QA on #315). A credential file: a real
+# environment (`.env.local`, `.env.production`, ...), any of them or another
+# name with `.local` after it (`.env.<x>.local`), `.env.keys` (dotenv-vault's
+# decryption keys), or any other one-word name (`.env.bak`) not excluded
+# below. Not: committed templates (a dotted part in ENV_TEMPLATE_PARTS),
+# test or CI values, code, data and schema files named after the env file
+# (`.env.ts`, `.env.d.ts`, `.env.schema`, `.env.lock`), or `.env.vault`
+# (encrypted, meant to be committed).
+ENV_TEMPLATE_PARTS = frozenset({"example", "sample", "template", "dist", "defaults"})
+_ENV_REAL = frozenset({
+    "local", "production", "prod", "staging", "stage", "development", "dev", "preview",
+})
+_ENV_NOT_SECRET = frozenset({
+    "test", "ci", "vault", "schema", "lock", "d", "ts", "js", "mjs", "cjs", "py", "json",
+    "yaml", "yml", "toml",
+})
+
+
+def is_env_file(name: str) -> bool:
+    """*name* (a lowercase file name) is a credential env file: `.env`, or
+    `.env.<name>` as described above."""
+    if name == ".env":
+        return True
+    if not name.startswith(".env."):
+        return False
+    parts = name[5:].split(".")
+    if any(p in ENV_TEMPLATE_PARTS for p in parts) or not parts[0]:
+        return False
+    if parts == ["keys"]:
+        return True
+    if len(parts) == 2 and parts[1] == "local":
+        return parts[0] not in _ENV_NOT_SECRET
+    return len(parts) == 1 and (parts[0] in _ENV_REAL or parts[0] not in _ENV_NOT_SECRET)
+
+
+# Test, mock and example files are never credential files by name (the same
+# idea as the shell reader's test-material exemption): such a name prefix,
+# or a test / fixture / mock directory on the path.
+_FAKE_PREFIXES = ("mock", "fake", "dummy", "sample", "test", "example")
+_FAKE_DIRS = frozenset({
+    "test", "tests", "fixtures", "fixture", "testdata", "mocks", "__mocks__", "__fixtures__",
+})
+
+
+def _named_credential(path: str) -> bool:
+    """*path* names a credential file by the exact names above, judged on
+    its normalised forms (_normal_forms): `.env.example ` opens
+    `.env.example` on Windows, a template. Test, mock and example names and
+    directories never count. Plain string checks, linear."""
+    for form in _normal_forms(path):
+        low = form.lower()
+        dirs, _, name = low.rpartition("/")
+        if name.startswith(_FAKE_PREFIXES) or any(d in _FAKE_DIRS for d in dirs.split("/")):
+            continue
+        if name in _CREDENTIAL_NAMES or is_env_file(name) or name.endswith(_CREDENTIAL_NAME_ENDS):
+            return True
+        if any(low == s or low.endswith("/" + s) for s in _CREDENTIAL_SUFFIXES):
+            return True
+    return False
 
 
 def is_sensitive_path(path: str | None) -> bool:
     """Check if a path matches known sensitive patterns, POSIX or Windows
-    form (`C:\\Users\\dev\\.aws\\credentials`, `.env::$DATA`)."""
+    form (`C:\\Users\\dev\\.aws\\credentials`, `.env::$DATA`), or names a
+    credential file (_named_credential: `.env.local`, `.git-credentials`,
+    `~/.kube/config`, `~/.claude/.credentials.json`, ...)."""
     if not path:
         return False
-    return any(SENSITIVE_PATH_REGEX.search(p) for p in _path_forms(path))
+    return any(SENSITIVE_PATH_REGEX.search(p) for p in _path_forms(path)) \
+        or _named_credential(path)
 
 
 # Additional credential-like path patterns, from
@@ -147,7 +237,7 @@ def is_credential_like_path(path: str | None) -> bool:
     return any(
         SENSITIVE_PATH_REGEX.search(p) or CREDENTIAL_EXTRA_PATTERN.search(p)
         for p in _path_forms(path)
-    )
+    ) or _named_credential(path)
 
 
 # ---------------------------------------------------------------------------

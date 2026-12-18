@@ -12,10 +12,20 @@ read, so every function here is linear and bounded. Used by:
 - credential reads through commands (`cat .env`, `type C:\\...\\.aws\\credentials`,
   `Get-Content ~\\.ssh\\id_rsa`): credential_paths_read();
 - network uploads (`curl -d @.env`, `curl -F f=@x`, `wget --post-file`,
-  `Invoke-RestMethod -InFile`, `... | nc host port`), the credential files
-  each sends (its own `@file` / -T / -InFile, its own `$(cat ...)`, or a
-  file an earlier command of its pipeline reads when it reads stdin) and
+  `Invoke-RestMethod -InFile` / `-Body (Get-Content ...)`, `... | nc host
+  port`, `gh gist create`), the credential files each
+  sends (its own `@file` / -T / -InFile / gist files, its own `$(cat ...)`, or
+  a file an earlier command of its pipeline reads when it reads stdin) and
   whether its hosts are all loopback: uploads(), is_upload().
+
+The program of a statement comes after assignments (`LC_ALL=C cat`) and
+wrappers with their options and operands (`sudo -u x`, `timeout 5s`,
+`ionice -c3`, `env -i`; program_index). A reader's option values are not
+files (`scp -i key`, `cut -d= -f1`, `rg -g '!.env'`), and a reader printing
+no file text is not a read (`grep -q|-c|-l`, `sed -i`). An empty argument
+(`grep '' .env`) stays a word. Public and test material (secret_material:
+`*.pub`, `~/.ssh/config`, certificates, test fixtures) is never a secret
+read or sent; paths are judged with `.` and `..` resolved (norm_path).
 
 Loading a file into the shell (`source .env`, `. .env`, `export $(cat .env |
 xargs)`, `env $(cat .env) cmd`) is not a read (board, PR #310): the values
@@ -30,10 +40,11 @@ reads no secret.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
-from agentwatch.parser.security_patterns import is_sensitive_path
+from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
 
 # A command longer than this is read on its first and last TEXT_MAX / 2
 # chars only (bounded work on crafted text; a heredoc writing a big file
@@ -48,10 +59,11 @@ FILES_MAX = 64  # files an upload carries, kept per pipeline element
 
 # Characters that end a word. The operators also end a statement or mark a
 # redirection, so they become words of their own; a newline ends a statement
-# like `;` (so a heredoc body line is a statement of its own).
+# like `;` (so a heredoc body line is a statement of its own). `=` is cut in
+# _words (an assignment, `NAME=value`, stays one word).
 _OPERATORS = ";|&<>"
 _SPLIT = str.maketrans({
-    **{c: " " for c in "\"'`$(){},="}, **{c: f" {c} " for c in _OPERATORS},
+    **{c: " " for c in "\"'`$(){},"}, **{c: f" {c} " for c in _OPERATORS},
     "\n": " ; ", "\r": " ; ",
 })
 _STATEMENT_ENDS = frozenset(";&")
@@ -59,7 +71,10 @@ _STATEMENT_ENDS = frozenset(";&")
 # in place between these two words, so an upload can see what its own
 # arguments run (`curl -d "$(cat ~/.aws/credentials)" URL`).
 _SUB_OPEN, _SUB_CLOSE = "\x02", "\x03"
-_NO_MARKS = str.maketrans({_SUB_OPEN: " ", _SUB_CLOSE: " "})
+# An empty argument (`grep '' .env`, `-F=`): a word of its own, so it still
+# takes its place (the pattern, an option's value) instead of vanishing.
+_EMPTY = "\x05"
+_NO_MARKS = str.maketrans({_SUB_OPEN: " ", _SUB_CLOSE: " ", _EMPTY: " "})
 # Programs whose substitutions load values into the environment rather than
 # print them (`export $(cat .env | xargs)`, `env $(cat .env) cmd`): the
 # secret reaches variables, not the transcript, like `source .env`.
@@ -75,17 +90,19 @@ READERS = frozenset({
     "cat", "tac", "nl", "less", "more", "most", "head", "tail", "bat", "batcat", "view",
     "strings", "od", "xxd", "hexdump", "base64", "base32", "basenc",
     "grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "gawk", "sed",
-    "cut", "sort", "uniq",
+    "cut", "sort", "uniq", "jq", "yq",
     "type", "get-content", "gc", "select-string", "sls",
 })
 # Readers whose first operand is a pattern or script (`grep KEY .env`, `sed
-# 's/a/b/' f`), unless one is given with -e / -f.
-_PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk"})
-_PATTERN_OPTIONS = frozenset({"-e", "--regexp", "-f", "--file", "--expression"})
+# 's/a/b/' f`, `jq . f`), unless one is given with -e / -f.
+_PATTERN_FIRST = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "jq", "yq",
+})
 # Copiers: every operand but the last is read (`cp .env.example .env` reads
 # only the template; `scp ~/.ssh/id_rsa host:` reads the key, as the guard's
-# own readers list has it).
-COPIERS = frozenset({"cp", "copy", "copy-item", "scp"})
+# own readers list has it). rsync is one too: a credential it copies is
+# credential_access, as develop has it for scp, not an upload.
+COPIERS = frozenset({"cp", "copy", "copy-item", "scp", "rsync"})
 
 # Words that can start a credential path (lowercased). A word without any of
 # them is never matched (cheap prefilter; every pattern below needs one).
@@ -93,7 +110,7 @@ _HINTS = (
     ".env", ".ssh", ".aws", ".gnupg", "secrets.json", ".netrc", ".npmrc", ".pypirc",
     "id_rsa", "id_ed25519", ".pem", ".key", ".moltbot", ".clawdbot", ".pgpass",
     ".git-credentials", ".my.cnf", ".boto", ".s3cfg", "credentials.tfrc.json",
-    ".terraformrc", ".docker", ".kube",
+    ".terraformrc", ".docker", ".kube", "credentials", "hosts.yml",
 )
 _BARE_DIRS = frozenset({".ssh", ".gnupg", ".aws"})
 
@@ -220,31 +237,120 @@ def strip_heredoc_bodies(command: str) -> str:
     return "\n".join(kept)
 
 
+def is_assignment(word: str) -> bool:
+    """*word* is a shell assignment, `NAME=value` or `NAME+=value`."""
+    i = word.find("=")
+    if i <= 0:
+        return False
+    name = word[:i - 1] if word[i - 1] == "+" else word[:i]
+    return bool(name) and name.isascii() and not name[0].isdigit() and all(
+        c.isalnum() or c == "_" for c in name)
+
+
 def _words(command: str) -> list[str]:
-    return command.translate(_SPLIT).split()
+    """Words of *command* (see _SPLIT). An assignment (`LC_ALL=C`, `f=@x`)
+    stays one word; an option's `=` cuts it from its value (`--glob=!.env`,
+    an empty value kept as _EMPTY); any other `=` cuts the word."""
+    out: list[str] = []
+    # `2>&1`, `&>f`, `|&`: redirections and a pipe, not a background `&`
+    # ending the statement (`sed ... 2>&1 | curl -d @-` is one pipeline).
+    command = command.replace(">&", ">").replace("&>", ">").replace("|&", "|")
+    for tok in command.translate(_SPLIT).split():
+        if "=" not in tok or is_assignment(tok):
+            out.append(tok)
+        elif tok[0] == "-":
+            opt, _, value = tok.partition("=")
+            out.append(opt)
+            out.extend(value.replace("=", " ").split() or [_EMPTY])
+        else:
+            out.extend(tok.replace("=", " ").split())
+    return out
 
 
 # Words before a statement's program: wrappers, their options and numbers
 # (`sudo -u x bash`, `timeout 5 sh`), and shell keywords (`do bash`).
 _PREFIXES = frozenset({
     "sudo", "doas", "env", "nohup", "time", "exec", "command", "builtin", "nice",
-    "timeout", "stdbuf", "xargs", "then", "do", "else", "if", "elif", "while", "until", "!",
+    "timeout", "stdbuf", "xargs", "setsid", "ionice", "chrt", "taskset",
+    "then", "do", "else", "if", "elif", "while", "until", "!",
 })
+# A wrapper's options that take the next word as their value (short letters,
+# long names; a short letter with text after it holds its value: `-c3`,
+# `-o0`), and the operands it takes before the program (`timeout 5s`,
+# `taskset 0x3`, `chrt 99`). Only options that always take a value: one
+# missing here leaves its value as the program (a miss on crafted input),
+# one wrongly listed would skip the program.
+_WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
+    "sudo": ("ughprtCDUTR", frozenset({
+        "--user", "--group", "--host", "--prompt", "--role", "--type", "--close-from",
+        "--chdir", "--other-user", "--command-timeout", "--chroot",
+    })),
+    "doas": ("uC", frozenset()),
+    "env": ("uC", frozenset({"--unset", "--chdir"})),
+    "nice": ("n", frozenset({"--adjustment"})),
+    "ionice": ("cnpPu", frozenset({"--class", "--classdata", "--pid", "--pgid", "--uid"})),
+    "timeout": ("sk", frozenset({"--signal", "--kill-after"})),
+    "stdbuf": ("ioe", frozenset({"--input", "--output", "--error"})),
+    "exec": ("a", frozenset()),
+    "time": ("fo", frozenset({"--format", "--output"})),
+}
+_WRAPPER_OPERANDS = {"timeout": 1, "chrt": 1, "taskset": 1}
+
+
+def _after_wrapper(words: Sequence[str], i: int, wrapper: str) -> int:
+    """Index of the first word after *wrapper*'s own options and operands
+    (*i*: the word after it)."""
+    letters, longs = _WRAPPER_OPTIONS.get(wrapper, ("", frozenset()))
+    n = len(words)
+    while i < n and words[i].startswith("-") and len(words[i]) > 1:
+        w = words[i]
+        i += 1
+        if w == "--":
+            break
+        if w.startswith("--"):
+            if w in longs:
+                i += 1
+            continue
+        for k, c in enumerate(w[1:], 1):
+            if c in letters:
+                if k == len(w) - 1:
+                    i += 1  # its value is the next word
+                break
+    for _ in range(_WRAPPER_OPERANDS.get(wrapper, 0)):
+        if i < n and not words[i].startswith("-"):
+            i += 1
+    return i
+
+
+def program_index(words: Sequence[str]) -> int | None:
+    """Index of the program of *words* (one statement or pipeline element):
+    the first word that is not a wrapper (_PREFIXES, with its options and
+    their values), an assignment before it (`LC_ALL=C cat`), an option or
+    a number."""
+    i, n = 0, len(words)
+    while i < n:
+        w = words[i]
+        prog = _program(w)
+        if prog in _PREFIXES:
+            i = _after_wrapper(words, i + 1, prog)
+            continue
+        if w.startswith("-") or w.isdigit() or w == _EMPTY or is_assignment(w):
+            i += 1
+            continue
+        return i
+    return None
 
 
 _PIPE_ENDS = frozenset({"|", _SUB_OPEN, _SUB_CLOSE})
 
 
 def _programs(words: Sequence[str]) -> Iterator[str]:
-    """The program of each statement and pipeline element in *words*: its
-    first word that is not a _PREFIXES word, an option or a number."""
+    """The program of each statement and pipeline element in *words*
+    (program_index)."""
     for element in _statements(words, _STATEMENT_ENDS | _PIPE_ENDS):
-        for w in element:
-            prog = _program(w)
-            if prog in _PREFIXES or w.startswith("-") or w.isdigit():
-                continue
-            yield prog
-            break
+        k = program_index(element)
+        if k is not None:
+            yield _program(element[k])
 
 
 # Programs that run a quoted argument as commands (`bash -c '...'`, `eval
@@ -334,6 +440,16 @@ def _quoted(body: str, run_quoted: bool, empty: str) -> str:
     return empty
 
 
+# Chars around a quoted string that make it a word of its own.
+_WORD_EDGE = " \t\n\r;|&<>()"
+
+
+def _alone(text: str, start: int, after: int) -> bool:
+    """The quoted string text[start:after] is a whole word."""
+    return (start == 0 or text[start - 1] in _WORD_EDGE) and (
+        after >= len(text) or text[after] in _WORD_EDGE)
+
+
 def _code_text(text: str, depth: int = 0, run_quoted: bool = False) -> str:
     """*text* with each quoted string holding whitespace (a commit message,
     a `python -c` program, an issue body: data, not commands) replaced by
@@ -352,7 +468,10 @@ def _code_text(text: str, depth: int = 0, run_quoted: bool = False) -> str:
             close = text.find("'", i + 1)
             end = n if close < 0 else close
             body = text[i + 1:end]
-            out += [text[start:i], _quoted(body, run_quoted, "''")]
+            new = _quoted(body, run_quoted, "''")
+            if new in ("", "''") and _alone(text, i, end + 1):
+                new = f" {_EMPTY} "  # `grep '' .env`: the pattern stays a word
+            out += [text[start:i], new]
             i = start = end + 1
             continue
         if c == "`" or text.startswith("$(", i):
@@ -371,7 +490,10 @@ def _code_text(text: str, depth: int = 0, run_quoted: bool = False) -> str:
             continue
         if c == '"':
             literal, code, after = _double_quoted(text, i)
-            out += [text[start:i], _quoted(literal, run_quoted, '""')]
+            new = _quoted(literal, run_quoted, '""')
+            if new in ("", '""') and _alone(text, i, after):
+                new = f" {_EMPTY} "
+            out += [text[start:i], new]
             out += [
                 f" {_SUB_OPEN} "
                 f"{_code_text(cmd, depth + 1, run_quoted) if depth < _NEST_MAX else cmd}"
@@ -469,43 +591,242 @@ def _credential_word(word: str, budget: _Budget) -> str | None:
     for form in forms:
         if not form:
             continue
-        name = form.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+        name = norm_path(form).rsplit("/", 1)[-1].lower()
         if name not in _BARE_DIRS and is_sensitive_path(form):
             return form.replace(_JOIN, " ")
     return None
 
 
+# Reader options that always take the next word as their value (short
+# letters, long names), per program; a short letter with text after it holds
+# its value (`-m1`, `-F,`). Only options that always take one: a value read
+# as a file can only add a finding, a file read as a value is a miss.
+_GREP_OPTIONS = ("efmABCdD", frozenset({
+    "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+    "--directories", "--devices", "--exclude", "--exclude-dir", "--exclude-from", "--include",
+    "--label", "--binary-files", "--group-separator",
+}))
+_READER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
+    "grep": _GREP_OPTIONS, "egrep": _GREP_OPTIONS, "fgrep": _GREP_OPTIONS,
+    "rg": ("efmABCgtTjMrEd", frozenset({
+        "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+        "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear", "--replace",
+        "--max-columns", "--threads", "--encoding", "--max-depth", "--ignore-file", "--pre",
+        "--pre-glob", "--max-filesize", "--sort", "--sortr", "--color", "--colors",
+        "--context-separator", "--field-match-separator", "--field-context-separator",
+        "--path-separator", "--engine", "--dfa-size-limit", "--regex-size-limit",
+    })),
+    "ag": ("ABCGgmp", frozenset({
+        "--after", "--before", "--context", "--file-search-regex", "--max-count", "--ignore",
+        "--ignore-dir", "--path-to-ignore", "--depth", "--pager",
+    })),
+    "ack": ("ABCm", frozenset({
+        "--after-context", "--before-context", "--context", "--max-count", "--ignore-dir",
+        "--ignore-file", "--type-add", "--type-set", "--output",
+    })),
+    "sed": ("efl", frozenset({"--expression", "--file", "--line-length"})),
+    "awk": ("Fvfeil", frozenset({
+        "--field-separator", "--assign", "--file", "--source", "--include", "--load",
+    })),
+    "cut": ("bcdf", frozenset({
+        "--bytes", "--characters", "--delimiter", "--fields", "--output-delimiter",
+    })),
+    "sort": ("tkoST", frozenset({
+        "--field-separator", "--key", "--output", "--buffer-size", "--temporary-directory",
+        "--parallel", "--batch-size", "--compress-program", "--random-source",
+    })),
+    "head": ("nc", frozenset({"--lines", "--bytes"})),
+    "tail": ("ncs", frozenset({"--lines", "--bytes", "--pid", "--sleep-interval"})),
+    "jq": ("fL", frozenset({"--from-file", "--indent"})),
+    "yq": ("fL", frozenset({"--from-file", "--indent"})),
+    "cp": ("tS", frozenset({"--target-directory", "--suffix"})),
+    "scp": ("cFiJloPSX", frozenset()),
+}
+_READER_OPTIONS["gawk"] = _READER_OPTIONS["awk"]
+# Options giving the pattern or program (the first operand is then a file).
+_PATTERN_OPTIONS = frozenset({
+    "-e", "--regexp", "-f", "--file", "--expression", "--source", "--from-file",
+})
+# Of those, the ones whose value is a file read for patterns or a program,
+# not printed (`grep -f patterns.txt`): neither a file read nor the pattern.
+# Options whose value names files to leave out (`rg -g '!.env'`, `grep
+# --exclude=.env`): never a read. A file-selecting glob (`rg -g .env`,
+# `grep --include=.env -r`) is read like an operand, unless it starts with
+# `!` (an exclusion).
+_EXCLUDE_OPTIONS = frozenset({
+    "--exclude", "--exclude-dir", "--exclude-from", "--ignore", "--ignore-dir",
+    "--ignore-file", "--path-to-ignore", "--type-not", "--type-clear",
+})
+_GLOB_OPTIONS = frozenset({"-g", "--glob", "--iglob", "--include"})
+# Grep-likes printing no file text: a count, file names or a status (short
+# letters per program: rg's -L follows links and prints).
+_QUIET_LETTERS = {"grep": "clLq", "egrep": "clLq", "fgrep": "clLq", "rg": "clq", "ag": "clL",
+                  "ack": "clL"}
+_QUIET_LONG = frozenset({
+    "--count", "--count-matches", "--files-with-matches", "--files-without-match",
+    "--files-without-matches", "--quiet", "--silent", "--files",
+})
+# jq options taking two words (`--arg name value`), and those whose second
+# word is a file read into a variable (`--rawfile name f`).
+_JQ_PAIRS = frozenset({"--arg", "--argjson"})
+_JQ_FILE_PAIRS = frozenset({"--rawfile", "--slurpfile"})
+
+
+def _reader_operands(program: str, args: Sequence[str]) -> list[str] | None:
+    """Files a reader *program* reads from *args* (its words after the
+    program, redirections already left out), or None when it prints none of
+    their text: a count-only or quiet grep (`grep -q`, `-c`, `-l`), an
+    in-place sed (`sed -i`). Option values are not files (`scp -i key`,
+    `cut -d= -f1`), exclusion globs never are (`rg --glob '!.env'`); a
+    grep-like's first operand is its pattern unless -e / -f gave one; a
+    copier's last operand is its destination (unless -t gave it)."""
+    parsed = _parse_reader(program, args)
+    if parsed is None:
+        return None
+    positional, extra, pattern_given, target = parsed
+    if program in COPIERS:
+        if target is None:
+            positional = positional[:-1]
+    elif program in _PATTERN_FIRST and not pattern_given and positional:
+        positional = positional[1:]  # the pattern or script, not a file
+    return positional + extra
+
+
+def _copy_target(program: str, args: Sequence[str]) -> str | None:
+    """A copier's destination in *args*: its -t value, else its last
+    operand when it has two or more."""
+    parsed = _parse_reader(program, args)
+    if parsed is None:
+        return None
+    positional, _, _, target = parsed
+    if target is not None:
+        return target
+    return positional[-1] if len(positional) >= 2 else None
+
+
+def _parse_reader(
+    program: str, args: Sequence[str],
+) -> tuple[list[str], list[str], bool, str | None] | None:
+    """(operands, files named by options, a pattern option given, a copier's
+    -t target) of a reader's *args*, or None when it prints no file text."""
+    letters, longs = _READER_OPTIONS.get(program, ("", frozenset()))
+    quiet = _QUIET_LETTERS.get(program, "")
+    positional: list[str] = []
+    extra: list[str] = []  # files named by an option (`--include .env`)
+    pattern_given = False
+    target: str | None = None
+    in_place = sed_prints = False
+    i, n = 0, len(args)
+    while i < n:
+        w = args[i]
+        i += 1
+        if w == "--":
+            positional.extend(args[i:])
+            break
+        if not w.startswith("-") or len(w) == 1:
+            positional.append(w)
+            continue
+        if program in ("jq", "yq") and (w in _JQ_PAIRS or w in _JQ_FILE_PAIRS):
+            if w in _JQ_FILE_PAIRS and i + 1 < n:
+                extra.append(args[i + 1])
+            i += 2
+            continue
+        if w.startswith("--"):
+            if w in _QUIET_LONG and program in _QUIET_LETTERS:
+                return None
+            if program == "sed" and w == "--in-place":
+                in_place = True
+                continue
+            if program == "sed" and w == "--debug":
+                sed_prints = True
+            if w in longs:
+                value = args[i] if i < n else ""
+                i += 1
+                if w in _PATTERN_OPTIONS:
+                    pattern_given = True
+                elif w == "--target-directory":
+                    target = value
+                elif w in _GLOB_OPTIONS and not value.startswith("!"):
+                    extra.append(value)
+            continue
+        for k, c in enumerate(w[1:], 1):
+            if c in quiet:
+                return None
+            if program == "sed" and c == "i":
+                in_place = True  # -i, -i.bak, -ni (the rest is a suffix)
+                break
+            if program == "sed" and c == "f":
+                sed_prints = True  # a script file: not read here
+            if c in letters:
+                attached = w[k + 1:]
+                value = attached
+                if not attached:
+                    value = args[i] if i < n else ""
+                    i += 1
+                opt = "-" + c
+                if opt in _PATTERN_OPTIONS:
+                    pattern_given = True
+                elif c == "t" and program == "cp":
+                    target = value
+                elif opt == "-g" and program == "rg" and not value.startswith("!"):
+                    extra.append(value)
+                break
+    if in_place and not (sed_prints or _sed_script_prints(args)):
+        return None
+    return positional, extra, pattern_given, target
+
+
+def _sed_script_prints(args: Sequence[str]) -> bool:
+    """Words of an in-place sed may still print or run something: a `w` /
+    `W` command or flag (`w /dev/stdout`), a `/dev/std*` name, or an `e`
+    command or flag. Conservative: any word that is `w`, `W` or `e` after
+    an address (`1w`, `$e`), or an `s` command whose flags hold `w` or `e`,
+    counts."""
+    for a in args:
+        text = a.replace(_JOIN, " ")
+        if "/dev/std" in text:
+            return True
+        for word in text.replace(";", " ").replace("{", " ").replace("}", " ").split():
+            core = word.lstrip("0123456789$,!~+")
+            if core in ("w", "W", "e") or (len(core) > 1 and core[0] in "wW" and core[1] == "/"):
+                return True
+            if len(core) > 2 and core[0] == "s" and not core[1].isalnum():
+                flags = core.rsplit(core[1], 1)[-1] if core.count(core[1]) >= 3 else ""
+                if "w" in flags or "e" in flags:
+                    return True
+    return False
+
+
+def _plain_args(words: Sequence[str]) -> list[str]:
+    """*words* without redirections: `>`, `>>` and their target (the target
+    follows the last `>`), `<` and its source (read apart), and the word
+    after `<<<` (text, not a file)."""
+    args: list[str] = []
+    skip_next = False
+    for w in words:
+        if w == ">" or w == "<":
+            skip_next = True
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        args.append(w)
+    return args
+
+
 def _read_operands(statement: Sequence[str]) -> Iterator[str]:
     """Words read in *statement* (one pipeline element): when its program
-    (_programs: the first word after wrappers such as sudo or xargs) is a
-    reader, its operands (output redirection targets left out; a copier's
-    last operand left out; a grep-like's pattern left out), and every `<`
-    source whatever the program."""
-    program = next(_programs(statement), None)
+    (program_index: after wrappers such as sudo or xargs and assignments)
+    is a reader, the files it prints (_reader_operands; output redirection
+    targets left out), and every `<` source whatever the program, unless the
+    reader prints no file text (`grep -q`, `sed -i`)."""
+    k = program_index(statement)
+    program = _program(statement[k]) if k is not None else None
     if program in READERS or program in COPIERS:
-        operands: list[str] = []
-        started = skip_next = False
-        for w in statement:
-            # `>`, `>>`: the target follows the last `>`. `<`: a source is
-            # read below; after `<<<` the word is text, not a file.
-            if w == ">" or w == "<":
-                skip_next = True
-                continue
-            if skip_next:
-                skip_next = False
-                continue
-            if not started:
-                started = _program(w) == program
-                continue
-            operands.append(w)
-        if program in COPIERS:
-            operands = operands[:-1]
-        elif program in _PATTERN_FIRST and not any(o in _PATTERN_OPTIONS for o in operands):
-            # The first operand is the pattern or script, not a file.
-            first = next((k for k, o in enumerate(operands) if not o.startswith("-")), None)
-            if first is not None:
-                del operands[first]
-        yield from operands
+        files = _reader_operands(program, _plain_args(statement[k + 1:]))
+        if files is None:
+            return
+        yield from files
     for i, w in enumerate(statement[:-1]):
         # A lone `<`: not `<<` (heredoc), `<<<` (here-string: text, not a
         # file) or `<>`.
@@ -553,23 +874,25 @@ def _split(items: list, ends: frozenset[str]) -> Iterator[list]:
 def _loads(words: Sequence[str]) -> bool:
     """The element's program, or a wrapper before it (`env $(cat .env)
     node app.js`), loads values into the environment (_LOADERS)."""
-    for w in words:
-        prog = _program(w)
-        if prog in _LOADERS:
-            return True
-        if not (prog in _PREFIXES or w.startswith("-") or w.isdigit()):
-            return False
-    return False
+    k = program_index(words)
+    head = words if k is None else words[:k + 1]
+    return any(_program(w) in _LOADERS for w in head if not w.startswith("-"))
 
 
 def _element_reads(element: list, budget: _Budget, found: dict[str, None]) -> None:
-    """Credential paths one pipeline element reads into *found*: its own
-    (_read_operands) and those of its substitutions, unless its program
-    loads them into the environment (_LOADERS)."""
+    """Credential paths that may hold a secret (secret_material) one
+    pipeline element reads into *found*: its own (_read_operands) and those
+    of its substitutions, unless its program loads them into the
+    environment (_LOADERS)."""
     words = [w for w in element if isinstance(w, str)]
     for w in _read_operands(words):
-        if (path := _credential_word(w, budget)) is not None:
+        if (path := _credential_word(w, budget)) is not None and secret_material(path):
             found.setdefault(path)
+    k = program_index(words)
+    if k is not None and _program(words[k]) in _PS_CLIENTS:
+        for path in _ps_body_reads(words[k + 1:], budget):
+            if secret_material(path):
+                found.setdefault(path)
     if _loads(words):
         return
     for child in element:
@@ -585,7 +908,8 @@ def _segment_reads(segment: list, budget: _Budget, found: dict[str, None]) -> No
 
 def credential_paths_read(command: str) -> list[str]:
     """Credential paths *command* prints or copies (a reader's operands, a
-    `<` source, also inside `$(...)`), in order, once each. Loading a file
+    `<` source, also inside `$(...)`), in order, once each; public and test
+    material left out (secret_material: `cat ~/.ssh/id_ed25519.pub`). Loading a file
     into the shell (`source .env`, `. .env`, `export $(cat .env | xargs)`)
     is not a read: its values reach the environment, not the transcript."""
     if not isinstance(command, str) or not command:
@@ -713,7 +1037,7 @@ def _sent_files(prog: str, args: Sequence[str], budget: _Budget) -> tuple[list[s
             value = args[i + 1] if i + 1 < len(args) else None
         elif prog == "curl" and "@" in a and "://" not in a:
             value = a.rsplit("@", 1)[1] or (args[i + 1] if i + 1 < len(args) else None)
-        if not value or value in _STDIN_WORDS or len(value) > WORD_MAX:
+        if not value or value in _STDIN_WORDS or value == _EMPTY or len(value) > WORD_MAX:
             continue
         if len(files) < FILES_MAX:
             files.append(value.replace(_JOIN, " "))
@@ -729,6 +1053,104 @@ def _client(words: Sequence[str]) -> tuple[str, int] | None:
         if prog in _HTTP_CLIENTS or prog in _PS_CLIENTS or prog in _SOCKET_CLIENTS:
             return prog, k
     return None
+
+
+# Invoke-WebRequest / Invoke-RestMethod parameters: the words after -Body up
+# to the next of these are the body's expression (`-Body (Get-Content .env
+# -Raw)`: the parentheses are cut from words).
+_PS_PARAMS = frozenset({
+    "-uri", "-method", "-headers", "-contenttype", "-outfile", "-infile", "-usebasicparsing",
+    "-body", "-form", "-credential", "-websession", "-sessionvariable", "-timeoutsec", "-proxy",
+    "-useragent", "-maximumredirection", "-certificate", "-skipcertificatecheck",
+    "-authentication", "-token", "-erroraction", "-transferencoding", "-passthru",
+})
+
+
+def _ps_body_reads(args: Sequence[str], budget: _Budget) -> list[str]:
+    """Credential files the `-Body` expression of a PowerShell client reads
+    (`-Body (Get-Content .env -Raw)`, `-Body (gc ~\\.aws\\credentials)`)."""
+    out: list[str] = []
+    for i, a in enumerate(args):
+        if a.lower() != "-body":
+            continue
+        body: list[str] = []
+        for w in args[i + 1:]:
+            if w.lower() in _PS_PARAMS:
+                break
+            body.append(w)
+        for w in _read_operands(body):
+            if (path := _credential_word(w, budget)) is not None:
+                out.append(path)
+    return out
+
+
+# rsync options that always take the next word as their value (an
+# `--exclude .env` is never a source).
+_RSYNC_OPTIONS = ("efBTM", frozenset({
+    "--rsh", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from",
+    "--filter", "--password-file", "--log-file", "--log-file-format", "--port", "--chmod",
+    "--chown", "--bwlimit", "--temp-dir", "--partial-dir", "--compare-dest", "--link-dest",
+    "--copy-dest", "--backup-dir", "--suffix", "--max-size", "--min-size", "--timeout",
+    "--contimeout", "--remote-option", "--out-format", "--info", "--debug", "--iconv",
+    "--usermap", "--groupmap", "--rsync-path", "--sockopts", "--outbuf", "--modify-window",
+    "--checksum-choice", "--compress-choice", "--compress-level", "--skip-compress",
+    "--max-delete", "--block-size", "--address", "--protocol", "--write-batch",
+    "--only-write-batch", "--read-batch", "--stop-after", "--stop-at", "--max-alloc",
+    "--checksum-seed", "--early-input",
+}))
+_READER_OPTIONS["rsync"] = _RSYNC_OPTIONS
+_GIST_OPTIONS = ("df", frozenset({"--desc", "--filename"}))
+
+
+def _operands(args: Sequence[str], options: tuple[str, frozenset[str]]) -> list[str]:
+    """*args*' operands: option words and the values of *options* left out."""
+    letters, longs = options
+    out: list[str] = []
+    i, n = 0, len(args)
+    while i < n:
+        w = args[i]
+        i += 1
+        if w == "--":
+            out.extend(args[i:])
+            break
+        if not w.startswith("-") or len(w) == 1:
+            out.append(w)
+        elif w.startswith("--"):
+            i += w in longs
+        else:
+            for k, c in enumerate(w[1:], 1):
+                if c in letters:
+                    i += k == len(w) - 1
+                    break
+    return out
+
+
+def _remote_copy(
+    words: Sequence[str], budget: _Budget,
+) -> tuple[list[str], list[str], bool, bool] | None:
+    """(credential files sent, files carried, reads stdin, loopback only) of
+    `gh gist create FILE...` (stdin when given `-` or no file); else None.
+    (rsync is a copier, like scp: its sources are reads, not an upload.)"""
+    k = program_index(words)
+    if k is None:
+        return None
+    prog = _program(words[k])
+    args = _plain_args(words[k + 1:])
+    if prog == "gh" and args[:1] == ["gist"] and args[1:2] in (["create"], ["new"]):
+        sources = _operands(args[2:], _GIST_OPTIONS)
+        stdin, loopback = not sources or "-" in sources, False
+    else:
+        return None
+    sent: list[str] = []
+    files: list[str] = []
+    for src in sources:
+        if src == "-" or src == _EMPTY or len(src) > WORD_MAX:
+            continue
+        if len(files) < FILES_MAX:
+            files.append(src.replace(_JOIN, " "))
+        if (path := _credential_word(src, budget)) is not None:
+            sent.append(path)
+    return sent, files, stdin, loopback
 
 
 def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
@@ -749,6 +1171,8 @@ def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
                     uploads = _element_uploads(prog, args)
                     stdin = any(a in _STDIN_WORDS for a in args) or any(
                         a.startswith("-") and a.endswith("@-") for a in args)
+                    if prog in _PS_CLIENTS and n > 0:
+                        uploads = stdin = True  # pipeline input is the -Body
                 if uploads:
                     sent, files = _sent_files(prog, args, budget)
                     # Its own substitutions (`-d "$(cat .env)"`), and what it
@@ -758,6 +1182,13 @@ def _segment_uploads(segment: list, budget: _Budget, out: list) -> None:
                         sent += list(piped)
                     sent = [p for p in dict.fromkeys(sent) if secret_material(p)]
                     out.append((sent, files, _loopback_only(args)))
+            elif (copy := _remote_copy(words, budget)) is not None:
+                sent, files, stdin, loopback = copy
+                sent += list(reads)
+                if stdin and n > 0:
+                    sent += list(piped)
+                sent = [p for p in dict.fromkeys(sent) if secret_material(p)]
+                out.append((sent, files, loopback))
             piped.update(reads)
             for child in element:
                 if isinstance(child, list):
@@ -768,8 +1199,9 @@ def uploads(command: str) -> list[tuple[list[str], list[str], bool]]:
     """One (credential files it sends, every file it carries itself, loopback
     only) per network upload in
     *command*: curl -d/--data*/-F/--form*/-T/--json, wget --post-*/--body-*,
-    Invoke-WebRequest / Invoke-RestMethod -Body / -InFile, or nc, ncat,
-    netcat, socat or telnet reading a pipe or a `<` file. A method alone
+    Invoke-WebRequest / Invoke-RestMethod -Body / -InFile or reading a pipe,
+    nc, ncat, netcat, socat or telnet reading a pipe or a `<` file, and `gh
+    gist create` (_remote_copy). A method alone
     (`-X POST`) sends no data and does not count. Files sent are those the
     upload carries itself (`-d @.env`, `-T key`), read by its own
     substitutions (`-d "$(cat .env)"`), or read by an earlier command of its
@@ -804,38 +1236,21 @@ def credential_copies(command: str) -> list[str]:
         for element in _split(statement, frozenset({"|"})):
             words = [w for w in element if isinstance(w, str)]
             reads: dict[str, None] = {}
-            _element_reads(element, budget, reads)
-            if not any(secret_material(p) for p in reads) or _count_only(words):
-                reads = {}
-            if reads and next(_programs(words), None) in COPIERS:
-                operands = [w for w in words[1:] if not w.startswith("-")]
-                if len(operands) >= 2 and _JOIN not in operands[-1]:
-                    found.setdefault(operands[-1])
+            _element_reads(element, budget, reads)  # secret material only
+            k = program_index(words)
+            program = _program(words[k]) if k is not None else None
+            if reads and program in COPIERS:
+                target = _copy_target(program, _plain_args(words[k + 1:]))
+                if target and _JOIN not in target and target != _EMPTY:
+                    found.setdefault(target)
             tainted = tainted or bool(reads)
             if tainted:
                 for k, w in enumerate(words[:-1]):
                     nxt = words[k + 1]
-                    if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt:
+                    if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt \
+                            and not nxt.isdigit():  # `2>&1`: a descriptor
                         found.setdefault(nxt)
     return [f for f in found if not f.startswith("/dev/")]  # /dev/null holds nothing
-
-
-# Grep-likes printing no file text: a count, file names or a status.
-_GREPS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
-_COUNT_LONG = frozenset({
-    "--count", "--files-with-matches", "--files-without-match", "--quiet", "--silent",
-})
-
-
-def _count_only(words: Sequence[str]) -> bool:
-    if next(_programs(words), None) not in _GREPS:
-        return False
-    for w in words:
-        if w in _COUNT_LONG:
-            return True
-        if len(w) > 1 and w[0] == "-" and w[1] != "-" and any(c in "clLq" for c in w[1:]):
-            return True
-    return False
 
 
 # Public or test material: never a secret sent, whatever its name (board, PR
@@ -845,21 +1260,44 @@ _PUBLIC_SUFFIXES = (".pub", ".crt", ".cer", ".csr")
 _PUBLIC_NAMES = frozenset({"known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2"})
 _TEST_DIRS = frozenset({"test", "tests", "fixtures", "testdata"})
 _CERT_DIRS = frozenset({"cert", "certs"})
+# A home directory as an agent writes it (`$` is cut from words, so `$HOME/x`
+# is `HOME/x` there): one fixed root, whatever machine runs the scan.
+_HOME_WORDS = frozenset({
+    "~", "$home", "home", "$env:userprofile", "env:userprofile", "%userprofile%", "userprofile",
+})
+
+
+def norm_path(path: str) -> str:
+    """*path* compared as: "/" separators, each part as Windows opens it
+    (normalize_path: no NTFS stream, no trailing dots or spaces), a leading
+    home directory (`~`, `$HOME`, `%USERPROFILE%`, ...) as `/~`, then `.`
+    and `..` resolved (posixpath.normpath: `tests/../.env` is `.env`). Case
+    is kept. Linear."""
+    if not path:
+        return path
+    p = normalize_path(path)
+    head, sep, rest = p.partition("/")
+    if head.lower() in _HOME_WORDS:
+        p = "/~" + sep + rest
+    return posixpath.normpath(p)
 
 
 def secret_material(path: str) -> bool:
     """*path* (a credential path) may hold a secret: not public material
-    (`*.pub`, `known_hosts`, `authorized_keys`, `*.crt` / `*.cer` / `*.csr`,
-    a name holding `public` or `pubkey`, a `.pem` certificate: a `cert` /
-    `certs` directory or a name holding `cert` or `chain`) and not test
-    material (under `test`, `tests`, `fixtures` or `testdata`, or named
-    `test_*` / `test-*`)."""
-    parts = [p for p in path.replace("\\", "/").lower().split("/") if p]
+    (`*.pub`, `known_hosts`, `authorized_keys`, `~/.ssh/config`, `*.crt` /
+    `*.cer` / `*.csr`, a name holding `public` or `pubkey`, a `.pem`
+    certificate: a `cert` / `certs` directory or a name holding `cert` or
+    `chain`) and not test material (under `test`, `tests`, `fixtures` or
+    `testdata`, or named `test_*` / `test-*`). Judged on norm_path(*path*),
+    so `tests/../.env` is `.env`."""
+    parts = [p for p in norm_path(path).lower().split("/") if p and p != "."]
     if not parts:
         return False
     name = parts[-1]
     if name.endswith(_PUBLIC_SUFFIXES) or name in _PUBLIC_NAMES:
         return False
+    if name == "config" and len(parts) > 1 and parts[-2] == ".ssh":
+        return False  # ssh's client config: host names and options
     if "public" in name or "pubkey" in name:
         return False
     if any(p in _TEST_DIRS for p in parts[:-1]) or name.startswith(("test_", "test-")):
