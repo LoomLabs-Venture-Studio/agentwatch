@@ -11,9 +11,13 @@ constant role label, not from real repeated tool calls (PLAYBOOK Sprint 7,
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta
 
-from agentwatch.detectors.health.loops import LoopDetector
+import pytest
+
+from agentwatch.detectors.health.loops import LoopDetector, edit_content_key, loop_keys
+from agentwatch.detectors.health.tool_thrash import _repeated_tool_calls
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
 
 
@@ -273,3 +277,117 @@ class TestLoopKeyUsesEditContent:
         warning = LoopDetector(threshold=4, window=10).check(buf)
         assert warning is not None and warning.severity.value == "high"
 
+
+
+def _cycle(n: int, length: int) -> list[tuple[str, str]]:
+    """n edits cycling one line through *length* states: s0->s1, ..., s{length-1}->s0."""
+    return [(f"x = {i % length}", f"x = {(i + 1) % length}") for i in range(n)]
+
+
+def _multi(path: str, pairs, i: int) -> Action:
+    action = _make_action("MultiEdit", ToolType.EDIT, file_path=path, offset_seconds=i)
+    action.raw = {"type": "tool_use", "name": "MultiEdit", "input": {
+        "file_path": path, "edits": [{"old_string": o, "new_string": n} for o, n in pairs]}}
+    action.result_revision = 1
+    return action
+
+
+class TestEditKeyReturnsToAnEarlierState:
+    """Round-3 critic of #317: the content key is used for a file only when
+    all its edits in the window succeeded and none returns the file to an
+    earlier state; otherwise develop@35dc817's per-file key and verdict."""
+
+    @pytest.mark.parametrize("length", [3, 4, 5])
+    def test_repeated_cycle_is_a_high_loop(self, length):
+        warning = LoopDetector(threshold=4, window=10).check(_edits(_cycle(12, length)))
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["count"] == 10
+        assert warning.details["loop_id"] == hashlib.sha1(b"Edit:/p/app.py").hexdigest()[:12]
+
+    def test_one_return_puts_the_whole_file_on_the_per_file_key(self):
+        """5 forward edits, then one back to the first text: 6 edits, high."""
+        pairs = [(f"x = {i}", f"x = {i + 1}") for i in range(5)] + [("x = 5", "x = 0")]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs))
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["count"] == 6
+
+    def test_whitespace_only_edits_on_different_lines_are_a_high_loop(self):
+        """Each edit only respaces its own line: no earlier text comes back,
+        but the file is where it was (develop@35dc817: loop high)."""
+        pairs = [(f"v{i}=1", f"v{i} = 1") for i in range(6)]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs))
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["count"] == 6
+
+    def test_nine_distinct_edits_and_one_failure_is_a_high_loop(self):
+        buf = ActionBuffer()
+        for i in range(10):
+            buf.add(_edit("/p/app.py", f"x = {i}", f"x = {i + 1}", i,
+                          result="error" if i == 9 else "ok"))
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["count"] == 10
+
+    @pytest.mark.parametrize("first", ["ok", "error"])
+    def test_alternating_success_and_failure_is_a_high_loop(self, first):
+        buf = ActionBuffer()
+        for i in range(4):
+            buf.add(_bash(f"git log -{i}", i))
+        other = "error" if first == "ok" else "ok"
+        for i in range(8):
+            buf.add(_edit("/p/app.py", f"x = {i}", f"x = {i + 1}", 10 + i,
+                          result=first if i % 2 == 0 else other))
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.severity.value == "high"
+        assert warning.details["count"] == 8
+
+    @pytest.mark.parametrize("n", [5, 6, 8, 10, 12])
+    def test_distinct_successful_edits_with_no_return_are_not_a_loop(self, n):
+        pairs = [(f"x = {i}", f"x = {i + 1}") for i in range(n)]
+        assert LoopDetector(threshold=4, window=10).check(_edits(pairs)) is None
+
+    def test_distinct_multiedits_are_not_a_loop(self):
+        buf = ActionBuffer()
+        for i in range(10):
+            buf.add(_multi("/p/a.py", [(f"a{i}", f"a{i + 1}"), (f"b{i}", f"b{i + 1}")], i))
+        assert LoopDetector(threshold=4, window=10).check(buf) is None
+
+    def test_multiedit_returning_an_earlier_text_is_a_loop(self):
+        buf = ActionBuffer()
+        for i in range(10):
+            # The second pair puts back b0 every time.
+            buf.add(_multi("/p/a.py", [(f"a{i}", f"a{i + 1}"), (f"b{i + 1}", "b0")], i))
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_a_write_to_the_file_keeps_the_per_file_key(self):
+        buf = _edits([(f"x = {i}", f"x = {i + 1}") for i in range(6)])
+        action = _make_action("Write", ToolType.WRITE, file_path="/p/app.py", offset_seconds=30)
+        action.raw = {"type": "tool_use", "name": "Write",
+                      "input": {"file_path": "/p/app.py", "content": "x"}}
+        action.result_revision = 1
+        buf.add(action)
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.details["tool"] == "Edit"
+        assert warning.details["count"] == 6
+
+    def test_a_cycle_on_another_file_leaves_this_file_on_content_keys(self):
+        buf = ActionBuffer()
+        for i in range(5):
+            buf.add(_edit("/p/a.py", f"x = {i}", f"x = {i + 1}", 2 * i))
+            old, new = _cycle(5, 2)[i]
+            buf.add(_edit("/p/b.py", old, new, 2 * i + 1))
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.details["path"] == "/p/b.py"
+        assert warning.details["count"] == 5
+
+    def test_keys_of_a_clean_file_are_its_content_keys(self):
+        actions = [_edit("/p/a.py", f"x = {i}", f"x = {i + 1}", i) for i in range(6)]
+        assert loop_keys(actions) == [edit_content_key(a) for a in actions]
+        assert len(set(loop_keys(actions))) == 6
+
+    def test_tool_thrash_counts_a_cycle(self):
+        score, evidence = _repeated_tool_calls(_edits(_cycle(12, 3)), window=20)
+        assert score > 0 and "Edit on /p/app.py" in evidence[0]
+        score, _ = _repeated_tool_calls(_edits([(f"x{i}", f"x{i + 1}") for i in range(12)]))
+        assert score == 0

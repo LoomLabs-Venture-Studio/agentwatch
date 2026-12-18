@@ -36,8 +36,8 @@ def _squeeze(value: object) -> str | None:
 
 
 def _pair(args: dict) -> tuple[str, str] | None:
-    """The edit's (before, after) text, squeezed and sorted (A->B and B->A
-    are one pair), or None unless *args* holds exactly one such pair."""
+    """The edit's (before, after) text, squeezed, in the direction written,
+    or None unless *args* holds exactly one such pair."""
     pairs = [(args.get(o), args.get(n)) for o, n in _EDIT_PAIRS
              if args.get(o) is not None or args.get(n) is not None]
     if len(pairs) != 1:
@@ -45,15 +45,13 @@ def _pair(args: dict) -> tuple[str, str] | None:
     old, new = (_squeeze(v) for v in pairs[0])
     if old is None or new is None:
         return None
-    return (old, new) if old <= new else (new, old)
+    return old, new
 
 
-def edit_content_key(a) -> str | None:
-    """The key of what a file edit changes: tool + path + a hash of its
-    before/after text pair(s), whitespace removed and each pair unordered,
-    so the same edit, an edit and its undo (A->B, B->A) and whitespace-only
-    changes share one key. None (the per-file key applies) unless the input
-    is only old/new pairs: an Edit, or a MultiEdit's `edits` list."""
+def _edit_pairs(a) -> list[tuple[str, str]] | None:
+    """A file edit's squeezed (before, after) pairs in the order written, or
+    None unless the input is only old/new pairs: an Edit, or a MultiEdit's
+    `edits` list."""
     if not (a.file_path and a.is_file_edit):
         return None
     args = _tool_args(a)
@@ -67,10 +65,23 @@ def edit_content_key(a) -> str | None:
         pairs = [_pair(e) if isinstance(e, dict) else None for e in edits]
     else:
         pairs = [_pair(args)]
-    if any(p is None for p in pairs):
-        return None
-    dump = json.dumps(sorted(pairs))
+    return None if any(p is None for p in pairs) else pairs
+
+
+def _content_key(a, pairs: list[tuple[str, str]]) -> str:
+    # Each pair unordered (A->B and B->A are one pair), then the pairs sorted.
+    dump = json.dumps(sorted((o, n) if o <= n else (n, o) for o, n in pairs))
     return f"{a.tool_name}:{a.file_path}#{hashlib.sha1(dump.encode()).hexdigest()[:8]}"
+
+
+def edit_content_key(a) -> str | None:
+    """The key of what a file edit changes: tool + path + a hash of its
+    before/after text pair(s), whitespace removed and each pair unordered,
+    so the same edit, an edit and its undo (A->B, B->A) and whitespace-only
+    changes share one key. None (the per-file key applies) unless the input
+    is only old/new pairs: an Edit, or a MultiEdit's `edits` list."""
+    pairs = _edit_pairs(a)
+    return None if pairs is None else _content_key(a, pairs)
 
 
 def _succeeded(a) -> bool:
@@ -96,18 +107,50 @@ def _file_key(a) -> str:
     return f"{a.tool_name}:{target or ''}"
 
 
+def loop_keys(actions) -> list[str]:
+    """One loop key per action of a detector's window, in order.
+
+    Every action gets develop's key (_file_key), except the edits to a file
+    whose edits in *actions* are all successful Edits/MultiEdits that move
+    the file forward: each of those gets its content key (edit_content_key),
+    so different edits to one file are work, not a loop. One failed edit,
+    one whose result is not in yet, a Write, NotebookEdit or patch, or a
+    return to an earlier state (an edit whose new text, whitespace removed,
+    is its own old text or the old or new text of an earlier edit to the
+    file here: a whitespace-only change, a repeat, an undo, a cycle
+    A->B->C->A of any length) puts every edit to that file back on the
+    per-file key, so the verdict is develop's. Two edits thus never share a content key: only
+    per-file keys can make a loop. Linear in the input's size.
+    """
+    pairs: list[list[tuple[str, str]] | None] = []
+    per_file: set[str] = set()  # files whose edits keep the per-file key
+    states: dict[str, set[str]] = {}  # each file's texts seen so far
+    for a in actions:
+        edit = bool(a.file_path and a.is_file_edit)
+        p = _edit_pairs(a) if edit and _succeeded(a) else None
+        pairs.append(p)
+        if not edit or a.file_path in per_file:
+            continue
+        if p is None:
+            per_file.add(a.file_path)
+            continue
+        seen = states.setdefault(a.file_path, set())
+        for old, new in p:
+            if new == old or new in seen:
+                per_file.add(a.file_path)
+                break
+            seen.update((old, new))
+    return [
+        _file_key(a) if p is None or a.file_path in per_file else _content_key(a, p)
+        for a, p in zip(actions, pairs)
+    ]
+
+
 def _loop_key(a) -> str:
-    """Identify an action for loop counting (_file_key). A file edit known
-    to have succeeded is keyed on what it changes (edit_content_key): six
-    different edits to one file are work, the same edit six times, an edit
-    and its undo, or whitespace-only edits are a loop. A failed edit, or one
-    whose result is not in yet, keeps the per-file key: retrying a failing
-    edit to one file is a loop whatever it writes."""
-    if _succeeded(a):
-        key = edit_content_key(a)
-        if key is not None:
-            return key
-    return _file_key(a)
+    """The loop key of *a* on its own (loop_keys): a successful Edit or
+    MultiEdit is keyed on what it changes, anything else per file. Use
+    loop_keys for a window: a key there depends on the file's other edits."""
+    return loop_keys([a])[0]
 
 
 def call_loop_keys(a) -> tuple[str, ...]:
@@ -147,13 +190,12 @@ class LoopDetector(Detector):
         ))[::-1]
         if not recent:
             return None
-        counts = Counter(_loop_key(a) for a in recent)
-
-        most_common, count = counts.most_common(1)[0]
+        keys = loop_keys(recent)
+        most_common, count = Counter(keys).most_common(1)[0]
 
         if count >= self.threshold:
             # Gather the actual commands/errors for context
-            matching = [a for a in recent if _loop_key(a) == most_common]
+            matching = [a for a, k in zip(recent, keys) if k == most_common]
             tool, path = matching[0].tool_name, matching[0].file_path or ""
             last_cmd = next((a.command for a in reversed(matching) if a.command), None)
             if last_cmd:

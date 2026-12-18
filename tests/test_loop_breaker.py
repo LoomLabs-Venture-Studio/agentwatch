@@ -163,16 +163,16 @@ def _edit_transcript(tmp_path: Path, calls: list[tuple[str, dict]], error: str |
     return t
 
 
-def test_different_edit_to_the_looping_file_is_allowed(tmp_path):
+def test_same_edit_loop_denies_the_next_edit_to_the_file(tmp_path):
     """The same successful edit 10 times arms the breaker (successful calls
-    reach the 10-call warm-up later than failed ones); a different edit to
-    that file is new work and is never denied. The same edit again is."""
+    reach the 10-call warm-up later than failed ones). A repeat is a return
+    to an earlier state, so the file is on the per-file key and the next
+    edit to it is denied whatever it writes, as on develop@35dc817."""
     same = {"file_path": "/p/a.py", "old_string": "a", "new_string": "b"}
     t = _edit_transcript(tmp_path, [("Edit", same)] * 10, error=None)
     _hook(t, "PostToolUse", same, tool="Edit", tool_use_id="t9")
     other = {"file_path": "/p/a.py", "old_string": "a", "new_string": "c"}
-    assert _hook(t, "PreToolUse", other, tool="Edit") is None
-    assert _denied(_hook(t, "PreToolUse", same, tool="Edit"))
+    assert _denied(_hook(t, "PreToolUse", other, tool="Edit"))
 
 
 def test_failing_edits_deny_any_next_edit_to_the_file(tmp_path):
@@ -295,3 +295,57 @@ def test_relative_vs_absolute_path_fails_open(tmp_path):
     _hook(t, "PostToolUse", {"file_path": "/p/a.py"}, tool="Read", tool_use_id="t5")
     assert _hook(t, "PreToolUse", {"file_path": "a.py"}, tool="Read") is None
     assert _denied(_hook(t, "PreToolUse", {"file_path": "/p/a.py"}, tool="Read"))  # was armed
+
+
+def _mixed_transcript(tmp_path: Path, calls: list[tuple[str, dict, str | None]]) -> Path:
+    """Calls with their own result: None = success, else the error text."""
+    entries = [e for i, (n, inp, err) in enumerate(calls) for e in _call(i, n, inp, error=err)]
+    t = tmp_path / "s.jsonl"
+    t.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    return t
+
+
+@pytest.mark.parametrize("length", [3, 4])
+def test_breaker_denies_a_repeated_edit_cycle(tmp_path, length):
+    """Round-3 critic of #317: A->B, B->C, C->A, ... (successful) was a HIGH
+    loop on develop@35dc817 and the next edit was denied; again so."""
+    calls = [_qa_edit(f"s{i % length}", f"s{(i + 1) % length}") for i in range(12)]
+    t = _edit_transcript(tmp_path, calls, error=None)
+    _hook(t, "PostToolUse", calls[-1][1], tool="Edit", tool_use_id="t11")
+    out = _hook(t, "PreToolUse", _qa_edit(f"s{12 % length}", "s9")[1], tool="Edit")
+    assert _denied(out)
+
+
+def test_breaker_denies_alternating_success_and_failure(tmp_path):
+    calls = [(*_qa_edit(f"x{i}", f"y{i}"), None if i % 2 else "String to replace not found")
+             for i in range(8)]
+    t = _mixed_transcript(tmp_path, calls)
+    _hook(t, "PostToolUse", calls[-1][1], tool="Edit", tool_use_id="t7")
+    assert _denied(_hook(t, "PreToolUse", _qa_edit("x9", "y9")[1], tool="Edit"))
+
+
+def test_breaker_denies_whitespace_only_edits_on_different_lines(tmp_path):
+    calls = [_qa_edit(f"v{i}=1", f"v{i} = 1") for i in range(10)]
+    t = _edit_transcript(tmp_path, calls, error=None)
+    _hook(t, "PostToolUse", calls[-1][1], tool="Edit", tool_use_id="t9")
+    assert _denied(_hook(t, "PreToolUse", _qa_edit("w=1", "w = 1")[1], tool="Edit"))
+
+
+def test_twelve_distinct_successful_edits_do_not_arm(tmp_path):
+    calls = [_qa_edit(f"x{i}", f"x{i + 1}") for i in range(12)]
+    t = _edit_transcript(tmp_path, calls, error=None)
+    _hook(t, "PostToolUse", calls[-1][1], tool="Edit", tool_use_id="t11")
+    assert "armed" not in json.loads((tmp_path / "state" / "sess-1.json").read_text("utf-8"))
+    assert _hook(t, "PreToolUse", _qa_edit("x12", "x13")[1], tool="Edit") is None
+
+
+def test_lagging_transcript_pending_edit_keeps_develops_verdict(tmp_path):
+    """PostToolUse before the transcript has the call: the hook folds it in
+    with no result. A pending edit is not a known success, so the file
+    keeps the per-file key and arms as on develop@35dc817 (11 distinct
+    edits + the pending 12th fill a 10-call window of one file)."""
+    calls = [_qa_edit(f"x{i}", f"x{i + 1}") for i in range(12)]
+    t = _edit_transcript(tmp_path, calls[:11], error=None)
+    _hook(t, "PostToolUse", calls[11][1], tool="Edit", tool_use_id="t11")
+    state = json.loads((tmp_path / "state" / "sess-1.json").read_text("utf-8"))
+    assert "armed" in state
