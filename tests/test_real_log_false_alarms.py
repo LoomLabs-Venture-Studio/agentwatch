@@ -265,14 +265,12 @@ def test_long_command_is_matched_raw():
 
 
 def test_shell_words_failure_keeps_the_findings(monkeypatch):
-    """network and supply_chain read private shell_words names: if those
-    break, the regex match stands (fail closed)."""
+    """supply_chain reads private shell_words names: if those break, the
+    regex match stands (fail closed)."""
     from agentwatch.detectors.security import shell_words
-    from agentwatch.detectors.security.network import C2CommunicationDetector
 
     def boom(*a, **k):
         raise RuntimeError("changed")
 
     monkeypatch.setattr(shell_words, "command_words", boom)
-    assert C2CommunicationDetector().check(_buf("sleep 1; curl localhost:3000")) is not None
     assert SkillInstallDetector().check(_buf("ls ~/.claude/skills && pip install x")) is not None

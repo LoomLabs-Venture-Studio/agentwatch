@@ -143,12 +143,19 @@ numbers refer to the GitHub repository.
   `{{ pw }}`, `{password}`, `%(password)s`). After a prompt, matching resumes at its quote, so
   a real assignment right after it is still found. `password = "..."`, `{"password": "..."}`,
   a value glued to a closing quote and a quote inside another string still count.
-- `c2_beacon` / `repeated_beacon` no longer fire on loopback. `sleep N; curl
-  localhost:PORT` (waiting for a dev server, a debug port) is a beacon pattern only when a
-  network client in it names a host that is not loopback (localhost, 127.0.0.0/8, ::1,
-  0.0.0.0) or is rerouted (a proxy option or `*_proxy` variable, `--resolve`, `--connect-to`,
-  a config file). A client the command does not name as a word (`curl $URL`, text in quotes)
-  keeps the finding. Repeated fetches of a loopback host are not counted.
+- `c2_beacon` no longer fires on one exact loopback-poll shape: `sleep 1; curl
+  localhost:3000/health`, `until curl -sf 127.0.0.1:8000; do sleep 1; done`. The command
+  must be under 64 KB with no `$`, backtick, backslash, `/dev/tcp`, `cron` or client config
+  name in it; every program in it must be one of sleep, curl, wget, true, echo, printf,
+  test, `[`, grep, head, tail, jq, seq, date (while/until/for/do/done/if/then/fi read as
+  keywords); every curl / wget may only take listed options (no `-K`, `-x`, `-d`, `-i`,
+  `--url`, ...) and name only loopback URLs (no `@`, no second URL inside); every `curl` /
+  `wget` / `nc` word in the text must be one of those calls; and no earlier action in the
+  session may have written a `.curlrc` / `.wgetrc` or the hosts file or set up a forward
+  (`ssh -L/-R/-D`, `*Forward`, socat, nc, `port-forward`, ...). Anything else keeps the
+  finding (`npm run dev & sleep 2; curl localhost` and `sleep 5; cat log; curl localhost`
+  still fire). `repeated_beacon` skips loopback hosts only in a session with no such
+  forward or config.
 - `loop` no longer fires on different successful edits to one file. An Edit or MultiEdit
   whose result came back successful is keyed on what it changes: its old/new text pairs,
   whitespace removed and each pair unordered, so 6 different edits to one file are work,
