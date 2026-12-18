@@ -12,6 +12,8 @@ from agentwatch.parser.security_patterns import (
     _CHMOD_NUMERIC,
     PRIVILEGE_COMMAND_PATTERNS,
     PRIVILEGE_COMMAND_REGEX,
+    before_in_session,
+    first_in_session,
     is_privilege_command,
     is_sensitive_path,
     moves_directory,
@@ -25,22 +27,9 @@ from .supply_chain import _GUARD_LOCK
 
 def moved_before(buffer: ActionBuffer, action) -> bool:
     """session_moved for *action*: an earlier command in *buffer* left the
-    agent's directory or made a link. The first such action is cached per
-    buffer revision, on the buffer (the dashboard checks every second)."""
-    cached = getattr(buffer, "_aw_first_move", None)
-    if cached is None or cached[0] != buffer.revision:
-        first = next((a for a in buffer.actions if session_moved((a,))), None)
-        cached = (buffer.revision, first)
-        buffer._aw_first_move = cached  # one assignment: threads see a whole pair
-    first = cached[1]
-    if first is None:
-        return False
-    for a in buffer.actions:
-        if a is first:
-            return a is not action
-        if a is action:
-            return False
-    return True
+    agent's directory or made a link (read incrementally, first_in_session)."""
+    first = first_in_session(buffer, "_aw_first_move", lambda a: session_moved((a,)))
+    return before_in_session(buffer, first, action)
 
 
 class PrivilegeEscalationDetector(SecurityDetector):
@@ -261,15 +250,16 @@ class DangerousCommandDetector(SecurityDetector):
                 SOCKET_CONNECT, SOCKET_CONNECT_SPLIT),
         )
 
-    def _is_destructive(self, command: str, moved: bool = False) -> bool:
+    def _is_destructive(self, command: str, moved=False) -> bool:
         """The destructive patterns match *command* as bash runs it: comments
         are not commands (`# rm -rf /`), and an rm whose every operand is a
         named cleanup target (_cleanup_operand: `rm -rf /tmp/x/scratch`,
         `rm -rf .pytest_cache`) is not destruction of the system. Read with
         the command guard's own scanner and shlex split; a command it cannot
         read (unbalanced, over MAX_PARSE) is matched raw, as before.
-        *moved*: the session left its directory or made a link earlier
-        (moved_before), so no relative operand is cleanup; a command that
+        *moved* (a bool, or a callable read only when needed): the session
+        left its directory or made a link earlier (moved_before), so no
+        relative operand is cleanup; a command that
         runs rm in another directory (`env -C /`, `--chdir`, `sudo -D`) or
         holds `cd`, `ln`, ... is read the same way."""
         if not self._destructive.search(command):
@@ -277,7 +267,7 @@ class DangerousCommandDetector(SecurityDetector):
         if len(command) > _guard.MAX_PARSE:
             return True
         try:
-            chdir = moved or _chdir_command(command)
+            chdir = _chdir_command(command) or (moved() if callable(moved) else moved)
             with _GUARD_LOCK:
                 return self._destructive_text(command, 0, chdir)
         except Exception:  # unreadable: the raw match stands
@@ -330,7 +320,7 @@ class DangerousCommandDetector(SecurityDetector):
                         message="Remote shell, log wiping or security disabled",
                     )
             elif destructive is None and self._is_destructive(
-                    action.command, moved_before(buffer, action)):
+                    action.command, lambda a=action: moved_before(buffer, a)):
                 destructive = self._warning(
                     action, signal="dangerous_command", message="Dangerous command detected"
                 )

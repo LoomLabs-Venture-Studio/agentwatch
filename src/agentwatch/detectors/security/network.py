@@ -11,7 +11,11 @@ from collections import Counter
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
-from agentwatch.parser.security_patterns import is_credential_like_path
+from agentwatch.parser.security_patterns import (
+    before_in_session,
+    first_in_session,
+    is_credential_like_path,
+)
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
@@ -633,31 +637,14 @@ def _reroutes(action) -> bool:
     return False
 
 
-def _first_reroute(buffer: ActionBuffer):
-    """The first action in *buffer* that _reroutes, or None. Cached per
-    buffer revision, on the buffer (the live dashboard checks every second)."""
-    cached = getattr(buffer, "_aw_first_reroute", None)
-    if cached is not None and cached[0] == buffer.revision:
-        return cached[1]
-    value = next((a for a in buffer.actions if _reroutes(a)), None)
-    buffer._aw_first_reroute = (buffer.revision, value)  # one assignment: a whole pair
-    return value
-
-
 def _session_rerouted(buffer: ActionBuffer, before) -> bool:
     """An action in *buffer* before *before* (any action when None) wrote a
-    client config or the hosts file, or set up a forward."""
-    first = _first_reroute(buffer)
-    if first is None:
-        return False
+    client config or the hosts file, or set up a forward (_reroutes; read
+    incrementally, first_in_session)."""
+    first = first_in_session(buffer, "_aw_first_reroute", _reroutes)
     if before is None:
-        return True
-    for a in buffer.actions:
-        if a is first:
-            return True
-        if a is before:
-            return False
-    return True
+        return first is not None
+    return before_in_session(buffer, first, before)
 
 
 def _loopback_host(host: str) -> bool:

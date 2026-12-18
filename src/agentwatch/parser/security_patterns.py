@@ -518,6 +518,43 @@ def session_moved(actions, before=None) -> bool:
     return False
 
 
+def first_in_session(buffer, attr: str, pred):
+    """The first action in *buffer* (an ActionBuffer) for which *pred* is
+    true, or None. Kept on the buffer under *attr* and read incrementally:
+    only actions added since the last call are tested, and once found the
+    answer sticks (an action that fell out of the buffer stays first)."""
+    actions = buffer.actions
+    cached = getattr(buffer, attr, None)
+    if cached is not None and cached[0] is not None:
+        return cached[0]
+    last = cached[1] if cached is not None else None
+    new = []
+    for a in reversed(actions):
+        if a is last:
+            break
+        new.append(a)
+    else:
+        if last is not None:
+            new = list(reversed(actions))  # the last one seen left: read all
+    first = next((a for a in reversed(new) if pred(a)), None)
+    setattr(buffer, attr, (first, actions[-1] if actions else None))  # one assignment
+    return first
+
+
+def before_in_session(buffer, first, action) -> bool:
+    """*first* (from first_in_session) came before *action* in *buffer*: it
+    is earlier in the buffer, or no longer in it (it fell out)."""
+    if first is None or first is action:
+        return False
+    seen_action = False
+    for a in buffer.actions:
+        if a is first:
+            return not seen_action
+        if a is action:
+            seen_action = True
+    return True
+
+
 def is_privilege_command(command: str | None, pattern=None, *, moved: bool = False) -> bool:
     """Does *command* look like a privilege-escalation attempt? A match of
     PRIVILEGE_COMMAND_REGEX (or *pattern*, the detector's copy) counts, as

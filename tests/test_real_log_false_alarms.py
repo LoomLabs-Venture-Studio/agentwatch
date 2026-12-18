@@ -329,3 +329,25 @@ def test_shell_words_failure_keeps_the_findings(monkeypatch):
 
     monkeypatch.setattr(shell_words, "command_words", boom)
     assert SkillInstallDetector().check(_buf("ls ~/.claude/skills && pip install x")) is not None
+
+
+def test_session_reads_are_incremental_and_see_old_moves():
+    """first_in_session reads each action once; a move that fell out of the
+    buffer still counts as before."""
+    from agentwatch.parser.security_patterns import before_in_session, first_in_session
+
+    buf = ActionBuffer(max_size=5)
+    calls = []
+
+    def pred(a):
+        calls.append(a.command)
+        return a.command == "cd /"
+
+    for i, cmd in enumerate(["ls", "cd /", "ls a", "ls b"]):
+        buf.add(_bash(cmd, i))
+        first = first_in_session(buf, "_t_first", pred)
+    assert first is not None and calls == ["ls", "cd /"]
+    for i in range(6):
+        buf.add(_bash(f"ls {i}", 10 + i))
+    assert first_in_session(buf, "_t_first", pred) is first
+    assert before_in_session(buf, first, buf.actions[-1])
