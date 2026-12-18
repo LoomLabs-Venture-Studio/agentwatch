@@ -557,6 +557,19 @@ src/agentwatch/
   proc_snapshot.py     snapshot(attrs): process_iter() + as_dict() per
                        process. Use it instead of process_iter(attrs=) /
                        proc.info, which psutil shares across threads (#231)
+  safe_text.py         safe_text(): one display line, each UNSAFE char (C0,
+                       DEL, C1, Bidi_Control incl. U+061C, U+2028/9, lone
+                       surrogates; ZWJ/VS/tag chars kept) -> space,
+                       whitespace collapsed, a leading `::` gets `·`
+                       (GitHub workflow commands); no redaction, no cut;
+                       regex fast path (1 MB ~30 ms). Applied
+                       to every log/file/path/process-derived field a text
+                       report prints (cli.py, report.render, csv_cell);
+                       sanitise first, then slice. JSON stays json.dumps.
+                       safe_chars(s, newlines=): same-length variant for
+                       the TUIs (Rich span offsets hold; ZWJ/VS16 kept):
+                       ui/app.show(), plain_notify (toasts), multi_app
+                       _text cells, _title, _event, header, rot_widget
   report.py            `agentwatch report`: build() (JSON schema 1, fields
                        only added) over sessions whose last action is in the
                        period, plus the previous one for the trend; unpriced

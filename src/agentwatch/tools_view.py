@@ -15,6 +15,7 @@ from typing import Any
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.history import _base, error_kind
 from agentwatch.parser.models import Action, is_tool_call
+from agentwatch.safe_text import safe_text
 
 SCHEMA = 1
 TARGET_LIMIT = 80
@@ -104,7 +105,7 @@ def render(data: dict[str, Any]) -> list[str]:
              f"{'total':>7} {'median':>7}"]
     for t in data["tools"]:
         lines.append(
-            f"  {t['tool'][:28]:<28} {t['calls']:>6} {t['failed']:>6} "
+            f"  {safe_text(t['tool'])[:28]:<28} {t['calls']:>6} {t['failed']:>6} "
             f"{t['failure_pct']:>5.0f}%  {t['top_error_kind'] or '-':<17} "
             f"{_dur(t['total_ms']):>7} {_dur(t['median_ms']):>7}")
     lines += ["", f"  Total: {s['calls']} calls, {s['failed']} failed. "
@@ -114,5 +115,6 @@ def render(data: dict[str, Any]) -> list[str]:
         for c in data["calls"]:
             when = datetime.fromisoformat(c["time"]).strftime("%H:%M:%S") if c["time"] else "-"
             status = "ok" if c["ok"] else f"FAIL {c['error_kind']}"
-            lines.append(f"  {when:>8}  {c['tool'][:20]:<20} {c['target']:<80}  {status}")
+            lines.append(f"  {when:>8}  {safe_text(c['tool'])[:20]:<20} "
+                         f"{safe_text(c['target']):<80}  {status}")
     return lines

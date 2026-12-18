@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from agentwatch.safe_text import safe_text
 from agentwatch.themes import ascii_safe
 
 JSON_SCHEMA = 1
@@ -260,7 +261,7 @@ def _n(n: int, word: str) -> str:
 
 def _cell(x: Any) -> str:
     """A name column: 22 wide, longer names cut with an ellipsis (columns stay aligned)."""
-    s, dots = str(x or "-"), ascii_safe("…", "...")
+    s, dots = safe_text(x or "-"), ascii_safe("…", "...")
     return f"{s if len(s) <= 22 else s[:22 - len(dots)] + dots:<22}"
 
 
@@ -269,7 +270,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
     t, days = rep["totals"], rep["period"]["days"]
     start = rep["period"]["start"][:10]
     end = rep["period"]["end"][:10]
-    scope = "".join(f"  {k}={v}" for k, v in rep["filters"].items() if v)
+    scope = "".join(f"  {k}={safe_text(v)}" for k, v in rep["filters"].items() if v)
     lines = [f"agentwatch report: last {days} days ({start} to {end}){scope}", ""]
     if not t["sessions"]:
         # report syncs by itself, but skips logs written in the last 60 s.
@@ -309,7 +310,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
         lines += ["", "  Cost by model"]
         for m in rep["models"][:limit]:
             hit = "" if m["cache_hit_pct"] is None else f"   cache {m['cache_hit_pct']:.0f}%"
-            lines.append(f"    {_cell(m['model'] or '(not logged)')} {m['agent']:<12} "
+            lines.append(f"    {_cell(m['model'] or '(not logged)')} {safe_text(m['agent']):<12} "
                          f"{_tok(m['tokens']):>7} tok {_usd(m['cost_usd']):>10}{hit}")
         if len(rep["models"]) > limit:
             lines.append(f"    ... and {len(rep['models']) - limit} more")
@@ -334,7 +335,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
             share = f"{_n(k['sessions'], 'session')} ({k['sessions_pct']:.0f}%)"
             lines.append(f"    {_cell(k['kind'])} {k['count']:>6}   {share:<20} "
                          f"{k['delta']:+d} vs previous")
-        tools = ", ".join(f"{t['tool']} {t['count']}" for t in e["by_tool"][:limit])
+        tools = ", ".join(f"{safe_text(t['tool'])} {t['count']}" for t in e["by_tool"][:limit])
         lines.append(f"    by tool: {tools}")
 
     s = rep["security"]
@@ -375,7 +376,11 @@ def write_csv(data: dict[str, Any], out: Any, root: str = "report") -> None:
 
 
 def csv_cell(x: Any) -> Any:
-    """None as empty; text a spreadsheet would run as a formula gets a leading '."""
+    """None as empty; text is one line without control characters (safe_text:
+    CSV goes to a terminal too); text a spreadsheet would run as a formula
+    gets a leading '."""
     if x is None:
         return ""
+    if isinstance(x, str):
+        x = safe_text(x)
     return "'" + x if isinstance(x, str) and x[:1] in ("=", "+", "-", "@", "\t", "\r") else x

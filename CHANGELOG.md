@@ -188,6 +188,22 @@ numbers refer to the GitHub repository.
   the session's shutdown summary records 2-4 requests. The call count now comes from
   `modelMetrics.<model>.requests.count` (1 when it is missing); tokens were already right.
   Existing history rows are corrected by the schema 4 re-read.
+- Text output no longer prints control characters taken from a session log, config file,
+  path or process (`safe_text.py`). A crafted log could clear the screen and print a fake
+  verdict, write the clipboard (OSC 52), or start a GitHub Actions workflow command
+  (`::stop-commands::`) with a newline in a path or command. Every non-printable character
+  (ESC, BEL, CR, LF, BS, C1, DEL, bidi overrides) becomes a space in the fields `check`,
+  `check --security`, `security-scan`, `stats`, `report`, `audit`, `config-scan`, `ps`,
+  `detect`, `scrub` and `budget status` print, and in `report`/`stats`/`tools` CSV cells.
+  JSON output is unchanged (already escaped); `tools`, `ledger`, `subagents` and alerts
+  already cleaned their text. The `watch` / `watch-all` dashboards drew them too (Rich passes
+  ESC through): every widget update, table cell, title, event line and toast now replaces
+  them with a space (`safe_chars`, same length, so styled spans stay aligned). Both helpers
+  share one rule: C0, DEL, C1, the Bidi_Control characters (U+061C, U+200E/F,
+  U+202A-202E, U+2066-2069), U+2028/2029 and lone surrogates; emoji joiners, variation
+  selectors and tag characters (flags) are kept. A field that would start a printed line with
+  `::` gets a `·` in front (`tools` tool column, `subagents` type, `report` cells), and the
+  `watch-all --headless` SIEM-failure line on stderr is cleaned too.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,
