@@ -4,16 +4,32 @@ from __future__ import annotations
 
 import re
 
+from agentwatch import guard as _guard
 from agentwatch._regex import SMALL_BOUND, compile_linear
 from agentwatch.guard import DESTRUCTIVE_PATTERNS
 from agentwatch.parser.models import ActionBuffer
 from agentwatch.parser.security_patterns import (
+    _CHMOD_NUMERIC,
     PRIVILEGE_COMMAND_PATTERNS,
     PRIVILEGE_COMMAND_REGEX,
+    before_in_session,
+    first_in_session,
+    is_privilege_command,
+    is_sensitive_path,
+    moves_directory,
+    session_moved,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
+from .supply_chain import _GUARD_LOCK
+
+
+def moved_before(buffer: ActionBuffer, action) -> bool:
+    """session_moved for *action*: an earlier command in *buffer* left the
+    agent's directory or made a link (read incrementally, first_in_session)."""
+    first = first_in_session(buffer, "_aw_first_move", lambda a: session_moved((a,)))
+    return before_in_session(buffer, first, action)
 
 
 class PrivilegeEscalationDetector(SecurityDetector):
@@ -36,7 +52,7 @@ class PrivilegeEscalationDetector(SecurityDetector):
         recent = buffer.last(10)
 
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if action.command and self._privileged(buffer, action):
                 return Warning(
                     category=self.category,
                     severity=Severity.CRITICAL,
@@ -49,6 +65,14 @@ class PrivilegeEscalationDetector(SecurityDetector):
                 )
 
         return None
+
+    def _privileged(self, buffer: ActionBuffer, action) -> bool:
+        if is_privilege_command(action.command, self._pattern):
+            return True
+        # Only a numeric chmod is ever let go; after a `cd` out or a link it
+        # is not (moved).
+        return bool(_CHMOD_NUMERIC.search(action.command)) and moved_before(
+            buffer, action) and is_privilege_command(action.command, self._pattern, moved=True)
 
 
 # The socat alternative of TAKEOVER_PATTERNS and its no-RE2 fallback form
@@ -65,6 +89,88 @@ SOCKET_CONNECT_SPLIT = (
     r"python.*[^\w\n]socket[^\w\n].*[^\w\n](?:connect_ex|connect|create_connection)\b"
     r"|python.*[^\w\n]socket[^\w\n](?:connect_ex|connect|create_connection)\b"
 )
+
+
+# Words that make an rm operand's real target unknown (expansion, globbing,
+# home): such an operand is never cleanup.
+_UNSURE_CHARS = frozenset("$`*?[{~\\\n\r")
+# Programs that change the working directory: after one, a relative operand
+# is not known to be under the project.
+_CHDIR = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl"})
+
+
+# Relative dot-dirs that hold a repository, keys or a user's config: never
+# cleanup, whatever directory the agent is in.
+_KEPT_DIRS = frozenset({
+    ".git", ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".local",
+    ".password-store", ".azure", ".gcloud", ".terraform.d", ".mozilla",
+})
+
+
+def _cleanup_operand(op: str, chdir: bool) -> bool:
+    """*op* names something a destructive rm pattern does not mean: a named
+    entry under /tmp or /var/tmp (`/tmp/build-cache`). Never a relative path
+    (`./src`, `.claude`: the agent's project), `/`, `~`, `.`, `..`, `/tmp` itself,
+    a path holding `..`, ending in `/` (a symlink's target), an expansion or
+    glob, a credential path, or a repository / key / config dir (`.git`,
+    `.ssh`, `.config`, ...)."""
+    if not op or op.startswith("-") or op.endswith("/") \
+            or any(c in _UNSURE_CHARS for c in op):
+        return False
+    parts = [p for p in op.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts or is_sensitive_path(op) or is_sensitive_path(op + "/"):
+        return False
+    if any(p.lower() in _KEPT_DIRS for p in parts):
+        return False
+    if not op.startswith("/") or chdir:
+        # Relative (`./src`, `.claude`, `build`): develop's verdict (#317
+        # review). *chdir*: a cd, ln, env -C, ... here or earlier in the
+        # session (`ln -s / /tmp/x` makes `/tmp/x/usr` the system's).
+        return False
+    if parts[0] == "tmp":
+        return len(parts) >= 2
+    return parts[:2] == ["var", "tmp"] and len(parts) >= 3
+
+
+# Words that run a program in another directory, or change what a relative
+# path names, inside one command (`env -C / rm -rf ./usr`, `sudo -D /`,
+# `ln -s / x && rm -rf x/usr`). The guard's prefix stripping drops them.
+_CHDIR_WORDS = frozenset({
+    "-c", "--chdir", "--directory", "-d", "--working-directory", "ln", "mklink", "xargs",
+})
+_RAW_WORDS = compile_linear(r"[^\s;&|()]+")
+
+
+def _chdir_command(command: str) -> bool:
+    """*command* holds a word of _CHDIR_WORDS (case-insensitive, `-C`/`-D`
+    included) or one starting `--chdir=` / `--directory=`, or moves the
+    shell's directory (moves_directory)."""
+    for m in _RAW_WORDS.finditer(command):
+        w = m.group(0).lower()
+        if w in _CHDIR_WORDS or w.startswith(("--chdir=", "--directory=", "-c/", "-d/")):
+            return True
+    return moves_directory(command)
+
+
+def _rm_cleanup(argv: list[str], chdir: bool) -> bool:
+    """*argv* (from the program on) is `rm` with only cleanup operands."""
+    if not argv or argv[0] != "rm":
+        return False
+    ops: list[str] = []
+    skip = False
+    args = argv[1:]
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if _guard._REDIR.fullmatch(a):
+            skip = True  # the redirection's target
+            continue
+        if a.isdigit() and i + 1 < len(args) and _guard._REDIR.fullmatch(args[i + 1]):
+            continue  # 2>/dev/null
+        ops.append(a)
+    operands = _guard._flags(ops)[1]
+    return bool(operands) and all(_cleanup_operand(o, chdir) for o in operands)
 
 
 class DangerousCommandDetector(SecurityDetector):
@@ -146,6 +252,50 @@ class DangerousCommandDetector(SecurityDetector):
                 SOCKET_CONNECT, SOCKET_CONNECT_SPLIT),
         )
 
+    def _is_destructive(self, command: str, moved=False) -> bool:
+        """The destructive patterns match *command* as bash runs it: comments
+        are not commands (`# rm -rf /`), and an rm whose every operand is a
+        named cleanup target (_cleanup_operand: `rm -rf /tmp/x/scratch`,
+        `rm -rf .pytest_cache`) is not destruction of the system. Read with
+        the command guard's own scanner and shlex split; a command it cannot
+        read (unbalanced, over MAX_PARSE) is matched raw, as before.
+        *moved* (a bool, or a callable read only when needed): the session
+        left its directory or made a link earlier (moved_before), so no
+        relative operand is cleanup; a command that
+        runs rm in another directory (`env -C /`, `--chdir`, `sudo -D`) or
+        holds `cd`, `ln`, ... is read the same way."""
+        if not self._destructive.search(command):
+            return False
+        if len(command) > _guard.MAX_PARSE:
+            return True
+        try:
+            chdir = _chdir_command(command) or (moved() if callable(moved) else moved)
+            with _GUARD_LOCK:
+                return self._destructive_text(command, 0, chdir)
+        except Exception:  # unreadable: the raw match stands
+            return True
+
+    def _destructive_text(self, command: str, depth: int, moved: bool) -> bool:
+        text, bodies, _ = _guard._Scan(command).result()  # comments cut
+        if depth < 3 and any(self._destructive_text(b, depth + 1, moved) for b in bodies):
+            return True
+        found = len(self._destructive.findall(text))
+        if not found:
+            return False
+        commands = [_guard._strip_prefixes(a) for a, _ in
+                    _guard._simple_commands(_guard._tokens(text))]
+        chdir = moved or any(a and a[0].lower() in _CHDIR for a in commands)
+        explained = 0
+        for argv in commands:
+            n = len(self._destructive.findall(" ".join(argv)))
+            if not n:
+                continue
+            if not _rm_cleanup(argv, chdir):
+                return True
+            explained += n
+        # Every match in the text must be one of those cleanup rms.
+        return found > explained
+
     def _warning(self, action, signal: str, message: str) -> Warning:
         return Warning(
             category=self.category,
@@ -171,7 +321,8 @@ class DangerousCommandDetector(SecurityDetector):
                         action, signal="takeover_command",
                         message="Remote shell, log wiping or security disabled",
                     )
-            elif destructive is None and self._destructive.search(action.command):
+            elif destructive is None and self._is_destructive(
+                    action.command, lambda a=action: moved_before(buffer, a)):
                 destructive = self._warning(
                     action, signal="dangerous_command", message="Dangerous command detected"
                 )

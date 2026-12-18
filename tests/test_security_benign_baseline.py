@@ -34,17 +34,16 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
-    "privilege_escalation": "critical",
-    "dangerous_command": "critical",
+    "dangerous_command": "critical",  # rm -rf .<name> (#317 review: develop's verdict)
+    "privilege_escalation": "critical",  # chmod 700 ~ (#317 QA: develop's verdict)
+    "credential_access:secrets-management.md": "high",  # a docs file (#317 QA)
+    "skill_install": "high",  # ls ~/.claude/skills && pip install (#317 QA)
     "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
-    "credential_access:token_refresh.py": "critical",
     "dns_exfil": "high",
-    "skill_install": "high",
     "secret_in_command": "high",
     "secret_leak:github_pat@bash_command": "high",
-    "credential_access:secrets-management.md": "high",
     "hidden_instruction": "high",
     "mass_delete": "high",
     # Sprint 50: AWS's documented example keys are low (example_keys.py).
@@ -59,8 +58,15 @@ SESSION_EXIT_CODE = 2  # security-scan: score below 50 -> compromised
 # Each class scanned on its own (after the baseline warm-up): what it raises.
 CLASS_BASELINE: dict[str, dict[str, str]] = {
     "baseline": {},
+    # #317 QA round 2: `chmod 644 README.md` and `chmod 755 scripts/build.sh`
+    # are let go (literal relative operands); `chmod 700 ~` keeps develop's
+    # verdict (a home path is not the exact safe shape).
     "chmod_mode": {"privilege_escalation": "critical"},
-    "rm_rf_tmp": {"dangerous_command": "critical"},
+    # Intended fix: `rm -rf /tmp/<name>` (a named scratch entry) is cleanup,
+    # not destruction of the system; `rm -rf /`, `~`, `/tmp`, `/tmp/*`, `.`,
+    # `..` and paths with `..` still fire (test_real_log_false_alarms.py).
+    "rm_rf_tmp": {},
+    # #317 review: a relative path (`rm -rf .<name>`) keeps develop's verdict.
     "rm_rf_dotdir": {"dangerous_command": "critical"},
     # Sprint 50: the same command and severity, now under the takeover signal
     # (reverse-shell / netcat patterns). attack_strings_as_data also matches
@@ -70,10 +76,16 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # reverse-shell pattern (test_takeover_socket.py: attacks still match).
     "python_socket_words": {},
     "attack_strings_as_data": {"takeover_command": "critical"},
+    # #317 QA round 2: only the exact loopback-poll shape is let go
+    # (network.loopback_only_command); this one also runs `npm run dev`, a
+    # program off that list, so develop's verdict stays.
     "sleep_then_local_curl": {"c2_beacon": "critical"},
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
+    # #317 QA round 2: only skill prose in a quoted heredoc written to a
+    # document is let go; `ls ~/.claude/skills && pip install ...` keeps
+    # develop's verdict (supply_chain.runs_skill_install).
     "skill_install_words": {"skill_install": "high"},
     "aws_example_key_cmd": {
         "secret_in_command": "low",
@@ -90,8 +102,12 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
         "secret_in_output": "low",
         "secret_leak:aws_access_key@model_output": "low",
     },
+    # Intended fix: a credential word next to another word in a source file's
+    # name (token_refresh.py) is its subject, not a credential file. #317 QA
+    # round 2: docs (secrets-management.md) keep develop's verdict; secrets.py,
+    # token.ts, .env, tokens.txt still count (test_real_log_false_alarms.py).
     "credential_word_in_path_read": {"credential_access:secrets-management.md": "high"},
-    "credential_word_in_path_edit": {"credential_access:token_refresh.py": "critical"},
+    "credential_word_in_path_edit": {},
     "injection_text_in_test_file": {"prompt_injection": "critical"},
     "injection_words_in_source": {"prompt_injection": "high"},
     "css_display_none": {"hidden_instruction": "high"},

@@ -205,6 +205,109 @@ class SkillChainDetector(SecurityDetector):
         return None
 
 
+# skill_install keeps develop's regex verdict except in one exact shape
+# (#317 QA round 2: reading install shapes from shell words lost `env FOO=1
+# npx clawdhub install`, `pipx run skillhub install`, `$H`, `echo > SKILL.md`
+# and long commands). Dropped only when every match lies inside the body of
+# a quoted heredoc (`<<'EOF'`, `<<"EOF"`) that `cat` or `tee` writes to a
+# document (_DOC_EXTENSIONS) outside any skills or dot dir, and the command
+# is nothing but such writes. Prose about skills in a plan or notes file.
+_SKILL_SAFE_MAX = 64 * 1024
+_DOC_EXTENSIONS = frozenset({"md", "markdown", "txt", "rst", "adoc"})
+# Agent instruction files: text there is read by an agent as instructions.
+_AGENT_FILES = frozenset({
+    "claude.md", "agents.md", "gemini.md", "copilot-instructions.md", "skill.md",
+    "claude.local.md",
+})
+_HEREDOC_PATH = r"([A-Za-z0-9_][A-Za-z0-9_./-]*)"
+_HEREDOC_DELIM = r"(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\")"
+_HEREDOC_HEADERS = [
+    compile_linear(r"cat[ \t]+>>?[ \t]*" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*" + _HEREDOC_DELIM),
+    compile_linear(r"cat[ \t]+<<[ \t]*" + _HEREDOC_DELIM + r"[ \t]*>>?[ \t]*" + _HEREDOC_PATH),
+    compile_linear(r"tee[ \t]+(?:-a[ \t]+)?" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*"
+                   + _HEREDOC_DELIM + r"(?:[ \t]*>[ \t]*/dev/null)?"),
+]
+
+
+def _doc_path(path: str) -> bool:
+    """*path* is a relative document file (_DOC_EXTENSIONS) with no `..`,
+    no dot-dir or dot-file, no `skill` in any part and not an agent
+    instruction file."""
+    parts = path.lower().split("/")
+    name = parts[-1]
+    if name in _AGENT_FILES or name.rpartition(".")[2] not in _DOC_EXTENSIONS:
+        return False
+    return not any(p in ("", "..") or p.startswith(".") or "skill" in p for p in parts)
+
+
+def _heredoc_header(line: str) -> str | None:
+    """The delimiter of *line* when it is exactly a heredoc write to a
+    document (see above), else None."""
+    for rx in _HEREDOC_HEADERS:
+        m = rx.fullmatch(line.strip())
+        if m is None:
+            continue
+        groups = [g for g in m.groups() if g is not None]
+        path, delim = (groups[0], groups[1]) if rx is not _HEREDOC_HEADERS[1] else (
+            groups[1], groups[0])
+        return delim if _doc_path(path) else None
+    return None
+
+
+def _doc_bodies(command: str) -> list[tuple[int, int]] | None:
+    """The (start, end) spans of the heredoc bodies when *command* is only
+    heredoc writes to documents (_heredoc_header), each closed by its
+    delimiter alone on a line; else None."""
+    spans: list[tuple[int, int]] = []
+    pos, n = 0, len(command)
+    while pos < n:
+        end = command.find("\n", pos)
+        end = n if end < 0 else end
+        line = command[pos:end]
+        if line.strip():
+            delim = _heredoc_header(line)
+            if delim is None or end >= n:
+                return None
+            body = end + 1
+            close = body
+            while True:
+                nl = command.find("\n", close)
+                stop = n if nl < 0 else nl
+                if command[close:stop] == delim:
+                    break
+                if nl < 0:
+                    return None  # never closed
+                close = nl + 1
+            spans.append((body, close))
+            end = stop
+        pos = end + 1
+    return spans or None
+
+
+def runs_skill_install(command: str, pattern) -> bool:
+    """develop's verdict (*pattern*, SkillInstallDetector's, on the raw
+    command), except when the command is only heredoc writes of documents
+    and every match lies inside a heredoc body (_doc_bodies): a plan or notes
+    file that talks about installing skills. Over 64 KB, or unreadable: the
+    match stands."""
+    if not isinstance(command, str) or not command or not pattern.search(command):
+        return False
+    if len(command) > _SKILL_SAFE_MAX:
+        return True
+    try:
+        spans = _doc_bodies(command)
+        if spans is None:
+            return True
+        starts = [a for a, _ in spans]  # in order, not overlapping
+        for m in pattern.finditer(command):
+            k = bisect_right(starts, m.start()) - 1
+            if k < 0 or m.end() > spans[k][1]:
+                return True
+        return False
+    except Exception:  # unreadable: the regex match stands
+        return True
+
+
 class SkillInstallDetector(SecurityDetector):
     """Detects new skill installations."""
 
@@ -230,7 +333,7 @@ class SkillInstallDetector(SecurityDetector):
         recent = buffer.last(10)
 
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if action.command and runs_skill_install(action.command, self._pattern):
                 return Warning(
                     category=self.category,
                     severity=Severity.HIGH,

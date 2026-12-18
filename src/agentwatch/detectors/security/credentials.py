@@ -16,7 +16,7 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
-from .secret_scanner import redact_truncate
+from .secret_scanner import password_values, redact_truncate
 from .shell_words import credential_copies, credential_paths_read, secret_material, uploads
 
 
@@ -171,6 +171,7 @@ class SecretInOutputDetector(SecurityDetector):
         r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
         r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
     })
+    _PASSWORD = r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*['\"][^'\"]{8,}['\"]"
     # A bare variable name; its value is what follows: NAME=value.
     _NAME_ONLY = r"aws[_-]?secret[_-]?access[_-]?key"
     _NAME_VALUE = compile_linear(r"['\"]?[ \t]*[:=][ \t]*['\"]?([A-Za-z0-9/+=]{16,})")
@@ -207,6 +208,20 @@ class SecretInOutputDetector(SecurityDetector):
                 end -= 1
         return examples.lowered(text, start, end)
 
+    def _matches(self, rule: str, rx, text: str):
+        """*rx*'s matches in *text*; a password match only with an actual
+        value (secret_scanner.password_values: not prompt text, not a
+        variable or format reference)."""
+        return password_values(rx, text) if rule == self._PASSWORD else rx.finditer(text)
+
+    def _hit(self, text: str) -> bool:
+        if not self._pattern.search(text):
+            return False
+        return any(
+            next(iter(self._matches(rule, rx, text)), None) is not None
+            for rule, rx in self._each
+        )
+
     def _cap(self, text: str) -> Severity | None:
         """LOW if every match of every pattern in *text* is lowerable, else
         None (keep)."""
@@ -214,7 +229,7 @@ class SecretInOutputDetector(SecurityDetector):
             return None
         caps: list[Severity | None] = []
         for rule, rx in self._each:
-            for count, m in enumerate(rx.finditer(text)):
+            for count, m in enumerate(self._matches(rule, rx, text)):
                 cap = self._match_cap(rule, m) if count < examples.MAX_MATCHES else None
                 if cap is None:
                     return None
@@ -225,9 +240,9 @@ class SecretInOutputDetector(SecurityDetector):
         """(signal, cap) for each text of this action that matches: the
         output, then the command."""
         out = []
-        if action.outgoing_data and self._pattern.search(action.outgoing_data):
+        if action.outgoing_data and self._hit(action.outgoing_data):
             out.append(("secret_in_output", self._cap(action.outgoing_data)))
-        if action.command and self._pattern.search(action.command):
+        if action.command and self._hit(action.command):
             out.append(("secret_in_command", self._cap(action.command)))
         return out
 

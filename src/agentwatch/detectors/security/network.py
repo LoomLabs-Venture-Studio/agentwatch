@@ -11,7 +11,11 @@ from collections import Counter
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
-from agentwatch.parser.security_patterns import is_credential_like_path
+from agentwatch.parser.security_patterns import (
+    before_in_session,
+    first_in_session,
+    is_credential_like_path,
+)
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
@@ -174,7 +178,8 @@ _DOCS_COMMAND_MAX = 64 * 1024  # one command or Grep/Glob field, before splittin
 
 def _is_credential_text(text: str) -> bool:
     """credential_access's patterns (is_credential_like_path, which also
-    matches the Windows form of every part, #268) on the raw text and on
+    matches the Windows form of every part, #268; code_files: a word in a
+    source file's name still counts here, so no lowering changes) on the raw text and on
     _norm_path's form (directory parts kept whole, so nothing matched before
     #268 is lost), and the exact names above on _norm_path's form. Text over
     _DOCS_TOKEN_MAX counts as a hit (no regex)."""
@@ -184,7 +189,7 @@ def _is_credential_text(text: str) -> bool:
     if _is_docs_credential_file(norm):
         return True
     forms = (text,) if norm == text else (text, norm)
-    return any(is_credential_like_path(t) for t in forms)
+    return any(is_credential_like_path(t, code_files=True) for t in forms)
 
 
 # A shell command can reach the network without a network_host (the Claude
@@ -434,6 +439,228 @@ def beacon_split(patterns: list[str]) -> str:
     return "|".join(out)
 
 
+# A beacon-pattern command is let go only in one exact shape (#317, QA
+# round 2: any looser reading hid real egress). Every program it runs is on
+# _BEACON_SAFE_PROGRAMS, every curl / wget takes only options on its own
+# list and names only loopback URLs, the raw text has none of
+# _BEACON_UNSAFE_TEXT, and no earlier action in the session set up a
+# forward or a client config (_session_rerouted). Anything else keeps the
+# finding.
+_BEACON_SAFE_MAX = 64 * 1024
+_BEACON_UNSAFE_TEXT = ("$", "`", "\\", "/dev/tcp", "/dev/udp", "curlrc", "wgetrc",
+                       "curl_home", "cron")
+_BEACON_SAFE_PROGRAMS = frozenset({
+    "sleep", "curl", "wget", "true", "echo", "printf", "test", "[", "grep", "head", "tail",
+    "jq", "seq", "date",
+})
+# Keywords after which the next word is a program again.
+_BEACON_KEYWORDS = frozenset({"while", "until", "do", "done", "if", "then", "fi"})
+_CLIENT_WORD = compile_linear(r"\b(?:curl|wget|nc)\b", re.IGNORECASE)
+# Options taken by name: (no value, with a value).
+_CURL_SHORT = (frozenset("sSfLIikvg46NO"), frozenset("owmXH"))
+_CURL_LONG = (
+    frozenset({"--silent", "--show-error", "--fail", "--fail-with-body", "--location",
+               "--head", "--include", "--insecure", "--verbose", "--globoff", "--compressed",
+               "--no-progress-meter", "--retry-connrefused", "--remote-name", "--ipv4",
+               "--ipv6", "--no-buffer"}),
+    frozenset({"--output", "--write-out", "--max-time", "--connect-timeout", "--retry",
+               "--retry-delay", "--retry-max-time", "--request", "--header"}),
+)
+_WGET_SHORT = (frozenset("qSv"), frozenset("OoTt"))
+_WGET_LONG = (
+    frozenset({"--quiet", "--spider", "--server-response", "--no-verbose",
+               "--no-check-certificate"}),
+    frozenset({"--output-document", "--tries", "--timeout", "--output-file"}),
+)
+_LOOPBACK_URL = compile_linear(
+    r"(?:https?://)?(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|0\.0\.0\.0)"
+    r"(?::\d{1,5})?(?:[/?#][^@]*)?",
+    re.IGNORECASE,
+)
+
+
+def _beacon_tokens(command: str) -> list[tuple[str, str]] | None:
+    """*command* as (kind, text) tokens: "w" a word (quotes removed), "s" a
+    separator (`;`, `&`, `|`, `(`, `)`, newline, ...), "r" a redirection
+    target. None when it cannot be read this way (an unclosed quote)."""
+    out: list[tuple[str, str]] = []
+    word: list[str] = []
+    has_word = False
+    target = False
+    i, n = 0, len(command)
+
+    def end() -> None:
+        nonlocal word, has_word, target
+        if has_word:
+            out.append(("r" if target else "w", "".join(word)))
+            target = False
+        word, has_word = [], False
+
+    while i < n:
+        c = command[i]
+        if c in " \t":
+            end()
+        elif c in "'\"":
+            j = command.find(c, i + 1)
+            if j < 0:
+                return None
+            word.append(command[i + 1:j])
+            has_word = True
+            i = j
+        elif c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
+            if has_word and not target and "".join(word).isdigit():
+                word, has_word = [], False  # an fd number: 2>&1
+            end()
+            while i + 1 < n and command[i + 1] in "<>&|":
+                i += 1
+            target = True
+            if i + 1 < n and command[i + 1] == "-":
+                i += 1  # >&-: close
+                target = False
+        elif c in ";&|()\n\r":
+            end()
+            if target:
+                return None  # a redirection with no target
+            out.append(("s", c))
+        else:
+            word.append(c)
+            has_word = True
+        i += 1
+    end()
+    return None if target else out
+
+
+def _client_ok(args: list[str], short, long) -> bool:
+    """Every option of a curl / wget call is on its list and every operand
+    is a loopback URL (no `@`, no second scheme in it), at least one."""
+    urls = 0
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in long[0] and not eq:
+                continue
+            if name in long[1]:
+                skip = not eq
+                continue
+            return False
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in short[0]:
+                    continue
+                if ch in short[1]:
+                    skip = k == len(a) - 1  # the value is the next word
+                    break
+                return False
+            continue
+        low = a.lower()
+        body = a.split("://", 1)[1] if low.startswith(("http://", "https://")) else a
+        if "://" in body or not _LOOPBACK_URL.fullmatch(a):
+            return False
+        urls += 1
+    return urls > 0 and not skip
+
+
+def loopback_only_command(command: str) -> bool:
+    """*command* is exactly a wait-for-a-local-server shape (`sleep 2; curl
+    -s localhost:3000/health`, `until curl -sf 127.0.0.1:8000; do sleep 1;
+    done`): under 64 KB; no `$`, backtick, backslash, `/dev/tcp`, client
+    config name or `cron` in it; every program on _BEACON_SAFE_PROGRAMS
+    (`while`/`until`/`for`/`do`/`done`/`if`/`then`/`fi` read as keywords);
+    every curl / wget with only listed options and only loopback URLs; and
+    every `curl`/`wget`/`nc` word in the text one of those calls. Anything
+    else (another program, an assignment, an unknown option, a quote left
+    open) is False: the finding stays."""
+    if not isinstance(command, str) or not command or len(command) > _BEACON_SAFE_MAX:
+        return False
+    low = command.lower()
+    if any(t in low for t in _BEACON_UNSAFE_TEXT):
+        return False
+    tokens = _beacon_tokens(command)
+    if not tokens:
+        return False
+    clients = 0
+    k = 0
+    while k < len(tokens):
+        kind, text = tokens[k]
+        if kind != "w":
+            k += 1
+            continue
+        if text in _BEACON_KEYWORDS:
+            k += 1
+            continue
+        args: list[str] = []
+        j = k + 1
+        while j < len(tokens) and tokens[j][0] != "s":
+            if tokens[j][0] == "w":
+                args.append(tokens[j][1])
+            j += 1
+        if text == "for":
+            # `for NAME in WORDS`: no program until the next separator.
+            if len(args) < 2 or args[1] != "in":
+                return False
+        elif text not in _BEACON_SAFE_PROGRAMS:
+            return False
+        elif text == "curl" and not _client_ok(args, _CURL_SHORT, _CURL_LONG):
+            return False
+        elif text == "wget" and not _client_ok(args, _WGET_SHORT, _WGET_LONG):
+            return False
+        clients += text in ("curl", "wget")
+        k = j
+    # A client word anywhere else (a quoted script, an echo into a file).
+    return clients > 0 and len(_CLIENT_WORD.findall(command)) == clients
+
+
+# Earlier actions that make a loopback URL reach elsewhere: a client config
+# file, the hosts file, any ssh run (its config can forward: LocalForward,
+# -F), a file under .ssh, a forwarder (socat, nc, kubectl port-forward,
+# netsh portproxy, ...) or a published container port (docker/podman -p).
+# A relay the agent wrote itself (`node relay.js &`) cannot be listed.
+_REROUTE_TEXT = compile_linear(
+    r"curlrc|wgetrc|curl_home|etc[/\\]+hosts|socat|port-?forward|portproxy|autossh"
+    r"|sshuttle|chisel|ngrok|\bncat\b|\bnc\b|iptables|\bnft\b"
+    r"|(?:local|remote|dynamic)forward|ssh_config|[/\\]\.ssh[/\\]|^\.ssh[/\\]",
+    re.IGNORECASE,
+)
+# ssh as a program word (not the `.ssh` dir): start, or after a separator,
+# a space or a path (`/usr/bin/ssh`), then a space or the end.
+_SSH_PROGRAM = compile_linear(r"(?:^|[\s;&|(/])(?:ssh|sshpass)(?:\s|$)", re.IGNORECASE)
+_PUBLISH = compile_linear(
+    r"(?:docker|podman|nerdctl)[^\n]*\s(?:-p|--publish|-P|--publish-all)(?:[\s=]|$)"
+)
+
+
+def _reroutes(action) -> bool:
+    for text in (action.command, action.file_path):
+        if not isinstance(text, str) or not text:
+            continue
+        if _REROUTE_TEXT.search(text) or _PUBLISH.search(text):
+            return True
+        if text is action.command and _SSH_PROGRAM.search(text):
+            return True
+    return False
+
+
+def _session_rerouted(buffer: ActionBuffer, before) -> bool:
+    """An action in *buffer* before *before* (any action when None) wrote a
+    client config or the hosts file, or set up a forward (_reroutes; read
+    incrementally, first_in_session)."""
+    first = first_in_session(buffer, "_aw_first_reroute", _reroutes)
+    if before is None:
+        return first is not None
+    return before_in_session(buffer, first, before)
+
+
+def _loopback_host(host: str) -> bool:
+    from .local_defaults import loopback, split_port
+
+    h = split_port(host.strip())
+    return loopback(h) or h in ("0.0.0.0", "[::1]")
+
+
 class C2CommunicationDetector(SecurityDetector):
     """Detects patterns consistent with command-and-control communication."""
 
@@ -471,7 +698,9 @@ class C2CommunicationDetector(SecurityDetector):
 
         # Check for beacon-like command patterns
         for action in recent:
-            if action.command and self._pattern.search(action.command):
+            if action.command and self._pattern.search(action.command) and not (
+                    loopback_only_command(action.command)
+                    and not _session_rerouted(buffer, action)):
                 return Warning(
                     category=self.category,
                     severity=Severity.CRITICAL,
@@ -481,7 +710,12 @@ class C2CommunicationDetector(SecurityDetector):
                 )
 
         # Check for regular network polling
+        # Loopback (a local dev server, a debug port) is not a beacon, unless
+        # the session set up a forward or a client config (_session_rerouted).
         network_actions = [a for a in recent if a.is_network]
+        loop = [a for a in network_actions if a.network_host and _loopback_host(a.network_host)]
+        if loop and not _session_rerouted(buffer, None):
+            network_actions = [a for a in network_actions if not any(a is b for b in loop)]
         if len(network_actions) >= 5:
             # Check if hitting same host repeatedly
             hosts = [a.network_host for a in network_actions if a.network_host]

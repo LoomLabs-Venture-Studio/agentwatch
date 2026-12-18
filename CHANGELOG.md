@@ -100,6 +100,79 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `dangerous_command` no longer fires on shell comments or named scratch cleanup under
+  `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
+  guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
+  every operand is a named entry under `/tmp` or `/var/tmp` (`rm -rf /tmp/build-cache`) is
+  cleanup, unless a `cd`, `ln`, `xargs`, `env -C`, `--chdir` or `sudo -D` is in the
+  command or an earlier `cd` out of the agent's directory or `ln` is in the session. Any
+  relative path (`rm -rf ./src`, `.claude`, `.pytest_cache`), `/`, `~`, `/tmp` itself,
+  `/tmp/*`, paths with `..` or a trailing `/`, globs, expansions and credential paths keep
+  develop's verdict; a command the scanner cannot read is matched raw.
+- `skill_install` no longer fires on skill prose written to a document: a command that is
+  only `cat > notes.md <<'EOF'` / `cat <<"EOF" >> PLAN.md` / `tee [-a] doc.txt <<'EOF'`
+  writes (a quoted heredoc into a relative `.md`, `.markdown`, `.txt`, `.rst` or `.adoc`
+  file outside any skills or dot dir, not `CLAUDE.md`, `AGENTS.md` or `SKILL.md`), with
+  every rule match inside a heredoc body. Everything else keeps develop's regex verdict:
+  any other program in the command, an unquoted heredoc, an issue body, a commit message,
+  a command over 64 KB.
+- `credential_access` no longer fires on a source-code file named after what it handles
+  (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`; editing one was
+  critical). The word patterns (password, secret, token, api key, keychain, ...) skip a
+  file only when its extension is source code (`.py`, `.ts`, `.js`, `.go`, `.rs`, `.java`,
+  `.rb`, `.c`, `.cpp`, `.h`, `.cs`, `.kt`, `.swift`, ...), the word sits only in the
+  name before its first dot, and that name holds a word saying the code works on secrets
+  (`scanner`, `refresh`, `reset`, `form`, `utils`, `validator`, `redact`, ...). Docs, text, data and config files
+  (`bank_passwords.md`, `secrets-management.md`, `tokens.txt`, `secrets.yaml`), a word in
+  a parent dir (`config/secrets/prod.py`), any other name (`secrets.py`,
+  `secrets.local.py`, `stripe_secret.py`, `openai_api_key.py`, `test_secret.py`), names over 255
+  chars and credential files (`.env`, SSH keys, `*.pem`, `secrets.json`, ...) keep
+  develop's verdict; so does the docs-lookup check in `exfil_pattern`.
+- `privilege_escalation` no longer fires on one exact numeric `chmod` shape: run as a
+  command, only `-R`/`-v`/`-c`/`-f` options, a mode with no setuid/setgid bit, and every
+  operand a literal relative path (`chmod 644 README.md`, `chmod 755 scripts/build.sh`,
+  `chmod 777 build/out`). Any `/`, `~`, `..`, `$`, backtick, glob or quote, a dot-file or
+  dot-dir (`.ssh`, `.bashrc`, `.git/hooks`), `passwd`, `shadow`, `sudoers`, `id_*`,
+  `authorized_keys`, a credential path, a `cd`, `ln`, `xargs`, `find`, `env`, `-C` or
+  `--chdir` in the command, or an earlier `cd` out of the agent's directory (`cd /etc`,
+  `cd ~`, `cd ..`, any absolute `cd`) or `ln` in the session keeps develop's verdict
+  (`chmod 700 ~/.x`, `chmod 600 ~/.ssh/config` and `chmod 755 scripts/*.sh` still fire).
+  Symbolic setuid and world-writable chmods run as a command are now found too (`chmod u+s
+  f`, `chmod -R a+w /usr/local`, `chmod -R 777 /home/u`).
+- A password prompt is no longer a leaked password. `password_assignment` (secret_leak) and
+  the same rule in `secret_in_command` / `secret_in_output` now need an actual value: not
+  the closing quote of a prompt string followed by code (`read -rsp "Password: " PW`,
+  `getpass("Password: ")`, `prompt("Password: " + x)`), not a value across lines, not a
+  variable, command or template reference (`${DB_PASSWORD}`, `$DB_PASSWORD`, `$(cat f)`,
+  `{{ pw }}`, `{password}`, `%(password)s`). Text after a prompt that holds a `<` (`read -p
+  "Password: " PW <<< "..."`) or is glued with `.` is a value. `$(echo ...)` / `$(printf ...)`, `${VAR:-x}` and `{...}` holding a digit
+  style defaults print or hold a literal and still count. A line's quote state is carried
+  from one match to the next (1 MB of dense labels under 0.5 s). After a prompt, matching resumes at its quote, so
+  a real assignment right after it is still found. `password = "..."`, `{"password": "..."}`,
+  a value glued to a closing quote and a quote inside another string still count.
+- `c2_beacon` no longer fires on one exact loopback-poll shape: `sleep 1; curl
+  localhost:3000/health`, `until curl -sf 127.0.0.1:8000; do sleep 1; done`. The command
+  must be under 64 KB with no `$`, backtick, backslash, `/dev/tcp`, `cron` or client config
+  name in it; every program in it must be one of sleep, curl, wget, true, echo, printf,
+  test, `[`, grep, head, tail, jq, seq, date (while/until/for/do/done/if/then/fi read as
+  keywords); every curl / wget may only take listed options (no `-K`, `-x`, `-d`, `-i`,
+  `--url`, ...) and name only loopback URLs (no `@`, no second URL inside); every `curl` /
+  `wget` / `nc` word in the text must be one of those calls; and no earlier action in the
+  session may have written a `.curlrc` / `.wgetrc`, the hosts file or a file under `.ssh`,
+  run `ssh` at all (its config can forward), published a container port (`docker run -p`)
+  or set up a forwarder (socat, nc, `port-forward`, ...). A relay the agent wrote itself
+  and started earlier (`node relay.js &`) is not seen. Anything else keeps the
+  finding (`npm run dev & sleep 2; curl localhost` and `sleep 5; cat log; curl localhost`
+  still fire). `repeated_beacon` skips loopback hosts only in a session with no such
+  forward or config.
+- `loop` no longer fires on different successful edits to one file. An Edit or MultiEdit
+  whose result came back successful is keyed on what it changes: its old/new text pairs,
+  whitespace removed and each pair unordered, so 6 different edits to one file are work,
+  while the same edit repeated, an edit and its undo (A->B, B->A) and whitespace-only edits
+  are still one loop. A failed edit, one whose result is not in yet, a Write, NotebookEdit or
+  patch keeps develop's tool + path key. The coach hook's loop breaker denies a call when
+  the armed loop is either key it can get, so failing edits to a file are denied as before,
+  and only a different edit after a loop of successful identical edits is let through.
 - The command guard did not normalise paths: Read of `~/.ssh/./id_rsa`, `.ssh//id_rsa`,
   `.ssh/x/../id_rsa`, `.aws/./credentials` and a content-mode Grep of `~/.ssh/.` were
   allowed. A path is now matched both as written and normalised (`posixpath.normpath`), so

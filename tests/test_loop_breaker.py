@@ -141,6 +141,8 @@ def test_subagent_state_is_separate_from_parent(tmp_path):
     ("Bash", {"command": CMD, "description": "run it"}),
     ("Edit", {"file_path": "/p/a.py", "old_string": "a", "new_string": "b"}),
     ("Write", {"file_path": "/p/a.py", "content": "x"}),
+    ("MultiEdit", {"file_path": "/p/a.py", "edits": [{"old_string": "a", "new_string": "b"}]}),
+    ("NotebookEdit", {"notebook_path": "/p/n.ipynb", "new_source": "x = 1"}),
     ("Read", {"file_path": "/p/a.py"}),
     ("mcp__claude-in-chrome__javascript_tool", {"action": "javascript_exec", "tabId": 1,
                                                 "text": "document.title"}),
@@ -152,6 +154,76 @@ def test_pre_tool_use_key_matches_loop_detector(tmp_path, tool, tool_input):
         buffer.add(action)
     warning = LoopDetector().check(buffer)
     assert warning.details["loop_id"] == coach.call_loop_id(tool, tool_input)
+
+
+def _edit_transcript(tmp_path: Path, calls: list[tuple[str, dict]], error: str | None) -> Path:
+    entries = [e for i, (n, inp) in enumerate(calls) for e in _call(i, n, inp, error=error)]
+    t = tmp_path / "s.jsonl"
+    t.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    return t
+
+
+def test_different_edit_to_the_looping_file_is_allowed(tmp_path):
+    """The same successful edit 10 times arms the breaker (successful calls
+    reach the 10-call warm-up later than failed ones); a different edit to
+    that file is new work and is never denied. The same edit again is."""
+    same = {"file_path": "/p/a.py", "old_string": "a", "new_string": "b"}
+    t = _edit_transcript(tmp_path, [("Edit", same)] * 10, error=None)
+    _hook(t, "PostToolUse", same, tool="Edit", tool_use_id="t9")
+    other = {"file_path": "/p/a.py", "old_string": "a", "new_string": "c"}
+    assert _hook(t, "PreToolUse", other, tool="Edit") is None
+    assert _denied(_hook(t, "PreToolUse", same, tool="Edit"))
+
+
+def test_failing_edits_deny_any_next_edit_to_the_file(tmp_path):
+    """Failing edits keep develop's per-file key: the next edit to that file
+    is denied whatever it writes, as on develop."""
+    calls = [("Edit", {"file_path": "/p/a.py", "old_string": f"x{i}", "new_string": f"y{i}"})
+             for i in range(6)]
+    t = _edit_transcript(tmp_path, calls, error="String to replace not found")
+    _hook(t, "PostToolUseFailure", calls[-1][1], tool="Edit", tool_use_id="t5")
+    nxt = {"file_path": "/p/a.py", "old_string": "x9", "new_string": "y9"}
+    assert _denied(_hook(t, "PreToolUse", nxt, tool="Edit"))
+
+
+def _qa_edit(old: str, new: str) -> tuple[str, dict]:
+    return ("Edit", {"file_path": "/p/a.py", "old_string": old, "new_string": new})
+
+
+_QA_SHAPES = {
+    "same": lambda i: _qa_edit("a", "b"),
+    "toggle": lambda i: _qa_edit("a", "b") if i % 2 == 0 else _qa_edit("b", "a"),
+    "space": lambda i: _qa_edit("a" + " " * i, "a" + " " * (i + 1)),
+}
+
+
+@pytest.mark.parametrize("error", ["boom", None])
+@pytest.mark.parametrize("n", [6, 8, 12])
+@pytest.mark.parametrize("shape", list(_QA_SHAPES))
+def test_breaker_denies_qa_edit_loops(tmp_path, shape, n, error):
+    """QA #317: the same edit, an edit and its undo, and whitespace-only
+    edits, failing or not: the next such edit is denied when develop denies
+    it (failed calls count twice toward the 10-call warm-up, so 6 or 8
+    successful calls arm nothing there either)."""
+    make = _QA_SHAPES[shape]
+    calls = [make(i) for i in range(n)]
+    t = _edit_transcript(tmp_path, calls, error=error)
+    event = "PostToolUseFailure" if error else "PostToolUse"
+    _hook(t, event, calls[-1][1], tool="Edit", tool_use_id=f"t{n - 1}")
+    out = _hook(t, "PreToolUse", make(n)[1], tool="Edit")
+    assert _denied(out) == bool(error or n >= 10)
+
+
+def test_six_different_successful_edits_do_not_arm(tmp_path):
+    calls = [("Edit", {"file_path": "/p/a.py", "old_string": f"x{i}", "new_string": f"y{i}"})
+             for i in range(6)]
+    entries = [e for i, (n, inp) in enumerate(calls) for e in _call(i, n, inp, error=None)]
+    t = tmp_path / "s.jsonl"
+    t.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    _hook(t, "PostToolUse", calls[-1][1], tool="Edit", tool_use_id="t5")
+    nxt = {"file_path": "/p/a.py", "old_string": "x9", "new_string": "y9"}
+    assert _hook(t, "PreToolUse", nxt, tool="Edit") is None
+    assert _hook(t, "PreToolUse", calls[0][1], tool="Edit") is None
 
 
 def test_loop_clearing_rearms(tmp_path):

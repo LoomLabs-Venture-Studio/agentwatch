@@ -11,18 +11,82 @@ from agentwatch.parser.models import ActionBuffer, is_tool_call
 
 from ..base import Category, Detector, Severity, Warning
 from ..security.secret_scanner import redact_secrets, redact_truncate
+from .fake_green import _args as _tool_args
 
 # Cap for details["last_command"]. Every display slices to <= 100 chars; 200
 # keeps extra context for SIEM consumers and the live dedup key.
 _LAST_COMMAND_MAX_CHARS = 200
 
 
-def _loop_key(a) -> str:
-    """Identify an action for loop counting: tool + file path, else command.
+# An edit's before/after text, in each parser's spelling (fake_green's _args
+# finds the input). Only an edit made of these pairs gets a content key.
+_EDIT_PAIRS = (
+    ("old_string", "new_string"), ("old_str", "new_str"), ("oldString", "newString"),
+    ("old_text", "new_text"),
+)
+# Fields that also say what is written: an edit holding any of them keeps the
+# per-file key (Write, NotebookEdit, patches, Codex `input`).
+_OTHER_CONTENT = ("content", "file_text", "new_source", "diff", "patch", "input")
 
-    With neither (MCP tools, WebSearch, ...), a short hash of the tool input:
-    31 javascript_tool calls with 19 different scripts are not a loop.
-    """
+
+def _squeeze(value: object) -> str | None:
+    """*value* without any whitespace (`a b`, `ab` and `ab ` are one edit),
+    or None when it is not text."""
+    return "".join(value.split()) if isinstance(value, str) else None
+
+
+def _pair(args: dict) -> tuple[str, str] | None:
+    """The edit's (before, after) text, squeezed and sorted (A->B and B->A
+    are one pair), or None unless *args* holds exactly one such pair."""
+    pairs = [(args.get(o), args.get(n)) for o, n in _EDIT_PAIRS
+             if args.get(o) is not None or args.get(n) is not None]
+    if len(pairs) != 1:
+        return None
+    old, new = (_squeeze(v) for v in pairs[0])
+    if old is None or new is None:
+        return None
+    return (old, new) if old <= new else (new, old)
+
+
+def edit_content_key(a) -> str | None:
+    """The key of what a file edit changes: tool + path + a hash of its
+    before/after text pair(s), whitespace removed and each pair unordered,
+    so the same edit, an edit and its undo (A->B, B->A) and whitespace-only
+    changes share one key. None (the per-file key applies) unless the input
+    is only old/new pairs: an Edit, or a MultiEdit's `edits` list."""
+    if not (a.file_path and a.is_file_edit):
+        return None
+    args = _tool_args(a)
+    if any(args.get(k) is not None for k in _OTHER_CONTENT):
+        return None
+    edits = args.get("edits")
+    if edits is not None:
+        if not isinstance(edits, list) or not edits or any(
+                k in args for pair in _EDIT_PAIRS for k in pair):
+            return None
+        pairs = [_pair(e) if isinstance(e, dict) else None for e in edits]
+    else:
+        pairs = [_pair(args)]
+    if any(p is None for p in pairs):
+        return None
+    dump = json.dumps(sorted(pairs))
+    return f"{a.tool_name}:{a.file_path}#{hashlib.sha1(dump.encode()).hexdigest()[:8]}"
+
+
+def _succeeded(a) -> bool:
+    """The call is known to have succeeded: success, and for a parser that
+    logs the call before its result (Claude Code, Cline: raw tool_use) the
+    result has been merged into it."""
+    if not a.success or a.error_message:
+        return False
+    raw = a.raw if isinstance(a.raw, dict) else {}
+    return raw.get("type") != "tool_use" or a.result_revision > 0
+
+
+def _file_key(a) -> str:
+    """Tool + file path, else command; with neither (MCP tools, WebSearch,
+    ...), a short hash of the tool input: 31 javascript_tool calls with 19
+    different scripts are not a loop."""
     target = a.file_path or a.command
     if not target and a.raw.get("input") is not None:
         # ponytail: only parsers whose raw holds the input dict (Claude Code,
@@ -30,6 +94,28 @@ def _loop_key(a) -> str:
         dump = json.dumps(a.raw["input"], sort_keys=True, default=str)
         target = hashlib.sha1(dump.encode()).hexdigest()[:8]
     return f"{a.tool_name}:{target or ''}"
+
+
+def _loop_key(a) -> str:
+    """Identify an action for loop counting (_file_key). A file edit known
+    to have succeeded is keyed on what it changes (edit_content_key): six
+    different edits to one file are work, the same edit six times, an edit
+    and its undo, or whitespace-only edits are a loop. A failed edit, or one
+    whose result is not in yet, keeps the per-file key: retrying a failing
+    edit to one file is a loop whatever it writes."""
+    if _succeeded(a):
+        key = edit_content_key(a)
+        if key is not None:
+            return key
+    return _file_key(a)
+
+
+def call_loop_keys(a) -> tuple[str, ...]:
+    """Every key a call not yet run may get: the per-file key, and the
+    content key when it succeeds (the coach hook's PreToolUse has no
+    result yet)."""
+    key = edit_content_key(a)
+    return (_file_key(a),) if key is None else (_file_key(a), key)
 
 
 class LoopDetector(Detector):
