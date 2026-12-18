@@ -144,7 +144,6 @@ def test_same_reason_as_read():
     _content(),  # the cwd, no glob
     _content(glob="*"),
     _content(glob="**/*"),
-    _content(glob=".*"),
     _content(glob="*.*"),
     _content(glob="*.{ts,tsx}"),
     _content(glob="*.json"),

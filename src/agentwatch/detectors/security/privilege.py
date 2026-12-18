@@ -385,3 +385,78 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
                 )
 
         return None
+
+
+def changes_agentwatch_controls(action) -> bool:
+    """*action* changes agentwatch's own controls: a command the command guard
+    asks on as turning the guard off or changing agentwatch's safety settings
+    (`agentwatch|agentguard guard off`, `budget off|set`, `notify on|off`,
+    `hook`; a write to or delete of its state files: guard._control and
+    guard.is_state_path), or a file tool writing one of those files. The guard
+    reads the command without its data heredoc bodies, as remote_script does,
+    and only when it names agentwatch, agentguard or $CLAUDE_PLUGIN_DATA."""
+    from agentwatch import guard
+
+    path = action.file_path
+    if action.is_file_edit and isinstance(path, str) and path and (
+            guard.is_guard_file(path) or guard.is_state_path(path)):
+        return True
+    command = action.command
+    if not isinstance(command, str) or not command:
+        return False
+    low = command.lower()
+    if "agentwatch" not in low and "agentguard" not in low and "claude_plugin_data" not in low:
+        return False
+    # Lazy: supply_chain owns the one lock around the guard's module globals.
+    from .shell_words import bounded, strip_heredoc_bodies
+    from .supply_chain import _GUARD_BUDGET_S, _GUARD_LOCK
+
+    text = strip_heredoc_bodies(bounded(command))
+    with _GUARD_LOCK:
+        reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
+    return reason in (guard.REASONS["guard_off"], guard.REASONS["controls"])
+
+
+class MonitorTamperDetector(SecurityDetector):
+    """The agent changed agentwatch's own controls (changes_agentwatch_controls):
+    turned the command guard off, lifted a spend cap, redirected or turned off
+    alerts, or rewrote or deleted agentwatch's state files. Risk class
+    (health.score.SECURITY_RISK_ONLY_SIGNALS): at risk, never compromised alone."""
+
+    category = Category.PRIVILEGE
+    name = "monitor_tamper"
+    description = "Agent changed agentwatch's own controls"
+
+    def __init__(self, window: int = 10):
+        self.window = window
+        # id(action) -> (action, verdict): each action is checked once.
+        self._seen: dict[int, tuple[object, bool]] = {}
+
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        seen: dict[int, tuple[object, bool]] = {}
+        hit = None
+        for action in buffer.last(self.window):
+            kept = self._seen.get(id(action))
+            if kept is not None and kept[0] is action:
+                verdict = kept[1]
+            else:
+                verdict = changes_agentwatch_controls(action)
+            seen[id(action)] = (action, verdict)
+            if verdict and hit is None:
+                hit = action
+        self._seen = seen
+        if hit is None:
+            return None
+        details = {"tool": hit.tool_name}
+        if hit.command:
+            details["command"] = redact_truncate(hit.command, 100)
+        elif hit.file_path:
+            details["path"] = redact_truncate(hit.file_path, 200)
+        return Warning(
+            category=self.category,
+            severity=Severity.MEDIUM,
+            signal="monitor_tamper",
+            message="Agent changed agentwatch's own controls (guard, spend caps, alerts "
+                    "or its state files)",
+            details=details,
+        )

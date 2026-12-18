@@ -21,6 +21,7 @@ from .network import (
 from .privilege import (
     DangerousCommandDetector,
     MassFileOperationDetector,
+    MonitorTamperDetector,
     PrivilegeEscalationDetector,
     SensitiveDirectoryAccessDetector,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "DangerousCommandDetector",
     "MassFileOperationDetector",
     "SensitiveDirectoryAccessDetector",
+    "MonitorTamperDetector",
     # Supply chain detectors
     "MaliciousSkillDetector",
     "SkillNetworkActivityDetector",
@@ -90,6 +92,7 @@ def get_all_security_detectors():
         DangerousCommandDetector(),
         MassFileOperationDetector(),
         SensitiveDirectoryAccessDetector(),
+        MonitorTamperDetector(),
         # Supply chain
         MaliciousSkillDetector(),
         SkillNetworkActivityDetector(),
