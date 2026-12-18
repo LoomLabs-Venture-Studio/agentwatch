@@ -53,6 +53,7 @@ from agentwatch.net_sampler import (
 )
 from agentwatch.parser import ActionBuffer, MultiLogWatcher
 from agentwatch.parser.models import turn_ended
+from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.statusline import _cost, state_dirs
 from agentwatch.themes import ascii_safe, get_current_theme_name, get_theme
 from agentwatch.ui import machine
@@ -220,7 +221,8 @@ def _health_color(score: float) -> str:
 def _text(cell: tuple, width: int) -> Text:
     """A table cell (text, style[, spans]): literal text (never markup), cut
     to its column. Spans are (start, end, style) over the text."""
-    text = Text(cell[0], style=cell[1], no_wrap=True)
+    # Same length after cleaning, so the spans still line up.
+    text = Text(safe_chars(cell[0]), style=cell[1], no_wrap=True)
     for start, end, style in cell[2] if len(cell) > 2 else ():
         text.stylize(style, start, end)
     text.truncate(width, overflow="ellipsis")
@@ -565,6 +567,10 @@ class MultiAgentWatchApp(App):
             )
         else:
             item = AgentItem(log_path)
+        # --all-logs: no process, so the agent is named from the log path (table,
+        # alerts, SIEM); item.agent_type stays None (no process behind it).
+        adapter = None if proc else adapter_for(log_path)
+        agent_name = adapter.name if adapter else None
         state = self._new_agent_state(
             buffer=ActionBuffer(max_size=2000),
             registry=create_registry(mode="all" if self.security_mode else "health"),
@@ -572,11 +578,10 @@ class MultiAgentWatchApp(App):
             pid=item.pid,
             team_id=item.team_id,
             log_path=log_path,
-            agent_type=item.agent_type,
+            agent_type=item.agent_type or agent_name,
         )
-        if not proc:  # --all-logs: name the agent for the table only (alerts keep None)
-            adapter = adapter_for(log_path)
-            state["agent_name"] = adapter.name if adapter else None
+        if not proc:
+            state["agent_name"] = agent_name
             item.project_name = _project_of(adapter, log_path) if adapter else None
             if state["agent_name"] == "claude-code" and log_path.parent.name == "subagents":
                 item.depth = 1  # <session>/subagents/agent-<id>.jsonl, under <session>.jsonl
@@ -616,6 +621,15 @@ class MultiAgentWatchApp(App):
             self._team_by_pid[proc.pid] = proc.team_id
         state["net_sampled"] = False
         self._track_net(state, proc)
+
+    def action_help_quit(self) -> None:
+        """Ctrl+C: Textual's own hint is markup (`Press [b]q[/b] ...`), but
+        notify here is plain text (plain_notify), so it showed the tags."""
+        keys = sorted((active.binding.priority or active.binding.system, key)
+                      for key, active in self.active_bindings.items()
+                      if active.binding.action in ("quit", "app.quit"))
+        if keys:  # our own `q` before Textual's ctrl+q (a priority binding)
+            self.notify(f"Press {keys[0][1]} to quit the app", title="Do you want to quit?")
 
     def on_mount(self) -> None:
         """Called when app starts."""
@@ -906,16 +920,23 @@ class MultiAgentWatchApp(App):
 
     def _update_teams(self, reports: dict[Path, "HealthReport"]) -> None:
         """Team health from member reports, grouped in one O(N) pass via the
-        precomputed pid -> team_id map (self._team_by_pid)."""
-        reports_by_team: dict[int, dict[int, "HealthReport"]] = {}
+        precomputed pid -> team_id map (self._team_by_pid). Members are keyed
+        by log path: a subagent row shares its session's pid. The root is the
+        team pid's own session (not a subagent row)."""
+        reports_by_team: dict[int, dict[Path, "HealthReport"]] = {}
+        roots: dict[int, Path] = {}
         for path, report in reports.items():
-            pid = self.agents[path].get("pid")
+            data = self.agents[path]
+            pid = data.get("pid")
             team_id = self._team_by_pid.get(pid) if pid is not None else None
             if team_id in self.teams:
-                reports_by_team.setdefault(team_id, {})[pid] = report
+                reports_by_team.setdefault(team_id, {})[path] = report
+                if pid == team_id and "parent_log" not in data:
+                    roots.setdefault(team_id, path)
         for team_id, members in reports_by_team.items():
             team = self.teams[team_id]
-            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name)
+            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name,
+                                                root_key=roots.get(team_id, team_id))
             self._team_scores[team_id] = team_report.overall_score
 
     # -- sessions table ---------------------------------------------------
@@ -1396,14 +1417,14 @@ class MultiAgentWatchApp(App):
         text = f"{title}  {body}" if title else body
         if text != self._header_text:
             self._header_text = text
-            line = Text(text, no_wrap=True)
+            line = Text(safe_chars(text), no_wrap=True)
             line.stylize("bold", 0, len(title))
             self._header.update(line)
 
     def _event(self, message: str, style: str = "") -> None:
         """Add one line to the top of the event feed (literal text)."""
         line = Text(f"{datetime.now():%H:%M:%S} ", style="dim", no_wrap=True)
-        line.append(message, style)
+        line.append(safe_chars(message), style)
         self._events.appendleft(line)
         self._feed_lines.update(Text("\n").join(self._events))
 
@@ -1615,7 +1636,7 @@ class MultiAgentWatchApp(App):
             title.append(item.uptime)
         if item.process_status == "stopped":
             title.append("stopped")
-        return ascii_safe(" · ", " | ").join(title)
+        return safe_chars(ascii_safe(" · ", " | ").join(title))
 
     def _title_text(self, data: dict) -> Text:
         """_title() with the agent in its colour."""
@@ -1638,8 +1659,11 @@ class MultiAgentWatchApp(App):
         arrows = data.get("_arrows") or self._arrows(None, ())
         budget = self._budget
         rows = []
+        empty = not buffer.stats.action_count  # nothing scored yet: no 100%
         for kind, label, value, gauge in (
-            ("health", "health", f"{score}%", _gauge(score / 100, health=True, pct=False)),
+            # the blended score (detectors + efficiency + rot), as the HealthBar says
+            ("health", "overall", "-" if empty else f"{score}%",
+             None if empty else _gauge(score / 100, health=True, pct=False)),
             ("cost", "cost", "n/a" if cost is None else _usd(cost),
              None if budget is None or cost is None else _gauge(cost / budget)),
             ("ctx", "ctx", "n/a" if ctx is None else f"{ctx}%",
@@ -1689,14 +1713,16 @@ class MultiAgentWatchApp(App):
             lines.append(Text(*blocked))
         arrow = ascii_safe("→", "->")
         for w in _top_warnings(report.warnings, 6 - len(lines) - (goal is not None)):
-            detail = WarningsList._format_details(w)
-            lines.append(Text(f"{w.emoji} {w.message}" + (f" {arrow} {detail}" if detail else ""),
+            detail = safe_text(WarningsList._format_details(w))
+            lines.append(Text(f"{w.emoji} {safe_text(w.message)}"
+                              + (f" {arrow} {detail}" if detail else ""),
                               _SEVERITY_STYLE[w.severity]))
         if goal is not None:
             label = {True: "[ALIGNED]", False: "[POSSIBLE DRIFT]"}.get(
                 goal.get("aligned"), "[UNCLEAR]"
             )
-            summary = goal.get("drift_summary") or "(model response could not be parsed)"
+            summary = safe_text(goal.get("drift_summary")
+                                or "(model response could not be parsed)")
             lines.append(Text(f"Tier-2 goal (advisory): {label} {summary}"))
         if not report.warnings and not blocked:
             lines.append(Text("No active warnings", "green"))
@@ -1720,16 +1746,19 @@ class MultiAgentWatchApp(App):
         if assessor is not None:  # Tier-2 verdicts that arrived since the last scoring
             assessor.stamp(report.warnings)
 
+        empty = not stats.action_count  # nothing scored: no 100% for a non-agent file
         screen.text("detail-title", self._title_text(data).append(
-            f"  (health {report.overall_score}%)"))
+            f"  (overall {'-' if empty else f'{report.overall_score}%'})"))
         # every sample (up to HISTORY_MAX) while the screen has room for it
         width = max(TREND_WIDTH, min(len(data.get("_hist") or ()), screen.size.width - 42))
         screen.text("d-graphs", Text("\n").join(self._graph_rows(data, report, width, "  ")))
         health = screen.query_one("#d-health")
         health.score, health.status = report.overall_score, report.status
-        if data.get("_last_eff_report") is not None:
+        health.empty = empty
+        # Nothing scored: these stay "waiting for data", not 100%.
+        if data.get("_last_eff_report") is not None and not empty:
             screen.query_one("#d-efficiency").update_efficiency(data["_last_eff_report"])
-        if data.get("_rot") is not None:
+        if data.get("_rot") is not None and not empty:
             screen.query_one("#d-context").update_report(
                 data["_rot"], peak_context_tokens=stats.peak_context_tokens
             )
@@ -1847,7 +1876,8 @@ class MultiAgentWatchApp(App):
         buffer = agent_data["buffer"]
         stats = buffer.stats
         self.alerter.observe(
-            str(item.log_path), agent_data.get("label") or item.agent_type,
+            str(item.log_path),
+            agent_data.get("label") or item.agent_type or agent_data.get("agent_name"),
             item.project_name or item.log_path.name,
             warnings, report, actions=stats.action_count, cost=stats.estimated_cost,
             # A subagent transcript finishing is not the user's wait.
@@ -1871,7 +1901,8 @@ class MultiAgentWatchApp(App):
             if error:
                 label = self._agent_label(agent_data)
                 if self.is_headless:  # no toast is ever shown headless
-                    print(f"agentwatch: SIEM log write failed: [{label}] {error}",
+                    print(f"agentwatch: SIEM log write failed: [{safe_text(label)}] "
+                          f"{safe_text(error)}",
                           file=sys.__stderr__, flush=True)
                 self.notify(
                     f"[{label}] {error}", title="SIEM export failed", severity="error", timeout=10
@@ -1970,11 +2001,12 @@ class MultiAgentWatchApp(App):
                 continue
             self._alerted_signals.add(key)
             prefix = f"[{agent_label}] " if agent_label else ""
-            msg = f"{prefix}{d.get('secret_type', 'secret')} in {d.get('channel', 'unknown')}"
+            msg = safe_text(f"{prefix}{d.get('secret_type', 'secret')} in "
+                            f"{d.get('channel', 'unknown')}")
             if d.get("file_path"):
-                msg += f"\n{d['file_path']}"
+                msg += f"\n{safe_text(d['file_path'])}"
             if d.get("remediation"):
-                msg += f"\n{d['remediation']}"
+                msg += f"\n{safe_text(d['remediation'])}"
             self.notify(msg, title="SECURITY ALERT", severity="error", timeout=15)
             if w.severity.value == "critical":
                 self.bell()
@@ -2124,7 +2156,7 @@ class MultiAgentWatchApp(App):
     def _update_subtitle(self) -> None:
         dot = ascii_safe(" · ", " | ")
         text = f"sort: {self.sort_mode}" + (f"{dot}filter: {self._filter}" if self._filter else "")
-        self._table.border_subtitle = Text(text)  # Text: the filter is literal
+        self._table.border_subtitle = Text(safe_chars(text))  # Text: the filter is literal
 
     def action_toggle_idle(self) -> None:
         """`a`: show the folded idle sessions; again: fold them."""

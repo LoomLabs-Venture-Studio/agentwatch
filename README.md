@@ -152,7 +152,7 @@ Every session gets a **health score** from 0 to 100:
 | 40-59 | spinning | Wasting effort, time to step in |
 | 0-39 | stuck | Not getting anywhere |
 
-The score blends three things:
+It looks at three things:
 
 - **Health checks**: going in circles, failing over and over, no progress,
   editing the same file over and over.
@@ -161,6 +161,13 @@ The score blends three things:
   over time.
 - **Efficiency**: estimated cost, and how much went on steps that led
   nowhere.
+
+`agentwatch check` (and `subagents`, `report` and the `visual` page) scores
+the health checks alone, shown as `Health (detectors)`; its exit code uses
+that score. The live dashboards (`watch`, `watch-all`) blend all three (40%
+health checks, 30% efficiency, 30% context), shown as `Overall (detectors +
+efficiency + rot)`. So the same session can score differently in each; see
+[how the score works](https://agentwatch.info/what-it-checks/).
 
 With `--security`, you also get a verdict (secure, at risk or compromised)
 from checks for leaked keys, prompt injection, dangerous commands and data

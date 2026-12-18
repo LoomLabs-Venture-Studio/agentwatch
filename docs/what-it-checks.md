@@ -292,8 +292,10 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     3. With security on, the six security categories join the average:
        injection 25%, credential 20%, exfiltration 20%, privilege 15%, network
        10% and supply chain 10%.
-    4. `agentwatch check` reports that average. The live dashboard blends it
-       (40%) with the efficiency score (30%) and a context health score (30%).
+    4. `agentwatch check` reports that average, labelled `Health (detectors)`.
+       The live dashboard blends it (40%) with the efficiency score (30%) and
+       a context health score (30%), labelled `Overall (detectors +
+       efficiency + rot)`.
 
     The **efficiency score** starts at 100 and loses points for: how full the
     context window is (30%), token spend per minute (20%, from 5,000 up to

@@ -238,14 +238,14 @@ async def test_strip_and_detail_show_graphs_and_gauges():
         lines = str(app.query_one("#selected").render()).splitlines()
         assert len(lines) <= 6
         assert lines[0].startswith("Selected: a · Claude Code")
-        assert re.match(r"health +\d+% +[▁-█]+ ", lines[1])
+        assert re.match(r"overall +\d+% +[▁-█]+ ", lines[1])
         assert re.match(r"cost +\$8\.20 +▁▂▄▆█ ▲  budget ▮▮▮▮▮▮▮▮▯▯ 82%", lines[2])
         assert lines[3].startswith("ctx ") and "n/a" in lines[3]
         assert "high_sig warning" in lines[4]
         await pilot.press("enter")
         await pilot.pause(0.3)
         text = _screen(app)
-        assert re.search(r"  health +\d+% +[▁-█]{5} ", text)  # every sample
+        assert re.search(r"  overall +\d+% +[▁-█]{5} ", text)  # every sample
         assert re.search(r"  cost +\$8\.20 +▁▂▄▆█ ▲  budget ▮▮▮▮▮▮▮▮▯▯ 82%", text)
 
 
@@ -266,8 +266,8 @@ async def test_ascii_theme_renders_no_unicode_blocks(ascii_theme, size):
         await pilot.pause(0.3)
         text = _screen(app)
         assert "[########..] 82%" in text
-        assert not BLOCKS.findall(text.split("Health [")[0]), text  # the graphs; the bars below
-        # are the single-agent widgets' own (unchanged)
+        # the graphs; the bars below are the single-agent widgets' own (unchanged)
+        assert not BLOCKS.findall(text.split("efficiency + rot) [")[0]), text
 
 
 async def test_selected_strip_is_rebuilt_only_when_it_changes():

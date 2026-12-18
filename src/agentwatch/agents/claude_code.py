@@ -73,4 +73,7 @@ class ClaudeCodeAdapter(BaseAdapter):
         if not parts:
             return path.stem, None
         project_dir = projects / parts[0]
-        return path.stem, project_dir_to_name(project_dir, log=path)
+        # <project>/<session>/subagents/agent-<id>.jsonl belongs to <session>:
+        # `report` counts it (and its cost) there, not as a session of its own.
+        session = parts[1] if len(parts) >= 4 and "subagents" in parts[2:-1] else path.stem
+        return session, project_dir_to_name(project_dir, log=path)

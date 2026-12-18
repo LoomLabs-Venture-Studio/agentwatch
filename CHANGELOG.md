@@ -143,6 +143,116 @@ numbers refer to the GitHub repository.
   finding too.
 - A Grep in content mode with a glob of a dot and only wildcards (`.*`, `.?*`, `.[!.]*`)
   was allowed while `.e?v` asked; it names every dotfile (.env, .netrc, ...) and now asks.
+- `watch` / `watch-all` detail and Selected strip: the blended score's row and the detail
+  title say `overall` (were `health`), and for a log with no agent actions they show `-`
+  while the Efficiency and Context Health bars stay at "waiting for data" instead of 100%
+  (round-2 sweep M1, L7).
+- The `ascii` theme's CLI chrome is ASCII: `check`/`security-scan` banners (`=`), `ps` and
+  `detect` boxes (`+===+`), `stats` rules (`-`) and bars (`#.`), the `ps` team tree
+  (`|-- `) and `audit`'s severity and tip markers (`[!]`, `[i]`, `[TIP]`). `stats --burn`'s
+  summary lines use `:` instead of `—`. A warning's own message text is printed as the
+  detector wrote it (round-2 sweep L10).
+- `watch-all --headless` lines name their session by a short id after the project
+  (`Claude Code · proj (7c76a1b2) [loop] ...`: the first 8 hex of the session's UUID; a
+  subagent row its own `agent-<first 8>`; else its file stem or OpenCode session id), so several sessions in one project can be told
+  apart, and a warning that escalates (same finding, higher severity, e.g. prompt_injection
+  MEDIUM then CRITICAL) is printed once more (sweep D).
+- `visual`: each running agent's card shows its security verdict and score, and
+  `/api/agents` rows add `security` (`score`, `verdict`, `findings`), from the same scan and
+  ignore.toml suppression step as `check --security` (verdict floored like its exit code),
+  cached per (log, size, mtime) like health. The health score is unchanged (sweep D).
+  The security scan runs on a background thread fed the health pass's parsed actions, so
+  `/api/agents` costs what it did before (5 logs of 3-6 MB: 1.1 s cold, under 0.01 s warm;
+  security lands about 5 s later). Until then a row has the last verdict, or nulls, with
+  `security.pending: true`; the card shows the last verdict with `…`.
+- `report` counts a Claude Code subagent log in the session that started it, its cost kept
+  there (`Sessions` said 39 for 1 session + 38 subagents, `stats --all` 32). History now
+  stores a subagent log under its parent session's id (was `agent-<id>`); schema 5 marks
+  rows stored the old way for a re-read on the next sync. Error-type session counts
+  follow the same rule (sweep D).
+- `stats --blocks --format json` prints JSON (it printed the text table; `--json` already
+  worked). `--blocks --format csv` is a usage error, like `--burn` with csv (sweep D C2).
+- `tools` and `ledger` text output say their times are UTC (`Span: ... UTC`, `Calls (times
+  UTC):`, `Times: UTC`); the dashboards show local time, and the two read as different
+  clocks (round-2 sweep L2).
+- `watch` / `watch-all`: Ctrl+C's hint reads `Press q to quit the app` (it showed Textual's
+  markup as literal `[b]q[/b]`, because toasts here are plain text), and a log with no agent
+  actions (`watch --log notes.txt`) shows `no agent actions found` instead of a 100%
+  PRODUCTIVE health bar (round-2 sweep L6, L7).
+- The first `report` / `history sync` no longer sits silent for up to a minute: when stderr
+  is a terminal and more than 20 logs are to be read, a one-line `reading N logs... (k/N)`
+  on stderr, updated at most every 0.5 s and cleared at the end (never with `report --json`
+  / `--format json|csv`). `history.sync()` takes a `progress(done, total)` callback
+  (round-2 sweep M6).
+- `stats --burn` reads commands like the guard does (shlex: quotes, `;`, `&&`, `|`) and skips
+  setup steps (`cd X &&`, `VAR=x`, `export`, `source`) before judging them, and lists each
+  under its real program: `S=/tmp/x; head f` was listed as `scratchpad;` and `cd X && git
+  status` as `cd`. Test runs (`pytest`, `npm test`, `python -m pytest`, `make test`, ...)
+  are no longer trivial, so `cd X && pytest` is not either (round-2 sweep M5). A command
+  over 64 KB is not trivial and is not split (a 1 MB one took 1.2 s; now about 0.1 s).
+- `check` and the dashboards say which score they show: `check` prints
+  `Health (detectors):` (was `Overall:`, or `Health:` with `--security`), the dashboards'
+  health bar `Overall (detectors + efficiency + rot)` (was `Health`). The README no longer
+  says every score blends three things: only `watch`/`watch-all` do (round-2 sweep M1).
+  Scoring is unchanged.
+- `watch-all`'s team score blends every member again. Members were keyed by pid, and a
+  Claude Code session's subagent rows share its pid, so each overwrote the one before and
+  the team showed the last subagent's score (lead 82%, subagents 94/96%: team 96% instead
+  of 88%). Members are now keyed by log path; the root is the team pid's own session
+  (`calculate_team_health(root_key=)`) (round-2 sweep M4).
+- `check --security` no longer passes a failing health check: health's part of the exit
+  code is the health score plain `check` gives (the `Health:` line), not the Combined score,
+  so adding `--security` can only make the exit code stricter. A SPINNING 49% session exited
+  0 with `--security` (round-2 sweep M2). `check --security --json` adds `health_score`,
+  `health_status`, `security_score`, `security_verdict` (floored, as the exit code uses it)
+  and `combined_score` (= `overall_score`, unchanged), null on an empty scan (M3).
+- An upgraded history DB kept the numbers older parsers wrote (Copilot CLI 0 tokens,
+  Gemini / Cline with no model, Claude Code sessions with `call-started` records counted
+  twice). History schema 4 re-reads every log once on the next `history sync` (or `report`,
+  for its period), like schema 2 did; pruned logs stay out and sessions whose log is gone
+  keep their rows. New `history sync --full` re-reads every log, changed or not, for later
+  parser fixes.
+- The source distribution left out `plugin/hooks/`, `plugin/.claude-plugin/` and the root
+  `.claude-plugin/` but shipped the tests that read them, so `pytest` from the sdist failed.
+  They are included now; the wheel is unchanged.
+- `tools --json` / `--format json`, `stats --json` / `--format json` and `subagents --json`
+  printed nothing when there was nothing to scan. They now print their usual JSON object with
+  empty values and an `error` field, like `check --json`; `ledger --format jsonl` prints one
+  `{"schema": 1, "error": ...}` line. Exit codes are unchanged (3, or 1 for `stats`).
+  `report --format json` already printed its object.
+- `watch-all --all-logs`: alerts (`agentwatch: synth — loop`) and SIEM records
+  (`agent_type: null`) had no agent. The agent is now taken from the log path, as the table
+  already did (`Claude Code · synth — loop`).
+- `guard status` / `notify status` said the hook was installed for a project- or local-scope
+  plugin install in another project, or with `disableAllHooks` set. They now count a user
+  install or a project/local install for the current folder, read this folder's
+  `.claude/settings.json` and `settings.local.json` too (local over project over user),
+  report `disableAllHooks` as "hooks disabled", and say "could not confirm" for an unknown
+  install scope or a settings file they cannot read.
+- The plugin and marketplace descriptions (what `/plugin` shows) named only the coach and
+  the scrub skill; they now also list the command guard, loop breaker, spend caps,
+  attention alerts and the PATH hint. A test keeps the plugin version equal to the
+  package version.
+- Copilot CLI 1.0.90 sessions counted 1 call per model in `report` (and its averages) where
+  the session's shutdown summary records 2-4 requests. The call count now comes from
+  `modelMetrics.<model>.requests.count` (1 when it is missing); tokens were already right.
+  Existing history rows are corrected by the schema 4 re-read.
+- Text output no longer prints control characters taken from a session log, config file,
+  path or process (`safe_text.py`). A crafted log could clear the screen and print a fake
+  verdict, write the clipboard (OSC 52), or start a GitHub Actions workflow command
+  (`::stop-commands::`) with a newline in a path or command. Every non-printable character
+  (ESC, BEL, CR, LF, BS, C1, DEL, bidi overrides) becomes a space in the fields `check`,
+  `check --security`, `security-scan`, `stats`, `report`, `audit`, `config-scan`, `ps`,
+  `detect`, `scrub` and `budget status` print, and in `report`/`stats`/`tools` CSV cells.
+  JSON output is unchanged (already escaped); `tools`, `ledger`, `subagents` and alerts
+  already cleaned their text. The `watch` / `watch-all` dashboards drew them too (Rich passes
+  ESC through): every widget update, table cell, title, event line and toast now replaces
+  them with a space (`safe_chars`, same length, so styled spans stay aligned). Both helpers
+  share one rule: C0, DEL, C1, the Bidi_Control characters (U+061C, U+200E/F,
+  U+202A-202E, U+2066-2069), U+2028/2029 and lone surrogates; emoji joiners, variation
+  selectors and tag characters (flags) are kept. A field that would start a printed line with
+  `::` gets a `·` in front (`tools` tool column, `subagents` type, `report` cells), and the
+  `watch-all --headless` SIEM-failure line on stderr is cleaned too.
 - `security-scan` / `check --security` gaps from the 2026-12-17 sweep (#263, #303). Each
   scored secure or at risk before:
   - A credential file read by a shell command (`cat .env`, `less ~/.ssh/id_rsa`,

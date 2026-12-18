@@ -1,13 +1,20 @@
 """Does the agentwatch Claude Code plugin's hook look installed? (read only)
 
 `agentwatch guard` and `agentwatch notify` change settings that only the
-plugin's hook reads, so they say whether that hook looks installed. Read
-from each Claude Code config dir (``claude_config.config_dirs()``):
-``plugins/installed_plugins.json`` (the plugin's id, ``agentwatch@<market>``),
-``settings.json`` ``enabledPlugins`` (``false`` = turned off) and its
-``hooks`` (an ``agentwatch hook`` command added by hand). Project-scope
-settings are not read, so anything short of a positive match is "could not
-confirm", never "not installed". Never raises. Stdlib only.
+plugin's hook reads, so they say whether that hook looks installed for a
+Claude Code session started in the current folder. Read from each Claude Code
+config dir (``claude_config.config_dirs()``): ``plugins/installed_plugins.json``
+(the plugin's id, ``agentwatch@<market>``; an entry counts when its scope is
+``user``, or ``project`` / ``local`` with an absolute ``projectPath`` naming
+this folder) and
+``settings.json``; plus this folder's ``.claude/settings.json`` and
+``.claude/settings.local.json``. From the settings: ``enabledPlugins``
+(``false`` = turned off), ``disableAllHooks`` (``true`` = hooks disabled) and
+``hooks`` (an ``agentwatch hook`` command added by hand), local over project
+over user. Managed settings are not read, so anything short of a positive
+match (an install for another project, an unknown scope, an unreadable
+settings file) is "could not confirm", never "not installed". Never raises.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -63,37 +70,118 @@ def hook_status() -> str:
         return "Claude Code hook: could not confirm (Claude Code settings unreadable)"
 
 
+def _cwd() -> Path | None:
+    try:
+        return Path.cwd().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _same_dir(path: Any, cwd: Path | None) -> bool:
+    """*path* is absolute and names *cwd* (a relative one names no folder)."""
+    if cwd is None or not isinstance(path, str) or not path:
+        return False
+    try:
+        path = Path(path).expanduser()
+        return path.is_absolute() and path.resolve() == cwd
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _layered(layers: list[tuple[Path, Any]], get) -> tuple[Any, Path | None]:
+    """The first explicit bool *get* finds, highest-precedence layer first."""
+    for path, settings in layers:
+        value = get(settings) if isinstance(settings, dict) else None
+        if isinstance(value, bool):
+            return value, path
+    return None, None
+
+
+def _scopes(entries: Any, cwd: Path | None) -> tuple[bool, list[str]]:
+    """(installed for this folder, why not when not: one reason per entry)."""
+    if not isinstance(entries, list):
+        return False, ["an install of unknown scope"]
+    why = []
+    for entry in entries:
+        scope = entry.get("scope") if isinstance(entry, dict) else None
+        if scope == "user":
+            return True, []
+        if scope in ("project", "local"):
+            if _same_dir(entry.get("projectPath"), cwd):
+                return True, []
+            where = entry.get("projectPath")
+            where = _show(Path(where)) if isinstance(where, str) and where else "?"
+            why.append(f"installed with {scope} scope for {where}, not this folder")
+        else:
+            why.append("an install of unknown scope")
+    return False, why or ["no install entry"]
+
+
 def _hook_status() -> str:
     from agentwatch.claude_config import config_dirs
 
     dirs = config_dirs()
     if not dirs:
         return f"Claude Code hook: could not confirm (no Claude Code config dir); {INSTALL}"
+    cwd = _cwd()
     unreadable: list[Path] = []
+
+    def read(path: Path) -> Any:
+        try:
+            return _load(path)
+        except (OSError, ValueError):  # unreadable, too large or not JSON
+            unreadable.append(path)
+            return None
+
+    # This folder's local and project settings (highest precedence first),
+    # read once: they apply whichever config dir Claude Code uses.
+    project = ([] if cwd is None else
+               [(path, read(path)) for path in (cwd / ".claude" / "settings.local.json",
+                                                cwd / ".claude" / "settings.json")])
+    reasons: list[str] = []
     for base in dirs:
-        loaded = []
-        for path in (base / "plugins" / "installed_plugins.json", base / "settings.json"):
-            try:
-                loaded.append(_load(path))
-            except (OSError, ValueError):  # unreadable, too large or not JSON
-                unreadable.append(path)
-                loaded.append(None)
-        installed, settings = loaded
+        installed = read(base / "plugins" / "installed_plugins.json")
+        layers = [*project, (base / "settings.json", read(base / "settings.json"))]
         plugins = installed.get("plugins") if isinstance(installed, dict) else None
-        ids = [p for p in (plugins if isinstance(plugins, dict) else ()) if _ours(p)]
-        enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
-        enabled = enabled if isinstance(enabled, dict) else {}
-        on = [p for p in ids if enabled.get(p) is not False]
+        here = []
+        for plugin_id in [p for p in (plugins if isinstance(plugins, dict) else ()) if _ours(p)]:
+            ok, why = _scopes(plugins[plugin_id], cwd)
+            if ok:
+                here.append(plugin_id)
+            reasons += [f"{plugin_id} {w}" for w in why]
+        hooks_in = next((path for path, st in layers if isinstance(st, dict) and any(
+            "agentwatch hook" in c for c in _hook_commands(st.get("hooks")))), None)
+        if not here and hooks_in is None:
+            continue
+        disabled, where = _layered(layers, lambda st: st.get("disableAllHooks"))
+        if disabled:
+            return f"Claude Code hook: hooks disabled (disableAllHooks in {_show(where)})"
+
+        def enabled(plugin_id: str, layers=layers) -> tuple[Any, Path | None]:
+            def get(st: dict) -> Any:
+                flags = st.get("enabledPlugins")
+                return flags.get(plugin_id) if isinstance(flags, dict) else None
+            return _layered(layers, get)
+
+        on = [p for p in here if enabled(p)[0] is not False]
         if on:
-            return f"Claude Code hook: plugin {on[0]} installed ({_show(base)})"
-        hooks = settings.get("hooks") if isinstance(settings, dict) else None
-        if any("agentwatch hook" in c for c in _hook_commands(hooks)):
-            return f"Claude Code hook: installed ({_show(base / 'settings.json')} hooks)"
-        if ids:
-            return (f"Claude Code hook: plugin {ids[0]} installed but turned off "
-                    f"(enabledPlugins in {_show(base / 'settings.json')})")
+            what = f"plugin {on[0]} installed ({_show(base)})"
+        elif hooks_in is not None:
+            what = f"installed ({_show(hooks_in)} hooks)"
+        else:
+            what = None
+        # A settings file we could not read may turn the hooks off.
+        blind = [p for p, _ in layers if p in unreadable]
+        if what and blind:
+            return (f"Claude Code hook: could not confirm ({what}, but could not read "
+                    f"{_show(blind[0])})")
+        if what:
+            return f"Claude Code hook: {what}"
+        return (f"Claude Code hook: plugin {here[0]} installed but turned off "
+                f"(enabledPlugins in {_show(enabled(here[0])[1])})")
     where = ", ".join(_show(d) for d in dirs)
     why = (f"could not read {_show(unreadable[0])}" if unreadable
+           else "; ".join(dict.fromkeys(reasons)) if reasons
            else f"no agentwatch plugin in {where}")
     return f"Claude Code hook: could not confirm ({why}); to install: {INSTALL}"
 

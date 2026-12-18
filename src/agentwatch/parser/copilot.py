@@ -30,8 +30,9 @@ so every action is ``unpriced``: cost shows as unknown, never $0.00.
 A log with no ``session.usage_record`` before its ``session.shutdown``
 (1.0.90) gets the shutdown's ``modelMetrics.<model>.usage`` totals instead
 (same field names), one usage record per model, marked ``session_total``
-(no single call's context). Once a usage record was seen, shutdown totals are
-never read. A session still running (no shutdown yet) shows no tokens.
+(no single call's context), with ``api_calls`` from ``requests.count``.
+Once a usage record was seen, shutdown totals are never read. A session
+still running (no shutdown yet) shows no tokens.
 ponytail: a resumed session can write a second shutdown; its per-model
 records share a message id, so the larger total counts (right if totals are
 cumulative, an undercount if they are per run; not verified).
@@ -165,6 +166,9 @@ class CopilotParser:
             if action is not None:
                 action.message_id = f"copilot-shutdown:{model}"
                 action.session_total = True
+                requests = per_model.get("requests")
+                action.api_calls = max(
+                    _count(requests.get("count")) if isinstance(requests, dict) else 0, 1)
                 out.append(action)
         return out
 

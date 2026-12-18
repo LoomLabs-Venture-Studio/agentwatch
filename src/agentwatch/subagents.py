@@ -22,6 +22,7 @@ from agentwatch.discovery import AgentProcess
 from agentwatch.health.score import calculate_efficiency, calculate_health
 from agentwatch.parser import parse_file
 from agentwatch.parser.models import ActionBuffer
+from agentwatch.safe_text import safe_text
 
 SCHEMA = 1
 ACTIVE_S = 600  # written to in the last 10 minutes = active
@@ -177,11 +178,12 @@ def render(data: dict[str, Any]) -> list[str]:
     for r in data["subagents"]:
         score = "-" if r["health_score"] is None else f"{r['health_score']:.0f}"
         cost = "-" if r["cost_usd"] is None else f"${r['cost_usd']:.2f}"
-        kind = "  " * max((r["depth"] or 1) - 1, 0) + r["type"]  # depth 2 = spawned by a subagent
+        # depth 2 = spawned by a subagent
+        kind = "  " * max((r["depth"] or 1) - 1, 0) + safe_text(r["type"])
         lines.append(f"  {kind[:18]:<18} {score:>6}  {(r['status'] or '-')[:12]:<12} "
                      f"{cost:>7} {r['actions']:>7}  {_ago(r['last_activity']):<8}  "
-                     f"{r['description']}")
-        lines += [f"      {w['severity'].upper()} {w['signal']}: {w['message']}"
+                     f"{safe_text(r['description'])}")
+        lines += [f"      {w['severity'].upper()} {w['signal']}: {safe_text(w['message'])}"
                   for w in r["warnings"]]
     if data["total"] > len(data["subagents"]):
         lines += ["", f"  Showing the newest {len(data['subagents'])}; --all for every one."]

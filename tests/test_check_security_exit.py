@@ -82,8 +82,8 @@ def test_check_security_headline_is_the_security_verdict():
     lines = [line.strip() for line in res.output.splitlines()]
     sec = next(i for i, line in enumerate(lines) if line.startswith("Security:"))
     assert "COMPROMISED (0%)" in lines[sec]
-    assert lines[sec + 1].startswith("Health:")
-    assert not any(line.startswith("Overall:") for line in lines)
+    assert lines[sec + 1].startswith("Health (detectors):")
+    assert not any(line.startswith("Overall") for line in lines)
 
 
 @pytest.mark.parametrize("fixture, verdict", [(MEDIUM_FIXTURE, "AT RISK (85%)"),
@@ -93,9 +93,10 @@ def test_check_security_headline_tiers(fixture, verdict):
     assert f"{verdict}" in res.output
 
 
-def test_plain_check_keeps_overall_headline():
+def test_plain_check_headline_is_detector_health():
     res = CliRunner().invoke(cli, ["check", "--log", str(CLEAN_FIXTURE)])
-    assert "Overall:" in res.output and "Security:" not in res.output
+    assert "Health (detectors):" in res.output and "Security:" not in res.output
+    assert "Overall" not in res.output  # only the dashboards blend efficiency and rot
 
 
 def test_check_security_health_line_matches_plain_check():
@@ -107,8 +108,8 @@ def test_check_security_health_line_matches_plain_check():
 
     plain = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE)])
     secure = CliRunner().invoke(cli, ["check", "--log", str(COMPROMISED_FIXTURE), "--security"])
-    overall = line(plain.output, "Overall:").split(None, 1)[1]
-    assert line(secure.output, "Health:").split(None, 1)[1] == overall
+    overall = line(plain.output, "Health (detectors):")
+    assert line(secure.output, "Health (detectors):") == overall
     assert overall.endswith("PRODUCTIVE (100%)")
     assert line(secure.output, "Combined:").endswith("PRODUCTIVE (90%)")
     assert (plain.exit_code, secure.exit_code) == (0, 2)  # exit codes unchanged

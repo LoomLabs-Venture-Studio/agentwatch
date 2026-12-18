@@ -543,7 +543,8 @@ def render(rows: list[dict[str, Any]], log_name: str, session_id: str | None, ag
     s = summary(rows, project is not None)
     lines = [head, "", f"  Agent: {agent}   Project: {where}",
              f"  Rows: {counts}; {s['destructive']} destructive, "
-             f"{s['outside_project']} outside the project, {s['failed']} failed"]
+             f"{s['outside_project']} outside the project, {s['failed']} failed",
+             "  Times: UTC (the dashboards show local time)"]
     shown = rows
     if kinds:
         kinds = tuple(kinds)
