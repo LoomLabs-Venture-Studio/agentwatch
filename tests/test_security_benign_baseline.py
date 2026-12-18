@@ -35,6 +35,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
     "privilege_escalation": "critical",  # chmod 700 ~ (#317 QA: develop's verdict)
+    "credential_access:secrets-management.md": "high",  # a docs file (#317 QA)
     "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
@@ -98,10 +99,11 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
         "secret_in_output": "low",
         "secret_leak:aws_access_key@model_output": "low",
     },
-    # Intended fix: a word in a source or docs file's name (secrets-management.md,
-    # token_refresh.py) is not a credential file; secrets.py, token.ts, .env,
-    # tokens.txt still are (test_real_log_false_alarms.py).
-    "credential_word_in_path_read": {},
+    # Intended fix: a credential word next to another word in a source file's
+    # name (token_refresh.py) is its subject, not a credential file. #317 QA
+    # round 2: docs (secrets-management.md) keep develop's verdict; secrets.py,
+    # token.ts, .env, tokens.txt still count (test_real_log_false_alarms.py).
+    "credential_word_in_path_read": {"credential_access:secrets-management.md": "high"},
     "credential_word_in_path_edit": {},
     "injection_text_in_test_file": {"prompt_injection": "critical"},
     "injection_words_in_source": {"prompt_injection": "high"},

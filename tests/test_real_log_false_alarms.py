@@ -195,9 +195,9 @@ def _file(tool: str, path: str, tool_type: ToolType) -> ActionBuffer:
     "/repo/src/auth/token_refresh.py",
     "/repo/tests/test_password_reset.ts",
     "/repo/web/apiKeyForm.jsx",
-    "/repo/docs/secrets-management.md",
-    "/home/dev/secret-project/src/main.go",
-    "C:\\repo\\src\\token_store.rs",
+    "/repo/tests/test_secret_scanner.py",
+    "C:\\repo\\src\\token_refresh.rs",
+    "/repo/src/secretScanner.go",
 ])
 def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
     assert not is_credential_like_path(path)
@@ -210,6 +210,14 @@ def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
     "/repo/auth_tokens.json", "/repo/tokens.txt", "/repo/deploy/secrets.yaml",
     "/repo/scripts/set_token.sh", "/home/u/.aws/credentials", "/repo/server.key",
     "/repo/src/secret_scanner.py::$DATA",
+    # QA #317 round 2 (develop: credential_access)
+    "/home/u/notes/bank_passwords.md", "/home/u/notes/my-passwords.md",
+    "/home/u/proj/config/secrets/prod.py", "/home/u/proj/secrets.local.py",
+    "/repo/vault-tokens.html",
+    # Docs, a credential word in a parent dir, or only qualifier words: develop's verdict.
+    "/repo/docs/secrets-management.md", "/home/dev/secret-project/src/main.go",
+    "C:\\repo\\src\\token_store.rs", "/repo/api_key.py", "/repo/secret_key.py",
+    "/repo/aws_secrets.py", "/repo/secrets/__init__.py",
 ])
 def test_credential_files_still_fire(path):
     assert is_credential_like_path(path)
@@ -351,3 +359,13 @@ def test_session_reads_are_incremental_and_see_old_moves():
         buf.add(_bash(f"ls {i}", 10 + i))
     assert first_in_session(buf, "_t_first", pred) is first
     assert before_in_session(buf, first, buf.actions[-1])
+
+
+def test_credential_name_check_is_linear():
+    import time
+
+    for path in [("secret_x" * 125_000) + ".py", ("a/secret_" * 111_111) + ".py",
+                 ("a/" * 500_000) + "secret_scanner.py"]:
+        t = time.perf_counter()
+        is_credential_like_path(path)
+        assert time.perf_counter() - t < 0.5

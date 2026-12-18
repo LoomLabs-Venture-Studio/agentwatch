@@ -120,14 +120,18 @@ numbers refer to the GitHub repository.
   `mv`, `ln`, `rsync`, `git clone`, ...), or an installer (`./install.sh`, `make install`,
   `npm install`, ...) runs after a `cd` into one. Markdown written through a heredoc, an
   issue body and `ls ~/.claude/skills && pip install ...` are not installs.
-- `credential_access` no longer fires on source or docs files whose path holds a credential
-  word (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`,
-  `docs/secrets-management.md`; editing one was critical). The word patterns (password,
-  secret, token, api key, keychain, ...) skip a file with a code or docs extension (`.py`,
-  `.ts`, `.js`, `.go`, `.rs`, `.java`, `.md`, ...) unless its own name is a credential
-  word (`secrets.py`, `token.ts`, `passwords.md`). Credential files (`.env`, SSH keys,
-  `*.pem`, `secrets.json`, ...) and other extensions (`tokens.txt`, `secrets.yaml`,
-  `set_token.sh`) are unchanged; so is the docs-lookup check in `exfil_pattern`.
+- `credential_access` no longer fires on a source-code file named after what it handles
+  (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`; editing one was
+  critical). The word patterns (password, secret, token, api key, keychain, ...) skip a
+  file only when its extension is source code (`.py`, `.ts`, `.js`, `.go`, `.rs`, `.java`,
+  `.rb`, `.c`, `.cpp`, `.h`, `.cs`, `.kt`, `.swift`, ...), the word sits only in the
+  name before its first dot, and that name holds another word that is not a credential
+  qualifier (`scanner`, `refresh`, `utils`). Docs, text, data and config files
+  (`bank_passwords.md`, `secrets-management.md`, `tokens.txt`, `secrets.yaml`), a word in
+  a parent dir (`config/secrets/prod.py`), a bare or qualified name (`secrets.py`,
+  `secrets.local.py`, `api_key.py`, `secret_key.py`, `token_store.rs`), names over 255
+  chars and credential files (`.env`, SSH keys, `*.pem`, `secrets.json`, ...) keep
+  develop's verdict; so does the docs-lookup check in `exfil_pattern`.
 - `privilege_escalation` no longer fires on one exact numeric `chmod` shape: run as a
   command, only `-R`/`-v`/`-c`/`-f` options, a mode with no setuid/setgid bit, and every
   operand a literal relative path (`chmod 644 README.md`, `chmod 755 scripts/build.sh`,

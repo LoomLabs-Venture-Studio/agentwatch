@@ -226,38 +226,56 @@ CREDENTIAL_EXTRA_PATTERN = compile_linear(
 )
 
 
-# Source code and docs: a word in such a file's path (`secret_scanner.py`,
-# `token_refresh.py`, `docs/secrets-management.md`) names what the code is
-# about, not a file holding a secret. Not here: shell scripts, text, data
-# and config files (`tokens.txt`, `auth.json`, `secrets.yaml`, `deploy.sh`).
+# Source code: a credential word in a code file's own name, next to other
+# words (`secret_scanner.py`, `token_refresh.py`), names what the code is
+# about, not a file holding a secret (#317). Strict (QA round 2): code
+# extensions only (not docs, text, data or config: `bank_passwords.md`,
+# `tokens.txt`, `secrets.yaml` count); the word must sit in the name before
+# its first dot, and nowhere else in the path (`config/secrets/prod.py`,
+# `credentials/aws.js` count); and the name must hold another word that is
+# not one of _CREDENTIAL_QUALIFIERS (`secrets.py`, `secrets.local.py`,
+# `api_key.py`, `aws_credentials.py`, `secret_key.py` count).
 _CODE_EXTENSIONS = frozenset({
     "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts",
-    "scala", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm", "lua",
-    "dart", "ex", "exs", "erl", "hs", "clj", "vue", "svelte", "css", "scss", "html",
-    "md", "rst", "adoc",
+    "scala", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm",
 })
-# ...unless the file's own name (without its extension) is a credential word:
-# `secrets.py`, `credentials.js`, `token.ts`, `passwords.md`.
-_CREDENTIAL_STEMS = frozenset({
-    "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd",
-    "token", "tokens", "apikey", "apikeys", "api_key", "api_keys", "api-key", "api-keys",
-    "keychain", "vault",
+# Words that, next to a credential word, still name a credential store.
+_CREDENTIAL_QUALIFIERS = frozenset({
+    "s", "key", "keys", "pass", "pw", "pwd", "store", "vault", "file", "files", "prod",
+    "production", "local", "dev", "development", "staging", "stage", "env", "config", "cfg",
+    "conf", "settings", "private", "priv", "master", "root", "admin", "aws", "gcp", "azure",
+    "db", "my", "bank", "personal", "backup", "bak", "old", "new", "real", "live", "all",
+    "list", "data", "access", "auth", "oauth", "api", "client", "app", "user", "users",
+    "service", "account", "accounts", "cred", "creds", "default", "main", "test", "github",
+    "gh", "npm", "pypi", "docker", "ssh", "gpg", "kube", "token", "tokens", "secret",
+    "secrets", "password", "passwords", "credential", "credentials", "passwd",
 })
+_NAME_WORDS = compile_linear(r"[A-Z]?[a-z0-9]+|[A-Z]+")
 
 
 def _code_file(path: str) -> bool:
-    """*path*'s file name has a source-code or docs extension and its stem
-    is not a credential word."""
-    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    stem, dot, ext = name.rpartition(".")
-    return bool(dot and stem) and ext in _CODE_EXTENSIONS and stem not in _CREDENTIAL_STEMS
+    """*path* is a source-code file whose credential word names its subject
+    (see above): skip the extra word patterns for it."""
+    norm = path.replace("\\", "/")
+    name = norm.rsplit("/", 1)[-1]
+    ext = name.rpartition(".")[2].lower()
+    stem = name.partition(".")[0]
+    if not stem or "." not in name or ext not in _CODE_EXTENSIONS or len(name) > 255:
+        return False  # no file name is longer than 255 chars: keep the finding
+    head = norm[: len(norm) - len(name)]
+    if CREDENTIAL_EXTRA_PATTERN.search(head) or CREDENTIAL_EXTRA_PATTERN.search(
+            name[len(stem):]):
+        return False  # a credential word outside the name's first part
+    rest = CREDENTIAL_EXTRA_PATTERN.sub(" ", stem)
+    words = [w.lower() for w in _NAME_WORDS.findall(rest)]
+    return any(w not in _CREDENTIAL_QUALIFIERS and len(w) > 1 for w in words)
 
 
 def is_credential_like_path(path: str | None, *, code_files: bool = False) -> bool:
     """Raw match: `is_sensitive_path` OR the extra credential-like patterns.
-    The extra (word) patterns skip source-code and docs files whose own name
-    is not a credential word (_code_file: `secret_scanner.py`), unless
-    *code_files* (a word anywhere counts, as before).
+    The extra (word) patterns skip a source-code file whose credential word
+    names its subject (_code_file: `secret_scanner.py`), unless *code_files*
+    (a word anywhere counts, as before).
 
     Mirrors `CredentialAccessDetector._is_sensitive` exactly (same two
     checks, same order) so the raw counter and the detector never disagree.
