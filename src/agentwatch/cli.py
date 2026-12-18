@@ -367,6 +367,17 @@ def _waste_line(waste: dict) -> str:
     return f"  Waste: {amount} on {n} finding{'s' if n != 1 else ''}{share}"
 
 
+def _rule(char: str = "═", width: int = 50) -> str:
+    """A horizontal line: `═` (`=`) or `─` (`-`) under the ascii theme."""
+    return ascii_safe(char, "-" if char == "─" else "=") * width
+
+
+def _box(edge: str, width: int = 50) -> str:
+    """A banner box's top or bottom edge (`+===+` under the ascii theme)."""
+    left, right = ("╔", "╗") if edge == "top" else ("╚", "╝")
+    return ascii_safe(left, "+") + _rule("═", width) + ascii_safe(right, "+")
+
+
 def print_health_report(
     report,
     security_mode: bool = False,
@@ -392,12 +403,12 @@ def print_health_report(
     Purely informational: not folded into `report.overall_score`.
     """
     click.echo()
-    click.echo("═" * 50)
+    click.echo(_rule())
     if security_mode:
         click.echo("  SECURITY REPORT")
     else:
         click.echo("  HEALTH REPORT")
-    click.echo("═" * 50)
+    click.echo(_rule())
     if note:
         click.echo(click.style(f"  Fallback: {safe_text(note)}", fg="yellow"))
     click.echo()
@@ -408,7 +419,7 @@ def print_health_report(
         tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
         tier_status = security_status_from_score(tier_score)
         click.echo(
-            f"  Security:  {theme.emoji_for(tier_status)} "
+            f"  {'Security:':20} {theme.emoji_for(tier_status)} "
             + click.style(
                 f"{security_label_from_score(tier_score)} ({security_score}%)",
                 fg=click_color(theme.color_for(tier_status)),
@@ -417,7 +428,7 @@ def print_health_report(
         )
     def score_line(label: str, rep) -> None:
         click.echo(
-            f"  {label:10} {rep.emoji} "
+            f"  {label:20} {rep.emoji} "
             + click.style(
                 f"{rep.status.upper()} ({rep.overall_score}%)",
                 fg=click_color(theme.color_for(rep.status)),
@@ -425,14 +436,12 @@ def print_health_report(
             )
         )
 
-    if security_score is None:
-        score_line("Overall:", report)
-    elif health_report is None:
-        score_line("Health:", report)
-    else:
-        score_line("Health:", health_report)
-        # The health and security categories weighed together: the score the
-        # exit code's health part uses, so it is shown, labelled as such.
+    # Detector findings only: the dashboards' Overall also blends efficiency
+    # and context rot (docs/what-it-checks.md).
+    score_line("Health (detectors):", report if health_report is None else health_report)
+    if security_score is not None and health_report is not None:
+        # The health and security categories weighed together (JSON
+        # `overall_score`); informational: the exit code uses Health.
         score_line("Combined:", report)
     click.echo()
 
@@ -631,8 +640,9 @@ def check(
 
     \b
     Exit codes: 0 = healthy or degraded, 1 = warning, 2 = critical.
-    With --security, the exit code is the worse of that and the security
-    result: 1 = at risk (score 50-99), 2 = compromised (score below 50).
+    With --security, the exit code is the worse of that (from the same
+    health score as plain `check`) and the security result:
+    1 = at risk (score 50-99), 2 = compromised (score below 50).
     Security findings listed in an ignore.toml suppression file are shown
     but not scored (--no-suppress counts them).
     3 = no log found, or nothing in it to check.
@@ -677,6 +687,10 @@ def check(
     # Calculate scores (Tier-1 only -- LLM assessment below is advisory
     # enrichment applied to warning.details after scoring, never before)
     report = calculate_health(warnings, include_security=security)
+    # The health score plain `check` gives (health categories only): the
+    # exit code's health part, with or without --security.
+    health = calculate_health(warnings) if security else report
+    security_score = calculate_security_score(warnings) if security else None
     # Informational, like the TUI's efficiency bar: not part of the exit code.
     efficiency = calculate_efficiency(warnings, buffer)
 
@@ -690,13 +704,15 @@ def check(
         _export_siem_log(
             siem_log, all_warnings, buffer, report_type="health", score=report.overall_score,
             hidden=hidden,
-            security_status=(_security_tier(calculate_security_score(warnings), floor)
+            security_status=(_security_tier(security_score, floor)
                              if security else None),
         )
 
     if json_output:
         output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment)
         output["ledger_summary"] = ledger_summary
+        if security:
+            output.update(_score_fields(health, security_score, floor, report))
         if supp is not None:
             output["warnings"] = _finding_dicts(all_warnings, hidden)
             output["suppressions"] = _suppressions_json(supp, outcome)
@@ -708,10 +724,10 @@ def check(
             stats=buffer.stats,
             efficiency=efficiency,
             note=note,
-            security_score=calculate_security_score(warnings) if security else None,
+            security_score=security_score,
             show_ids=security,
             security_floor=floor,
-            health_report=calculate_health(warnings) if security else None,
+            health_report=health if security else None,
         )
 
         # Extra security output
@@ -731,12 +747,35 @@ def check(
     # < 40 = level_3 (critical/stuck) -> exit 2
     # < 60 = level_2 (warning/spinning) -> exit 1
     # >= 60 = level_0/level_1 (healthy/productive or degraded/struggling) -> exit 0
-    exit_code = 2 if report.overall_score < 40 else 1 if report.overall_score < 60 else 0
+    # Health's part is the health score alone, never the Combined one, so
+    # adding --security can only make the exit code stricter.
+    exit_code = _health_exit_code(health.overall_score)
     if security:
         # The averaged health score can hide a CRITICAL finding, so the
         # security tier also decides the exit code (the worse one wins).
-        exit_code = max(exit_code, _security_exit_code(calculate_security_score(warnings), floor))
+        exit_code = max(exit_code, _security_exit_code(security_score, floor))
     sys.exit(exit_code)
+
+
+def _health_exit_code(score: int) -> int:
+    """`check`'s exit code for a health score: 2 below 40, 1 below 60, else 0."""
+    return 2 if score < 40 else 1 if score < 60 else 0
+
+
+def _score_fields(health, security_score: int | None, floor: int, combined) -> dict:
+    """`check --security --json`'s score keys: the health score (as plain
+    `check`), the security score and its verdict (floored, as the exit code
+    uses it) and the Combined score (= `overall_score`). Null when empty."""
+    if health is None:
+        return dict.fromkeys(("health_score", "health_status", "security_score",
+                              "security_verdict", "combined_score"))
+    return {
+        "health_score": health.overall_score,
+        "health_status": health.status,
+        "security_score": security_score,
+        "security_verdict": _security_tier(security_score, floor),
+        "combined_score": combined.overall_score,
+    }
 
 
 def _kept(actions, into: list):
@@ -967,6 +1006,7 @@ def _check_no_data_json(security: bool, no_suppress: bool):
         output.update(overall_score=None, status=None, categories={}, efficiency=None,
                       ledger_summary=None, error=message)
         if security:
+            output.update(_score_fields(None, None, 0, None))
             output["suppressions"] = _empty_suppressions_json(no_suppress)
         return output
     return payload
@@ -1295,9 +1335,9 @@ def ps(json_output: bool):
         return
 
     click.echo()
-    click.echo("╔══════════════════════════════════════════════════╗")
+    click.echo(_box("top"))
     click.echo("  ACTIVE AGENTS")
-    click.echo("╚══════════════════════════════════════════════════╝")
+    click.echo(_box("bottom"))
     click.echo()
 
     if not agents:
@@ -1344,9 +1384,9 @@ def detect(json_output: bool):
         return
 
     click.echo()
-    click.echo("╔══════════════════════════════════════════════════╗")
+    click.echo(_box("top"))
     click.echo("  AI IN USE ON THIS MACHINE")
-    click.echo("╚══════════════════════════════════════════════════╝")
+    click.echo(_box("bottom"))
     click.echo()
 
     all_domains = sum(len(d) for d in ai_detect.AI_PROVIDERS.values())
@@ -1713,7 +1753,7 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
                 prefix = ""
                 role = click.style("root", fg="green")
             else:
-                prefix = "  " * a.depth + "├── "
+                prefix = "  " * a.depth + ascii_safe("├── ", "|-- ")
                 role = click.style(f"L{a.depth}", fg="cyan")
 
             project = safe_text(a.project_name or "---")
@@ -2059,9 +2099,9 @@ def security_scan(
         click.echo(json.dumps(output, indent=2))
     else:
         click.echo()
-        click.echo("═" * 50)
+        click.echo(_rule())
         click.echo("  SECURITY SCAN RESULTS")
-        click.echo("═" * 50)
+        click.echo(_rule())
         if note:
             click.echo(click.style(f"  Fallback: {safe_text(note)}", fg="yellow"))
         click.echo()
@@ -2246,12 +2286,16 @@ def stats(
     """
     from agentwatch.cc_stats import compute_stats
 
+    if fmt == "csv" and json_output:
+        raise click.UsageError("--json and --format csv conflict; pick one")
     if blocks:
         if burn or list_trivial or prompts or session_id:
             raise click.UsageError(
                 "--blocks can't be combined with --burn, --list, --prompts or --session"
             )
-        _print_blocks(json_output)
+        if fmt == "csv":
+            raise click.UsageError("--blocks has no --format csv output; use --format json")
+        _print_blocks(json_output or fmt == "json")
         return
 
     # --list / --prompts imply --burn
@@ -2259,8 +2303,6 @@ def stats(
         burn = True
     if prompts:
         list_trivial = True
-    if fmt == "csv" and json_output:
-        raise click.UsageError("--json and --format csv conflict; pick one")
     if fmt == "csv" and burn:
         raise click.UsageError("--burn (or --list/--prompts) has no --format csv output")
 
@@ -2320,9 +2362,9 @@ def _stats_no_data(message: str, as_json: bool, report=None) -> NoReturn:
 
 
 def _make_bar(fraction: float, width: int = 40) -> str:
-    """Render a unicode bar chart."""
+    """Render a unicode bar chart (`#` and `.` under the ascii theme)."""
     filled = int(fraction * width)
-    return "\u2588" * filled + "\u2591" * (width - filled)
+    return ascii_safe("\u2588", "#") * filled + ascii_safe("\u2591", ".") * (width - filled)
 
 
 def _fmt_tokens(n: int) -> str:
@@ -2359,7 +2401,7 @@ def _print_blocks(json_output: bool) -> None:
 
     click.echo()
     click.echo("  USAGE BLOCKS (5-hour windows, all projects, local time)")
-    click.echo("  " + "\u2500" * 96)
+    click.echo("  " + _rule("─", 96))
     click.echo(
         f"  {'Start':<17} {'Msgs':>5} {'Input':>10} {'Output':>10} {'Cache wr':>12}"
         f" {'Cache rd':>14} {'Total':>14} {'Cost':>9}  Models"
@@ -2391,7 +2433,7 @@ def _print_blocks(json_output: bool) -> None:
         return f"{m // 60}h {m % 60:02d}m"
 
     click.echo("  ACTIVE BLOCK *")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Started:   {local(active.start)}    Resets: "
         + click.style(active.end.astimezone().strftime("%H:%M"), bold=True)
@@ -2419,9 +2461,9 @@ def _print_stats_report(report) -> None:
     from agentwatch.cc_stats import ToolCategory
 
     click.echo()
-    click.echo("\u2554" + "\u2550" * 50 + "\u2557")
+    click.echo(_box("top"))
     click.echo("  TOKEN USAGE STATS")
-    click.echo("\u255a" + "\u2550" * 50 + "\u255d")
+    click.echo(_box("bottom"))
     click.echo()
 
     # Session info
@@ -2436,7 +2478,7 @@ def _print_stats_report(report) -> None:
     # Totals
     est_cost = report.totals.estimated_cost_usd()
     click.echo("  TOTALS")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Input:   {_fmt_tokens(report.totals.input_tokens):>12}"
         f"    Cache write: {_fmt_tokens(report.totals.cache_write_tokens):>12}"
@@ -2454,7 +2496,7 @@ def _print_stats_report(report) -> None:
     # Breakdown by tool
     if report.by_tool:
         click.echo("  BREAKDOWN BY TOOL")
-        click.echo("  " + "\u2500" * 50)
+        click.echo("  " + _rule("─"))
 
         total = report.totals.total_tokens or 1
         sorted_tools = sorted(
@@ -2484,7 +2526,7 @@ def _print_stats_report(report) -> None:
     # Bash sub-breakdown
     if report.by_bash_category:
         click.echo("  BASH COMMAND BREAKDOWN")
-        click.echo("  " + "\u2500" * 50)
+        click.echo("  " + _rule("─"))
 
         bash_total = sum(
             b.total_tokens for b in report.by_bash_category.values()
@@ -2507,7 +2549,7 @@ def _print_stats_report(report) -> None:
 
     # Cache efficiency
     click.echo("  CACHE EFFICIENCY")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     ratio = report.cache_hit_ratio
     click.echo(f"  Hit ratio: {ratio * 100:.1f}%  {_make_bar(ratio)}")
     click.echo()
@@ -2516,9 +2558,9 @@ def _print_stats_report(report) -> None:
 def _print_burn_report(report) -> None:
     """Print trivial vs substantive token burn analysis."""
     click.echo()
-    click.echo("\u2554" + "\u2550" * 50 + "\u2557")
+    click.echo(_box("top"))
     click.echo("  TOKEN BURN ANALYSIS")
-    click.echo("\u255a" + "\u2550" * 50 + "\u255d")
+    click.echo(_box("bottom"))
     click.echo()
 
     click.echo(f"  Project:  {safe_text(report.project_name)}")
@@ -2544,7 +2586,7 @@ def _print_burn_report(report) -> None:
         + click.style("TRIVIAL", fg="yellow", bold=True)
         + "  (commands you could run yourself)"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Calls: {triv.call_count:>6,}"
         f"    Tokens: {_fmt_tokens(triv.total_tokens):>12}"
@@ -2576,7 +2618,7 @@ def _print_burn_report(report) -> None:
         + click.style("SUBSTANTIVE", fg="green", bold=True)
         + "  (AI reasoning, code generation, search)"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     click.echo(
         f"  Calls: {sub.call_count:>6,}"
         f"    Tokens: {_fmt_tokens(sub.total_tokens):>12}"
@@ -2590,7 +2632,7 @@ def _print_burn_report(report) -> None:
 
     # Verdict
     click.echo("  VERDICT")
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
     if triv_pct > 30:
         click.echo(
             "  "
@@ -2607,7 +2649,7 @@ def _print_burn_report(report) -> None:
         click.echo(
             "  "
             + click.style(
-                f"{triv_pct:.0f}% of tokens on trivial ops — room to improve.",
+                f"{triv_pct:.0f}% of tokens on trivial ops: room to improve.",
                 fg="yellow",
             )
         )
@@ -2615,7 +2657,7 @@ def _print_burn_report(report) -> None:
         click.echo(
             "  "
             + click.style(
-                f"Only {triv_pct:.0f}% trivial — good token efficiency.",
+                f"Only {triv_pct:.0f}% trivial: good token efficiency.",
                 fg="green",
             )
         )
@@ -2639,7 +2681,7 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
     click.echo(
         f"  TRIVIAL CALLS ({len(calls)})"
     )
-    click.echo("  " + "\u2500" * 50)
+    click.echo("  " + _rule("─"))
 
     from agentwatch.detectors.security.secret_scanner import redact_truncate
 
@@ -2978,6 +3020,45 @@ def _history_db():
         sys.exit(1)
 
 
+SYNC_PROGRESS_MIN = 20  # more logs than this to read: a progress line on a TTY
+SYNC_PROGRESS_EVERY_S = 0.5
+
+
+def _stderr_is_tty() -> bool:
+    try:
+        return sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+class _SyncProgress:
+    """history.sync's progress callback: `reading N logs... (k/N)` on stderr,
+    rewritten in place at most every 0.5 s and cleared by close(). Only on a
+    TTY and only when more than 20 logs are to be read (a first sync can
+    take a minute)."""
+
+    def __init__(self) -> None:
+        self.on = _stderr_is_tty()
+        self.width = 0  # of the line on screen; 0 = nothing shown
+        self.last = 0.0
+
+    def __call__(self, done: int, total: int) -> None:
+        if not self.on or total <= SYNC_PROGRESS_MIN:
+            return
+        now = time.monotonic()
+        if self.width and now - self.last < SYNC_PROGRESS_EVERY_S:
+            return
+        self.last = now
+        text = f"reading {total} logs... ({done}/{total})"
+        click.echo("\r" + text.ljust(self.width), nl=False, err=True)
+        self.width = max(self.width, len(text))
+
+    def close(self) -> None:
+        if self.width:
+            click.echo("\r" + " " * self.width + "\r", nl=False, err=True)
+            self.width = 0
+
+
 def _sync_line(counts: dict, seconds: float) -> str:
     scanned = counts["new"] + counts["updated"]
     line = (f"Synced {scanned} log(s) ({counts['new']} new, {counts['updated']} updated), "
@@ -3015,7 +3096,12 @@ def history_sync(days: float | None, include_active: bool, full: bool):
     from agentwatch.history import sync
 
     t = time.perf_counter()
-    counts = sync(_history_db(), days=days, include_active=include_active, full=full)
+    progress = _SyncProgress()
+    try:
+        counts = sync(_history_db(), days=days, include_active=include_active, full=full,
+                      progress=progress)
+    finally:
+        progress.close()
     click.echo(_sync_line(counts, time.perf_counter() - t))
 
 
@@ -3086,7 +3172,13 @@ def report(days: int, json_output: bool, agent: str | None, project: str | None,
     fmt = "json" if json_output else fmt
     conn = _history_db()
     if not no_sync:
-        counts = sync(conn, days=2 * days)
+        # The progress line only in text mode: --json/--format csv print nothing extra.
+        progress = _SyncProgress() if fmt == "text" else None
+        try:
+            counts = sync(conn, days=2 * days, progress=progress)
+        finally:
+            if progress is not None:
+                progress.close()
         if counts["new"] + counts["updated"] and fmt == "text":
             click.echo(f"(synced {counts['new'] + counts['updated']} log(s))", err=True)
     rep = build(conn, days=days, agent=agent, project=project)
@@ -3775,8 +3867,8 @@ def _print_audit_report(
         if not group:
             continue
         emoji = {
-            "CRITICAL": "\U0001f6a8", "HIGH": "\u26a0\ufe0f ", "MEDIUM": "\u2139\ufe0f ",
-            "LOW": "\u2139\ufe0f ",
+            "CRITICAL": ascii_safe("\U0001f6a8", "[!]"), "HIGH": ascii_safe("\u26a0\ufe0f ", "[!]"),
+            "MEDIUM": ascii_safe("\u2139\ufe0f ", "[i]"), "LOW": ascii_safe("\u2139\ufe0f ", "[i]"),
         }[label]
         click.echo(
             f"  {emoji} "
@@ -3825,9 +3917,8 @@ def _print_audit_report(
                     )
                 )
 
-            click.echo(
-                click.style(f"        \U0001f4a1 {f.remediation}", dim=True)
-            )
+            tip = ascii_safe("\U0001f4a1", "[TIP]")
+            click.echo(click.style(f"        {tip} {f.remediation}", dim=True))
             click.echo()
 
     # Summary: sessions with no findings

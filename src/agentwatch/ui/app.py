@@ -55,11 +55,19 @@ def _hm(minutes: float) -> str:
     return f"{h}h {m:02d}m" if h else f"{m}m"
 
 
+# The dashboards' score blends three parts; `check` shows the first alone as
+# "Health (detectors)" (docs/what-it-checks.md, "How the health score works").
+OVERALL_LABEL = "Overall (detectors + efficiency + rot)"
+
+
 class HealthBar(Static):
     """Widget showing overall health as a progress bar."""
 
     score = reactive(100)
     status = reactive("")
+    # No actions scored (yet): a 100% PRODUCTIVE bar for a file that is not
+    # an agent log (`watch --log notes.txt`) read as a healthy session.
+    empty = reactive(True)
 
     def __init__(self, **kwargs):
         super().__init__(markup=False, **kwargs)
@@ -67,6 +75,8 @@ class HealthBar(Static):
         self.status = get_theme().level_0
 
     def render(self) -> str:
+        if self.empty:
+            return f"  {OVERALL_LABEL}: no agent actions found"
         # Create a simple ASCII progress bar
         filled = int(self.score / 5)  # 20 chars total
         bar = "█" * filled + "░" * (20 - filled)
@@ -74,7 +84,7 @@ class HealthBar(Static):
         theme = get_theme()
         emoji = theme.emoji_for(self.status)
 
-        return f"  {emoji} Health [{bar}] {self.score}%  {self.status.upper()}"
+        return f"  {emoji} {OVERALL_LABEL} [{bar}] {self.score}%  {self.status.upper()}"
 
 
 class SecurityStatus(Static):

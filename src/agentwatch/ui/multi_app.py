@@ -622,6 +622,15 @@ class MultiAgentWatchApp(App):
         state["net_sampled"] = False
         self._track_net(state, proc)
 
+    def action_help_quit(self) -> None:
+        """Ctrl+C: Textual's own hint is markup (`Press [b]q[/b] ...`), but
+        notify here is plain text (plain_notify), so it showed the tags."""
+        keys = sorted((active.binding.priority or active.binding.system, key)
+                      for key, active in self.active_bindings.items()
+                      if active.binding.action in ("quit", "app.quit"))
+        if keys:  # our own `q` before Textual's ctrl+q (a priority binding)
+            self.notify(f"Press {keys[0][1]} to quit the app", title="Do you want to quit?")
+
     def on_mount(self) -> None:
         """Called when app starts."""
         self.title = "AgentWatch - Multi-Agent Dashboard"
@@ -911,16 +920,23 @@ class MultiAgentWatchApp(App):
 
     def _update_teams(self, reports: dict[Path, "HealthReport"]) -> None:
         """Team health from member reports, grouped in one O(N) pass via the
-        precomputed pid -> team_id map (self._team_by_pid)."""
-        reports_by_team: dict[int, dict[int, "HealthReport"]] = {}
+        precomputed pid -> team_id map (self._team_by_pid). Members are keyed
+        by log path: a subagent row shares its session's pid. The root is the
+        team pid's own session (not a subagent row)."""
+        reports_by_team: dict[int, dict[Path, "HealthReport"]] = {}
+        roots: dict[int, Path] = {}
         for path, report in reports.items():
-            pid = self.agents[path].get("pid")
+            data = self.agents[path]
+            pid = data.get("pid")
             team_id = self._team_by_pid.get(pid) if pid is not None else None
             if team_id in self.teams:
-                reports_by_team.setdefault(team_id, {})[pid] = report
+                reports_by_team.setdefault(team_id, {})[path] = report
+                if pid == team_id and "parent_log" not in data:
+                    roots.setdefault(team_id, path)
         for team_id, members in reports_by_team.items():
             team = self.teams[team_id]
-            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name)
+            team_report = calculate_team_health(members, root_pid=team_id, team_name=team.name,
+                                                root_key=roots.get(team_id, team_id))
             self._team_scores[team_id] = team_report.overall_score
 
     # -- sessions table ---------------------------------------------------
@@ -1643,8 +1659,11 @@ class MultiAgentWatchApp(App):
         arrows = data.get("_arrows") or self._arrows(None, ())
         budget = self._budget
         rows = []
+        empty = not buffer.stats.action_count  # nothing scored yet: no 100%
         for kind, label, value, gauge in (
-            ("health", "health", f"{score}%", _gauge(score / 100, health=True, pct=False)),
+            # the blended score (detectors + efficiency + rot), as the HealthBar says
+            ("health", "overall", "-" if empty else f"{score}%",
+             None if empty else _gauge(score / 100, health=True, pct=False)),
             ("cost", "cost", "n/a" if cost is None else _usd(cost),
              None if budget is None or cost is None else _gauge(cost / budget)),
             ("ctx", "ctx", "n/a" if ctx is None else f"{ctx}%",
@@ -1727,16 +1746,19 @@ class MultiAgentWatchApp(App):
         if assessor is not None:  # Tier-2 verdicts that arrived since the last scoring
             assessor.stamp(report.warnings)
 
+        empty = not stats.action_count  # nothing scored: no 100% for a non-agent file
         screen.text("detail-title", self._title_text(data).append(
-            f"  (health {report.overall_score}%)"))
+            f"  (overall {'-' if empty else f'{report.overall_score}%'})"))
         # every sample (up to HISTORY_MAX) while the screen has room for it
         width = max(TREND_WIDTH, min(len(data.get("_hist") or ()), screen.size.width - 42))
         screen.text("d-graphs", Text("\n").join(self._graph_rows(data, report, width, "  ")))
         health = screen.query_one("#d-health")
         health.score, health.status = report.overall_score, report.status
-        if data.get("_last_eff_report") is not None:
+        health.empty = empty
+        # Nothing scored: these stay "waiting for data", not 100%.
+        if data.get("_last_eff_report") is not None and not empty:
             screen.query_one("#d-efficiency").update_efficiency(data["_last_eff_report"])
-        if data.get("_rot") is not None:
+        if data.get("_rot") is not None and not empty:
             screen.query_one("#d-context").update_report(
                 data["_rot"], peak_context_tokens=stats.peak_context_tokens
             )

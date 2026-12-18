@@ -133,6 +133,19 @@ def test_cli_text_and_json(projects, monkeypatch):
     assert "No active block" in res.output
 
 
+def test_cli_format_json(projects, monkeypatch):
+    """Sweep D C2: `--blocks --format json` printed the text table."""
+    _write(projects, "-a", _line("m1", "2026-10-30T10:30:00Z"))
+    as_json = _run(monkeypatch, "2026-10-30T12:00", "--json")
+    res = _run(monkeypatch, "2026-10-30T12:00", "--format", "json")
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output) == json.loads(as_json.output)
+    res = _run(monkeypatch, "2026-10-30T12:00", "--format", "csv")
+    assert res.exit_code == 2 and "no --format csv" in res.output  # not the text table
+    res = _run(monkeypatch, "2026-10-30T12:00", "--json", "--format", "csv")
+    assert res.exit_code == 2 and "conflict" in res.output
+
+
 def test_cli_no_data_is_friendly(projects, monkeypatch):
     res = _run(monkeypatch, "2026-10-30T12:00")
     assert (res.exit_code, res.output.strip()) == (0, "No Claude Code usage found.")

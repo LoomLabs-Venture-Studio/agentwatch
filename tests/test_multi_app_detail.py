@@ -65,7 +65,7 @@ async def test_enter_opens_detail_tabs_switch_and_back_keeps_selection(size):
             assert isinstance(screen, DetailScreen) and screen.path == paths[1]
             assert [p.id for p in screen.query(TabPane)] == list(TABS)
             await _shows(pilot, app, "b · Claude Code", "Health", "Security", "Network",
-                         "Process", "Back", "Health [")  # Health tab first
+                         "Process", "Back", "efficiency + rot) [")  # Health tab first
 
             tabs = screen.query_one(TabbedContent)
             keys = (("2", "security"), ("tab", "network"), ("shift+tab", "security"),
@@ -160,7 +160,7 @@ async def test_health_tab_is_compact():
     app = MultiAgentWatchApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open(app, pilot, "a")
-        text = await _shows(pilot, app, "Health [", "Duration:")
+        text = await _shows(pilot, app, "efficiency + rot) [", "Duration:")
         status = app.agents[Path("a.jsonl")]["_last_report"].status.upper()
         assert text.count(status) == 1  # one status word: the overall one
         assert "Status:" not in text and "State:" not in text

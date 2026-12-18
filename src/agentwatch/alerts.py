@@ -3,7 +3,9 @@
 The watch apps call `Alerter.observe()` with each session's warnings and
 health report after every scoring pass. It decides what is new and fans out:
 
-- headless log: one stdout line per new warning (any severity);
+- headless log: one stdout line per new warning (any severity), and once
+  more when a warning escalates (same `warning_dedup_key`, higher severity);
+  each line names its session by a short id (`short_id`);
 - desktop notification (`--notify`) and webhook (`--webhook`): one alert per
   (session, `warning_dedup_key`) at or above `--notify-min`, plus one when the
   session's overall status turns Critical (at most once per session per
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -229,6 +232,27 @@ def _same_turn(a: object, b: object) -> bool:
     return a is b or (mid is not None and mid == getattr(b, "message_id", None))
 
 
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def short_id(session: str) -> str:
+    """A short id for a session key (its log path, or `<db>#<session id>`):
+    a Claude Code subagent's own agent id (`.../subagents/agent-<id>.jsonl`:
+    `agent-` + its first 8, never its parent session's UUID in the path),
+    else the first 8 hex of the last UUID in it (Claude Code, Codex,
+    Copilot), else its file stem or the part after `#`, cleaned and cut to
+    16 characters."""
+    stem = re.split(r"[/\\]", session)[-1].rsplit(".", 1)[0]
+    if stem.startswith("agent-") and len(stem) > 6:
+        return one_line(stem[:14], 16)
+    found = _UUID.findall(session)
+    if found:
+        return found[-1][:8].lower()
+    tail = session.rsplit("#", 1)[1] if "#" in session else session
+    tail = re.split(r"[/\\]", tail)[-1].rsplit(".", 1)[0] or tail
+    return one_line(tail, 16)
+
+
 def who(agent: str | None, project: str | None) -> str:
     """'Claude Code · myproj'. Both come from logs and process data, so they
     are cleaned like a message."""
@@ -239,7 +263,7 @@ def who(agent: str | None, project: str | None) -> str:
 
 @dataclass
 class _Session:
-    logged: set[str] = field(default_factory=set)
+    logged: dict[str, int] = field(default_factory=dict)  # key -> severity rank printed
     alerted: set[str] = field(default_factory=set)
     critical: bool = False  # this Critical episode already alerted (or baselined)
     last_critical: float = float("-inf")
@@ -297,17 +321,22 @@ class Alerter:
         by_key = {warning_dedup_key(w): w for w in warnings}
 
         if self.log is not None:
+            tag = f"{name} ({short_id(session)})"  # several sessions can share a project
+            logged = {}
             for key, w in by_key.items():
-                if key not in s.logged:
-                    self.log(self._log_line(name, w))
-            s.logged = set(by_key)
+                rank = _RANK[w.severity]
+                if rank > s.logged.get(key, -1):  # new, or escalated
+                    self.log(self._log_line(tag, w))
+                logged[key] = max(rank, s.logged.get(key, -1))
+            s.logged = logged
 
         if (self.budget is not None and cost is not None and cost >= self.budget
                 and not s.budget_hit):
             s.budget_hit = True  # once per session; exempt from the baseline
             label, msg = f"budget {_usd(self.budget)} hit", f"session cost {_usd(cost)}"
             if self.log is not None:
-                self.log(f"{datetime.now():%H:%M:%S} {'BUDGET':8} {name} [budget] {label}: {msg}")
+                self.log(f"{datetime.now():%H:%M:%S} {'BUDGET':8} {name} ({short_id(session)}) "
+                         f"[budget] {label}: {msg}")
             self._send(label, name, msg)
 
         if not (self.notify or self.webhook):
@@ -323,7 +352,8 @@ class Alerter:
             if done is not None and not _same_turn(done, s.done) and not baseline:
                 label = f"finished{_cost(cost) if cost else ''}"
                 if self.log is not None:
-                    self.log(f"{datetime.now():%H:%M:%S} {'DONE':8} {name} {label}")
+                    self.log(f"{datetime.now():%H:%M:%S} {'DONE':8} {name} "
+                             f"({short_id(session)}) {label}")
                 self._send(label, name, "waiting for your next prompt")
             s.done = done
         if baseline:

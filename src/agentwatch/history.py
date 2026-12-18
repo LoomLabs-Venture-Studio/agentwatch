@@ -42,7 +42,7 @@ import sys
 import time
 from datetime import timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ACTIVE_S = 60  # a log written this recently is still being written
 _POOL_MIN = 8  # parse in worker processes from this many changed logs
@@ -126,6 +126,10 @@ _MIGRATIONS: list[list[str]] = [[
     # migration 2 did. Pruned logs have no row, so they stay out; a row whose
     # log is gone keeps its numbers.
     "UPDATE sessions SET size = -1",
+], [
+    # A Claude Code subagent log is now stored under its parent session's id
+    # (it was `agent-<id>`): re-read those rows on the next sync.
+    "UPDATE sessions SET size = -1 WHERE agent = 'claude-code' AND session_id LIKE 'agent-%'",
 ]]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -530,6 +534,7 @@ def sync(
     include_active: bool = False,
     now: float | None = None,
     full: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
     """Bring the store up to date with every agent's logs on disk.
 
@@ -539,7 +544,8 @@ def sync(
     seconds wait unless *include_active*; *days* skips logs not written in
     that many days; a log `prune` removed is skipped until it changes.
     *full* re-reads every log, changed or not (after a parser fix); the
-    other rules still apply. Returns counts.
+    other rules still apply. *progress*(done, total) is called once the
+    logs to read are known and after each one is stored. Returns counts.
     """
     from agentwatch.agents import ADAPTERS
 
@@ -583,6 +589,11 @@ def sync(
     def store(i: int, res: dict[str, Any]) -> None:
         adapter, path, h, st = todo[i]
         _store(conn, h, adapter.name, *adapter.history_meta(path), st, res, now)
+        if progress is not None:
+            progress(i + 1, len(todo))
+
+    if progress is not None:
+        progress(0, len(todo))
 
     jobs = [(a.name, str(p)) for a, p, _, _ in todo]
     done = 0

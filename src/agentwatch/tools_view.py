@@ -93,7 +93,8 @@ def _span(start: str | None, end: str | None) -> str:
         return "unknown"
     a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
     end = f"{b:%H:%M:%S}" if a.date() == b.date() else f"{b:%Y-%m-%d %H:%M:%S}"
-    return f"{a:%Y-%m-%d %H:%M:%S} to {end} ({_dur(round((b - a).total_seconds() * 1000))})"
+    # UTC, as the log records it (the dashboards show local time)
+    return f"{a:%Y-%m-%d %H:%M:%S} to {end} UTC ({_dur(round((b - a).total_seconds() * 1000))})"
 
 
 def render(data: dict[str, Any]) -> list[str]:
@@ -110,7 +111,7 @@ def render(data: dict[str, Any]) -> list[str]:
     lines += ["", f"  Total: {s['calls']} calls, {s['failed']} failed. "
                   f"Span: {_span(s['start'], s['end'])}"]
     if "calls" in data:
-        lines += ["", "  Calls:"]
+        lines += ["", "  Calls (times UTC):"]
         for c in data["calls"]:
             when = datetime.fromisoformat(c["time"]).strftime("%H:%M:%S") if c["time"] else "-"
             status = "ok" if c["ok"] else f"FAIL {c['error_kind']}"
