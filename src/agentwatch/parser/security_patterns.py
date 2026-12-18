@@ -132,29 +132,60 @@ _CREDENTIAL_NAME_ENDS = ("credentials.json",)
 _CREDENTIAL_SUFFIXES = (
     ".docker/config.json", ".kube/config", "gh/hosts.yml", "github cli/hosts.yml",
 )
-# `.env.<anything>` is a credential file (`.env.local`, `.env.production`),
-# except committed templates: a dotted part after `.env` is one of these
-# (`.env.example`, `.env.local.example`, `config/.env.dist`).
+# `.env.<name>` files (#310 round 2, QA on #315). A credential file: a real
+# environment (`.env.local`, `.env.production`, ...), any of them or another
+# name with `.local` after it (`.env.<x>.local`), `.env.keys` (dotenv-vault's
+# decryption keys), or any other one-word name (`.env.bak`) not excluded
+# below. Not: committed templates (a dotted part in ENV_TEMPLATE_PARTS),
+# test or CI values, code, data and schema files named after the env file
+# (`.env.ts`, `.env.d.ts`, `.env.schema`, `.env.lock`), or `.env.vault`
+# (encrypted, meant to be committed).
 ENV_TEMPLATE_PARTS = frozenset({"example", "sample", "template", "dist", "defaults"})
+_ENV_REAL = frozenset({
+    "local", "production", "prod", "staging", "stage", "development", "dev", "preview",
+})
+_ENV_NOT_SECRET = frozenset({
+    "test", "ci", "vault", "schema", "lock", "d", "ts", "js", "mjs", "cjs", "py", "json",
+    "yaml", "yml", "toml",
+})
 
 
 def is_env_file(name: str) -> bool:
-    """*name* (a lowercase file name) is `.env` or `.env.<x>`, not a
-    template (ENV_TEMPLATE_PARTS)."""
+    """*name* (a lowercase file name) is a credential env file: `.env`, or
+    `.env.<name>` as described above."""
     if name == ".env":
         return True
     if not name.startswith(".env."):
         return False
-    return not any(part in ENV_TEMPLATE_PARTS for part in name[5:].split("."))
+    parts = name[5:].split(".")
+    if any(p in ENV_TEMPLATE_PARTS for p in parts) or not parts[0]:
+        return False
+    if parts == ["keys"]:
+        return True
+    if len(parts) == 2 and parts[1] == "local":
+        return parts[0] not in _ENV_NOT_SECRET
+    return len(parts) == 1 and (parts[0] in _ENV_REAL or parts[0] not in _ENV_NOT_SECRET)
+
+
+# Test, mock and example files are never credential files by name (the same
+# idea as the shell reader's test-material exemption): such a name prefix,
+# or a test / fixture / mock directory on the path.
+_FAKE_PREFIXES = ("mock", "fake", "dummy", "sample", "test", "example")
+_FAKE_DIRS = frozenset({
+    "test", "tests", "fixtures", "fixture", "testdata", "mocks", "__mocks__", "__fixtures__",
+})
 
 
 def _named_credential(path: str) -> bool:
     """*path* names a credential file by the exact names above, judged on
     its normalised forms (_normal_forms): `.env.example ` opens
-    `.env.example` on Windows, a template. Plain string checks, linear."""
+    `.env.example` on Windows, a template. Test, mock and example names and
+    directories never count. Plain string checks, linear."""
     for form in _normal_forms(path):
         low = form.lower()
-        name = low.rsplit("/", 1)[-1]
+        dirs, _, name = low.rpartition("/")
+        if name.startswith(_FAKE_PREFIXES) or any(d in _FAKE_DIRS for d in dirs.split("/")):
+            continue
         if name in _CREDENTIAL_NAMES or is_env_file(name) or name.endswith(_CREDENTIAL_NAME_ENDS):
             return True
         if any(low == s or low.endswith("/" + s) for s in _CREDENTIAL_SUFFIXES):

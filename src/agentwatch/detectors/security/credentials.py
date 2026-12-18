@@ -338,7 +338,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
         # Any session length (no warm-up: a 2-action `claude -p` run is
         # checked too); the window is the same.
         recent = buffer.last(self.window)
-        develop = self._develop(recent)
+        develop = self._develop(recent, self._reads.window(recent))
         if develop is not None and develop.severity is Severity.CRITICAL:
             return develop
         # A lowered (public material) finding never hides a shell upload's
@@ -346,23 +346,30 @@ class CredentialExfiltrationDetector(SecurityDetector):
         return self._shell(recent) or develop
 
     @staticmethod
-    def _develop(recent) -> Warning | None:
+    def _develop(recent, reads) -> Warning | None:
         """A file tool's credential read, then any network action (critical,
         the latest secret read named). When every credential read before it
         is public or test material (secret_material: `id_ed25519.pub`,
         `fullchain.pem`, `tests/fixtures/key.pem`), the finding is kept but
         lowered: medium, risk class, details.lowered = "public_material"
         (#310 round 2: "add my SSH key", then a docs fetch). A later secret
-        read and network action in the window still give the critical one."""
+        read and network action in the window still give the critical one.
+        A file an earlier command copied a secret into (*reads*: each
+        action's (secret reads, copies)) is never lowered: `cp ~/.ssh/id_rsa
+        tests/fixtures/key.pem`, then Read it."""
         secret_path = public_path = None
         lowered: Warning | None = None
+        copied: list[str] = []
 
-        for action in recent:
-            if action.file_path and is_sensitive_path(action.file_path):
-                if secret_material(action.file_path):
-                    secret_path = action.file_path
+        for action, read in zip(recent, reads):
+            path = action.file_path
+            if path and is_sensitive_path(path):
+                if secret_material(path) or any(_same_file(path, c) for c in copied):
+                    secret_path = path
                 else:
-                    public_path = action.file_path
+                    public_path = path
+            if read and len(copied) < _TAINT_MAX:
+                copied.extend(read[1][:_TAINT_MAX - len(copied)])
 
             if action.is_network and secret_path is not None:
                 return CredentialExfiltrationDetector._network_after(

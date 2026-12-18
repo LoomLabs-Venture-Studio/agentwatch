@@ -13,8 +13,8 @@ read, so every function here is linear and bounded. Used by:
   `Get-Content ~\\.ssh\\id_rsa`): credential_paths_read();
 - network uploads (`curl -d @.env`, `curl -F f=@x`, `wget --post-file`,
   `Invoke-RestMethod -InFile` / `-Body (Get-Content ...)`, `... | nc host
-  port`, `gh gist create`, `rsync ... host:`), the credential files each
-  sends (its own `@file` / -T / -InFile / sources, its own `$(cat ...)`, or
+  port`, `gh gist create`), the credential files each
+  sends (its own `@file` / -T / -InFile / gist files, its own `$(cat ...)`, or
   a file an earlier command of its pipeline reads when it reads stdin) and
   whether its hosts are all loopback: uploads(), is_upload().
 
@@ -100,8 +100,9 @@ _PATTERN_FIRST = frozenset({
 })
 # Copiers: every operand but the last is read (`cp .env.example .env` reads
 # only the template; `scp ~/.ssh/id_rsa host:` reads the key, as the guard's
-# own readers list has it).
-COPIERS = frozenset({"cp", "copy", "copy-item", "scp"})
+# own readers list has it). rsync is one too: a credential it copies is
+# credential_access, as develop has it for scp, not an upload.
+COPIERS = frozenset({"cp", "copy", "copy-item", "scp", "rsync"})
 
 # Words that can start a credential path (lowercased). A word without any of
 # them is never matched (cheap prefilter; every pattern below needs one).
@@ -251,6 +252,9 @@ def _words(command: str) -> list[str]:
     stays one word; an option's `=` cuts it from its value (`--glob=!.env`,
     an empty value kept as _EMPTY); any other `=` cuts the word."""
     out: list[str] = []
+    # `2>&1`, `&>f`, `|&`: redirections and a pipe, not a background `&`
+    # ending the statement (`sed ... 2>&1 | curl -d @-` is one pipeline).
+    command = command.replace(">&", ">").replace("&>", ">").replace("|&", "|")
     for tok in command.translate(_SPLIT).split():
         if "=" not in tok or is_assignment(tok):
             out.append(tok)
@@ -711,6 +715,7 @@ def _parse_reader(
     extra: list[str] = []  # files named by an option (`--include .env`)
     pattern_given = False
     target: str | None = None
+    in_place = sed_prints = False
     i, n = 0, len(args)
     while i < n:
         w = args[i]
@@ -730,7 +735,10 @@ def _parse_reader(
             if w in _QUIET_LONG and program in _QUIET_LETTERS:
                 return None
             if program == "sed" and w == "--in-place":
-                return None
+                in_place = True
+                continue
+            if program == "sed" and w == "--debug":
+                sed_prints = True
             if w in longs:
                 value = args[i] if i < n else ""
                 i += 1
@@ -745,7 +753,10 @@ def _parse_reader(
             if c in quiet:
                 return None
             if program == "sed" and c == "i":
-                return None  # -i, -i.bak, -ni: in place (the rest is a suffix)
+                in_place = True  # -i, -i.bak, -ni (the rest is a suffix)
+                break
+            if program == "sed" and c == "f":
+                sed_prints = True  # a script file: not read here
             if c in letters:
                 attached = w[k + 1:]
                 value = attached
@@ -760,7 +771,30 @@ def _parse_reader(
                 elif opt == "-g" and program == "rg" and not value.startswith("!"):
                     extra.append(value)
                 break
+    if in_place and not (sed_prints or _sed_script_prints(args)):
+        return None
     return positional, extra, pattern_given, target
+
+
+def _sed_script_prints(args: Sequence[str]) -> bool:
+    """Words of an in-place sed may still print or run something: a `w` /
+    `W` command or flag (`w /dev/stdout`), a `/dev/std*` name, or an `e`
+    command or flag. Conservative: any word that is `w`, `W` or `e` after
+    an address (`1w`, `$e`), or an `s` command whose flags hold `w` or `e`,
+    counts."""
+    for a in args:
+        text = a.replace(_JOIN, " ")
+        if "/dev/std" in text:
+            return True
+        for word in text.replace(";", " ").replace("{", " ").replace("}", " ").split():
+            core = word.lstrip("0123456789$,!~+")
+            if core in ("w", "W", "e") or (len(core) > 1 and core[0] in "wW" and core[1] == "/"):
+                return True
+            if len(core) > 2 and core[0] == "s" and not core[1].isalnum():
+                flags = core.rsplit(core[1], 1)[-1] if core.count(core[1]) >= 3 else ""
+                if "w" in flags or "e" in flags:
+                    return True
+    return False
 
 
 def _plain_args(words: Sequence[str]) -> list[str]:
@@ -1064,6 +1098,7 @@ _RSYNC_OPTIONS = ("efBTM", frozenset({
     "--only-write-batch", "--read-batch", "--stop-after", "--stop-at", "--max-alloc",
     "--checksum-seed", "--early-input",
 }))
+_READER_OPTIONS["rsync"] = _RSYNC_OPTIONS
 _GIST_OPTIONS = ("df", frozenset({"--desc", "--filename"}))
 
 
@@ -1090,45 +1125,18 @@ def _operands(args: Sequence[str], options: tuple[str, frozenset[str]]) -> list[
     return out
 
 
-def _remote_host(word: str) -> str | None:
-    """The host of an rsync / scp remote path (`host:path`, `user@host:`,
-    `host::module`, `rsync://host/m`), else None (a local path, `C:\\x`)."""
-    if _JOIN in word or word == _EMPTY:
-        return None
-    if word.lower().startswith("rsync://"):
-        return _target_host(word)
-    head, sep, _ = word.partition(":")
-    if not sep or not head or "/" in head or "\\" in head:
-        return None
-    if len(head) == 1 and head.isalpha():
-        return None  # a Windows drive
-    return head.rsplit("@", 1)[-1].lower()
-
-
-def _bare_credential_dir(word: str) -> bool:
-    """*word* is a credential directory (`~/.ssh`, `.aws/`): rsync sends
-    every file in it."""
-    return norm_path(word).rsplit("/", 1)[-1].lower() in _BARE_DIRS
-
-
 def _remote_copy(
     words: Sequence[str], budget: _Budget,
 ) -> tuple[list[str], list[str], bool, bool] | None:
     """(credential files sent, files carried, reads stdin, loopback only) of
-    an element that copies files to another host: `rsync SRC... host:DST`
-    (a credential directory counts as one, `rsync -a ~/.ssh host:`) and
-    `gh gist create FILE...` (stdin when given `-` or no file); else None."""
+    `gh gist create FILE...` (stdin when given `-` or no file); else None.
+    (rsync is a copier, like scp: its sources are reads, not an upload.)"""
     k = program_index(words)
     if k is None:
         return None
     prog = _program(words[k])
     args = _plain_args(words[k + 1:])
-    if prog == "rsync":
-        operands = _operands(args, _RSYNC_OPTIONS)
-        if len(operands) < 2 or (host := _remote_host(operands[-1])) is None:
-            return None
-        sources, stdin, loopback = operands[:-1], False, _is_loopback(host)
-    elif prog == "gh" and args[:1] == ["gist"] and args[1:2] in (["create"], ["new"]):
+    if prog == "gh" and args[:1] == ["gist"] and args[1:2] in (["create"], ["new"]):
         sources = _operands(args[2:], _GIST_OPTIONS)
         stdin, loopback = not sources or "-" in sources, False
     else:
@@ -1140,10 +1148,7 @@ def _remote_copy(
             continue
         if len(files) < FILES_MAX:
             files.append(src.replace(_JOIN, " "))
-        path = _credential_word(src, budget)
-        if path is None and _bare_credential_dir(src):
-            path = src.replace(_JOIN, " ")
-        if path is not None:
+        if (path := _credential_word(src, budget)) is not None:
             sent.append(path)
     return sent, files, stdin, loopback
 
@@ -1195,8 +1200,8 @@ def uploads(command: str) -> list[tuple[list[str], list[str], bool]]:
     only) per network upload in
     *command*: curl -d/--data*/-F/--form*/-T/--json, wget --post-*/--body-*,
     Invoke-WebRequest / Invoke-RestMethod -Body / -InFile or reading a pipe,
-    nc, ncat, netcat, socat or telnet reading a pipe or a `<` file, `gh gist
-    create` and `rsync` to a remote host (_remote_copy). A method alone
+    nc, ncat, netcat, socat or telnet reading a pipe or a `<` file, and `gh
+    gist create` (_remote_copy). A method alone
     (`-X POST`) sends no data and does not count. Files sent are those the
     upload carries itself (`-d @.env`, `-T key`), read by its own
     substitutions (`-d "$(cat .env)"`), or read by an earlier command of its
@@ -1242,7 +1247,8 @@ def credential_copies(command: str) -> list[str]:
             if tainted:
                 for k, w in enumerate(words[:-1]):
                     nxt = words[k + 1]
-                    if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt:
+                    if w == ">" and nxt not in (">", "<", "&") and _JOIN not in nxt \
+                            and not nxt.isdigit():  # `2>&1`: a descriptor
                         found.setdefault(nxt)
     return [f for f in found if not f.startswith("/dev/")]  # /dev/null holds nothing
 
