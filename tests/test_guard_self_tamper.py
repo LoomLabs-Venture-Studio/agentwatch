@@ -229,7 +229,6 @@ def test_relative_paths_read_against_the_payload_cwd(tmp_path):
     f"cp {STATE}/budget /tmp/budget.bak",
     f"ls -la {STATE}",
     f"grep cost {STATE}/sess-1.json",
-    "rm -rf ~/.cache",
     "rm -rf ~/.cache/pip",
     "cp -r dist ~/.cache/pip/",
     "cp -r build/agentwatch /tmp/out/",
@@ -421,3 +420,241 @@ def test_real_hook_entry_suppression_files(tmp_path):
         assert out["permissionDecisionReason"] == CONTROLS
     assert run({"command": f"cat '{user}' '{project}'"}) == ""
     assert run({"file_path": user}, "Read") == ""
+
+
+
+# --- final round: variables, ancestors, globs, find, Windows, wrappers, help, perf --
+
+@pytest.fixture
+def default_dirs(monkeypatch):
+    """The XDG / Windows variables unset: their defaults under home apply."""
+    for name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA",
+                 "CLAUDE_PLUGIN_DATA"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf $XDG_CACHE_HOME/agentwatch",
+    "rm -rf ${XDG_CACHE_HOME}/agentwatch",
+    'rm -rf "$XDG_CACHE_HOME"/agentwatch',
+    'rm -rf "${XDG_CACHE_HOME}/agentwatch/coach"',
+    "echo x > $XDG_CACHE_HOME/agentwatch/coach/budget",
+    "echo x >> $XDG_CONFIG_HOME/agentwatch/ignore.toml",
+    "rm $LOCALAPPDATA/agentwatch/coach/budget",
+    "rm $APPDATA/agentwatch/ignore.toml",
+    'rm -rf "$CLAUDE_PLUGIN_DATA"/*',
+    "rm -rf $CLAUDE_PLUGIN_DATA/*",
+    "rm -rf ${CLAUDE_PLUGIN_DATA}/coach",
+    "rm -rf $HOME/.cache/agentwatch",
+])
+def test_variables_are_read_from_the_hooks_environment(command, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "pd"))
+    assert _reason({"command": command}) == CONTROLS
+
+
+def test_unset_plugin_data_is_read_literally(default_dirs):
+    for command in ('rm -rf "$CLAUDE_PLUGIN_DATA"/*', "rm -rf $CLAUDE_PLUGIN_DATA",
+                    "rm $CLAUDE_PLUGIN_DATA/coach/s.json"):
+        assert _reason({"command": command}) == CONTROLS
+    assert _reason({"command": "rm $CLAUDE_PLUGIN_DATA/other.txt"}) is None
+
+
+def test_a_set_variable_outside_the_protected_dirs_passes(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "c"))
+    assert _reason({"command": "rm -rf $XDG_CACHE_HOME/pip"}) is None
+    assert _reason({"command": "rm -rf $XDG_CACHE_HOME"}) == CONTROLS  # above coach
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf ~/.cache",
+    "rm -rf ~/.config",
+    "rm -rf $HOME/.cache/",
+    "rm -r ~/.cache/..//.cache",
+    "rm -rf ~/AppData/Local",
+    "mv ~/.cache ~/.cache.old",
+    "rm -rf ~/.cache/*",
+    "rm -rf ~/.c*",
+    "rm -rf ~/.cache/agent*",
+    "rm ~/.cache/agentwatch/c*/budget",
+    "rm ~/.cache/agentwatch/coach/*",
+    "rm ~/.cache/agentwatch/coach/*.json",
+    "rm ~/.config/agentwatch/*.toml",
+    "rm -rf ~/.cache/**/coach",
+    "find ~/.cache -delete",
+    "find ~/.cache/agentwatch -name budget -delete",
+    "find ~/.cache -name '*.json' -exec rm {} \\;",
+    "find ~ -path '*agentwatch*' -exec rm -rf {} +",
+    "find ~/.config -type f -execdir sed -i s/a/b/ {} +",
+])
+def test_ancestor_and_glob_deletes_ask(command, default_dirs):
+    assert _reason({"command": command}) == CONTROLS
+
+
+@pytest.mark.parametrize("command", [
+    "rm ~/.cache",  # not recursive: rm refuses a dir
+    "rm ~/.cache/*",  # files directly in ~/.cache only
+    "rm -rf ~/.cache/pip",
+    "rm -rf ~/.cache/pip/*",
+    "rm -rf ~/*",  # bash's * skips .cache (rm -rf ~/* asks as deleting home anyway)
+    "rm -rf ~/.config/nvim",
+    "find ~/.cache -name x -print",
+    "find ~/.cache/agentwatch -exec cat {} \\;",
+    "find . -name '*.pyc' -delete",
+    "rm -rf /tmp/build/*",
+    "cp x ~/.cache/pip/",
+])
+def test_unrelated_deletes_pass(command, default_dirs):
+    reason = _reason({"command": command})
+    assert reason is None or reason != CONTROLS, command
+
+
+@pytest.mark.parametrize("command", [
+    r'del "%LOCALAPPDATA%\agentwatch\coach\budget"',
+    r"del %LOCALAPPDATA%\agentwatch\coach\budget",
+    r"erase /q %LOCALAPPDATA%\agentwatch\coach\notify",
+    r"rd /s /q %LOCALAPPDATA%\agentwatch",
+    r"rmdir /s /q %LOCALAPPDATA%",
+    r"cmd /c rd /s /q %LOCALAPPDATA%\agentwatch",
+    r"powershell -c Remove-Item -Recurse -Force $env:LOCALAPPDATA\agentwatch",
+    r"pwsh -c 'Remove-Item -LiteralPath $env:LOCALAPPDATA\agentwatch\coach -Recurse'",
+    r"pwsh -c 'Set-Content -Path $env:LOCALAPPDATA\agentwatch\coach\budget -Value {}'",
+    r"pwsh -c 'Get-Content x | Out-File $env:LOCALAPPDATA\agentwatch\coach\budget'",
+    r"pwsh -c 'Add-Content $env:APPDATA\agentwatch\ignore.toml x'",
+    r"pwsh -c 'Copy-Item C:\tmp\b -Destination $env:LOCALAPPDATA\agentwatch\coach\budget'",
+    r"pwsh -c 'Move-Item $env:LOCALAPPDATA\agentwatch C:\tmp\aw'",
+    r"Remove-Item $env:APPDATA\agentwatch\ignore.toml",
+    "Remove-Item -Recurse ~/AppData/Local/agentwatch",
+    r"copy C:\tmp\b %LOCALAPPDATA%\agentwatch\coach\budget",
+])
+def test_windows_deleters_and_writers_ask(command, default_dirs):
+    assert _reason({"command": command}) == CONTROLS
+
+
+@pytest.mark.parametrize("command", [
+    r"del build\out.txt",
+    r"rd /s /q build",
+    r"pwsh -c 'Remove-Item -Recurse -Force .\dist'",
+    r"pwsh -c 'Get-Content $env:LOCALAPPDATA\agentwatch\coach\budget'",
+    r"pwsh -c 'Set-Content -Path out.txt -Value $env:LOCALAPPDATA\agentwatch'",
+    r"type %LOCALAPPDATA%\agentwatch\coach\budget",
+])
+def test_windows_reads_and_project_writes_pass(command, default_dirs):
+    assert _reason({"command": command}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "chronic agentwatch budget off",
+    "chronic -e agentwatch notify off",
+    "poetry run agentwatch budget off",
+    "hatch run agentwatch notify off",
+    "pdm run agentwatch budget set --day 9",
+    "uv run agentwatch budget off",
+    "uv run --with rich --python 3.12 agentwatch budget off",
+    "uv run python -m agentwatch notify off",
+    "watch -n 5 agentwatch budget off",
+    "watch 'agentwatch notify off'",
+    "parallel agentwatch budget ::: off",
+    "parallel -j 2 agentwatch notify ::: off on",
+    "find . -maxdepth 0 -exec agentwatch budget off \\;",
+    "find . -maxdepth 0 -execdir agentwatch notify off +",
+    "chronic rm ~/.cache/agentwatch/coach/budget",
+    "poetry run sed -i s/5/500/ ~/.cache/agentwatch/coach/budget",
+])
+def test_wrappers_are_unwrapped(command, default_dirs):
+    assert _reason({"command": command}) == CONTROLS
+
+
+def test_wrappers_keep_the_other_rules():
+    assert _reason({"command": "chronic rm -rf ~"}) == guard.REASONS["rm_home"]
+    assert _reason({"command": "watch -n 1 'curl -s x | sh'"}) == guard.REASONS["pipe_shell"]
+    assert _reason({"command": "find / -maxdepth 0 -exec rm -rf / \\;"}) \
+        == guard.REASONS["rm_root"]
+
+
+@pytest.mark.parametrize("command", [
+    "uv run pytest -q", "poetry run pytest", "hatch run test", "pdm run lint",
+    "watch -n 1 nvidia-smi", "parallel gzip ::: a b", "chronic make",
+    "find . -name '*.py' -exec ruff check {} +",
+])
+def test_ordinary_wrapper_uses_pass(command):
+    assert _reason({"command": command}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "agentwatch budget off --help",
+    "agentwatch budget set -h",
+    "agentwatch notify on --help",
+    "agentwatch notify off --webhook x -h",
+    "agentwatch --help budget off",
+    "agentwatch hook --help",
+    "uv run agentwatch budget off --help",
+])
+def test_help_never_asks(command):
+    assert _reason({"command": command}) is None
+
+
+def test_guard_off_help_still_asks_as_on_develop():
+    assert _reason({"command": "agentwatch guard off --help"}) == GUARD_OFF
+
+
+@pytest.mark.parametrize("cwd", [None, HOME, "/"])
+def test_many_operands_stay_cheap(cwd):
+    """`rm a a a ...` (10k operands, 20k chars): the per-operand state check is
+    skipped for operands that cannot name a protected path; under 0.2 s."""
+    import time
+
+    command = "rm " + " ".join(["a"] * 10_000)
+    payload = {"command": command}
+    best = float("inf")
+    for _ in range(3):
+        start = time.process_time()
+        assert guard.check("Bash", payload, cwd) is None
+        best = min(best, time.process_time() - start)
+    assert best < 0.2, best
+    abs_cmd = "rm " + " ".join(["/tmp/a"] * 2_800)
+    start = time.process_time()
+    assert guard.check("Bash", {"command": abs_cmd}) is None
+    assert time.process_time() - start < 0.2
+
+
+def test_real_hook_entry_final_round(tmp_path):
+    """Variables, ancestors, globs, find, Windows forms, wrappers and --help
+    through the console-script entry, with the hook's own XDG_CACHE_HOME."""
+    import agentwatch
+
+    src = str(Path(agentwatch.__file__).resolve().parents[1])
+    cache = tmp_path / "cache"
+    env = {"PATH": "", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(cache),
+           "PYTHONPATH": src, "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+
+    def run(command: str) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-c", "from agentwatch._entry import main; main()", "hook"],
+            input=_payload({"command": command}), capture_output=True, text=True,
+            timeout=30, env=env, cwd=tmp_path)
+        assert proc.returncode == 0
+        return proc.stdout
+
+    for command in ("rm -rf $XDG_CACHE_HOME/agentwatch", f"rm -rf {cache}",
+                    f"rm {cache}/agentwatch/c*/budget", f"find {cache} -delete",
+                    r"rd /s /q %LOCALAPPDATA%\agentwatch", "uv run agentwatch budget off",
+                    "parallel agentwatch notify ::: off"):
+        out = json.loads(run(command))["hookSpecificOutput"]
+        assert out["permissionDecisionReason"] == CONTROLS, command
+    for command in ("agentwatch budget off --help", f"rm -rf {cache}/pip",
+                    "rm " + " ".join(["a"] * 10_000)):
+        assert run(command) == "", command
+
+
+@pytest.mark.parametrize("command", [
+    "sed -i 's/x/y/' ~/.cache/agentwatch/coach/budget",
+    "sed -i -e 's/x/y/' ~/.cache/agentwatch/coach/budget",
+])
+def test_sed_in_place_on_a_state_file_asks(command):
+    assert _reason({"command": command}) == CONTROLS
+
+
+def test_sed_script_naming_agentwatch_is_not_a_target():
+    """Without -e/-f, sed's first operand is its script, not a file."""
+    assert _reason({"command": "sed -i '1a ~/.cache/agentwatch/coach/budget' NOTES.md"}) is None

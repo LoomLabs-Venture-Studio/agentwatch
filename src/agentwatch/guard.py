@@ -92,42 +92,61 @@ The guard also asks before it is turned off: `agentwatch guard off` or
 xargs), and Write/Edit or a Bash `>`, `tee`, `cp`/`mv` onto the settings file
 (coach.guard_path()). It asks the same way ("controls") before the agent changes
 agentwatch's other controls (_control, is_state_path): `budget off`, `budget
-set`, `notify on|off` (any args: `on` replaces the settings) and `hook` (unless
--h/--help), also through those launchers and through any path to the binary
-(`.venv/bin/agentwatch`), or with the program name built at run time (`$(which
-agentwatch)`, a backtick, `$x`) when the command names agentwatch or agentguard
-anywhere; and on Write/Edit/MultiEdit/NotebookEdit of, or a Bash write to or
-delete of, agentwatch's state: user_state_dir() (guard, budget, notify, the
-state-dir pointer, the coach state files) and state_dir()
+set`, `notify on|off` (any args: `on` replaces the settings) and `hook` (none of
+them with -h/--help anywhere; `guard off --help` still asks, as on develop),
+also through those launchers, the wrappers chronic, poetry|hatch|pdm|uv run,
+`watch` (its words as an sh -c script), `parallel CMD ::: ARGS` and `find
+-exec|-execdir|-ok` (each command they run is checked in full, _wrapped), any
+path to the binary (`.venv/bin/agentwatch`), or a program name built at run time
+(`$(which agentwatch)`, a backtick, `$x`) when the command names agentwatch or
+agentguard anywhere. It asks on Write/Edit/MultiEdit/NotebookEdit of, or a Bash
+write to or delete of, agentwatch's state: user_state_dir() (guard, budget,
+notify, the state-dir pointer, the coach state files), state_dir()
 (`$CLAUDE_PLUGIN_DATA/coach`) and the suppression files
-(`<config>/agentwatch/ignore.toml`: `$XDG_CONFIG_HOME`, `~/.config`,
-`%APPDATA%`; `<project>/.agentwatch/ignore.toml`; a delete or copy also on
-`.agentwatch`, `~/.config/agentwatch`), matched as any path ending in
-`agentwatch/coach` or `agentwatch/ignore.toml` or under
-`plugins/data/agentwatch*/coach`, or under the hook's own resolved dirs,
-case-insensitive, with `~`, `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA` read
-and a relative path read against the payload's cwd (both as written and
-normalised). Bash writes are redirections (`>`, `>>`, `>|`, `&>`, `&>>`), `rm`,
-`unlink`, `rmdir`, `shred`, `mv` (any operand), `tee`, `truncate`, `chmod`,
-`chown`, `chgrp`, `cp`/`install`/`ln`/`rsync` onto one (last operand or -t DIR),
-`sed -i` and `dd of=`; a delete or a copy also counts on the dir above (`rm -rf
-~/.cache/agentwatch`, `cp -r x ~/.cache/agentwatch/`, `$CLAUDE_PLUGIN_DATA`).
-Any dir whose path ends in `agentwatch/coach` counts (`mv src/agentwatch/coach
-x` asks: a deliberate over-ask, as for the guard file). These newer asks (and
-`guard off` through a built name or a new writer: install, ln, dd, rm, ...) are
-given only when nothing else asks (_defer), so a command that asked before keeps
-its reason. Unparsed text that names agentwatch and holds `budget off|set`,
-`notify on|off` or an `agentwatch/coach` or `agentwatch/ignore.toml` path asks
-too (_CONTROL_RAW). Reads stay allowed (`cat`, Read, Grep, `budget status`). Not
+(`<config>/agentwatch/ignore.toml`: `$XDG_CONFIG_HOME`, `~/.config`, `%APPDATA%`;
+`<project>/.agentwatch/ignore.toml`). Paths are matched case-insensitively as
+written and normalised: any path ending in `agentwatch/coach` or
+`agentwatch/ignore.toml`, under `plugins/data/agentwatch*/coach`, or under the
+protected dirs (_roots: the hook's own resolved dirs and those the variables
+below give). A leading `~`, `$HOME`, `$XDG_CACHE_HOME`, `$XDG_CONFIG_HOME`,
+`$LOCALAPPDATA`, `$APPDATA` or `$CLAUDE_PLUGIN_DATA` (also `${X}`, `%X%`,
+`$env:X`) is read from the hook's own environment (unset: its default under
+home), a relative path against the payload's cwd. A glob counts when it could
+match a protected file (fnmatch per segment, `*` not matching a leading dot, as
+bash). Bash writes are redirections (`>`, `>>`, `>|`, `&>`, `&>>`), `rm`,
+`unlink`, `rmdir`, `shred`, `mv`, `tee`, `truncate`, `chmod`, `chown`,
+`chgrp`, `cp`/`install`/`ln`/`rsync` onto one (last operand or -t DIR), `sed
+-i`, `dd of=`, `find DIR -delete` or `-exec` of a writer, and Windows `del`,
+`erase`, `rd /s`, `Remove-Item`, `Set-Content`, `Add-Content`, `Out-File`,
+`Clear-Content`, `New-Item`, `Copy-Item`, `Move-Item`, `copy`, `move`,
+`xcopy`, `robocopy` (also with unquoted backslash paths, read with Windows
+quoting: _win_raw). A delete or copy also counts on the dir holding one
+(`.agentwatch`, `~/.config/agentwatch`, `~/.cache/agentwatch`,
+`$CLAUDE_PLUGIN_DATA`); a recursive delete (`rm -r`, `rd /s`, `Remove-Item`,
+`find -delete`) or a move also on any dir above one (`rm -rf ~/.cache`). Any
+dir whose path ends in `agentwatch/coach` counts (`mv src/agentwatch/coach x`
+asks: a deliberate over-ask, as for the guard file). These newer asks (and
+`guard off` through a built name or a new writer) are given only when nothing
+else asks (_defer), so a command that asked before keeps its reason. An operand
+that cannot name a protected path (no `agentwatch`, `.cache`, `.config`, `$`,
+`~`, glob char, ... and relative to a cwd away from them) is not read (_HOT).
+Unparsed text that names agentwatch and holds `budget off|set`, `notify on|off`
+or an `agentwatch/coach` or `agentwatch/ignore.toml` path asks too
+(_CONTROL_RAW). Reads stay allowed (`cat`, Read, Grep, `budget status`). Not
 caught: writes by any other program or language (`python -c "open(p, 'w')"`,
-`perl`, `node`, a script file), a `cd` into the state dir followed by a relative
-path in the same command, a path or program name built from variables the
-command does not show (`$AW budget off` with AW set elsewhere,
-`${d}watch/coach`), an agentwatch imported as a library (`python -c "from
+`perl`, `node`, a script file), and by programs whose output path is an option
+the guard does not read (`curl -o`, `wget -O`, `tar -C` / `tar -x` into a parent,
+`unzip -d`, `git checkout` / `git restore` of a tracked copy), `ls >& FILE` and
+other redirection forms shlex splits differently (`>&FILE`), a `cd` into the
+state dir followed by a relative path in the same command, a path or program name
+built from variables the command does not show or set mid-path (`$AW budget off`
+with AW set elsewhere, `${d}watch/coach`, `/x/$USER/...`), aliases and shell
+functions defined earlier, an agentwatch imported as a library (`python -c "from
 agentwatch.cli import main; ..."`), `hook` through a built program name,
-symlinks made elsewhere that point into the state dir, Claude Code's own
-settings (hooks, plugins: `claude plugin disable`, an `env` entry) and
-uninstalling agentwatch. The guard is a seatbelt, not a sandbox.
+symlinks made elsewhere that point into the state dir, Windows backslash paths
+in commands over MAX_PARSE chars, Claude Code's own settings (hooks, plugins:
+`claude plugin disable`, an `env` entry) and uninstalling agentwatch. The guard
+is a seatbelt, not a sandbox.
 
 Secrets files (secret_label: .env, SSH private keys, cloud and registry
 credentials, *.pem / *.key; a path is read as written and normalised, so
@@ -350,6 +369,25 @@ _HELP = {"-h", "--help"}
 _DELETERS = {"rm", "unlink", "rmdir", "shred", "mv"}
 _WRITERS = {"tee", "truncate", "chmod", "chown", "chgrp"}
 _COPIERS = {"cp", "install", "ln", "rsync"}  # the last operand (or -t DIR)
+_FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
+# Options that take a value, for the wrappers (_wrapped): uv/poetry/pdm/hatch
+# run and GNU parallel. An unlisted one is read as a switch.
+_RUN_VALUED = {"--with", "--with-editable", "--with-requirements", "--python", "-p",
+               "--project", "--directory", "--package", "--extra", "--group", "--env-file",
+               "--index", "--default-index", "--only-group", "-w", "-C", "--from", "-e",
+               "--env"}
+_PARALLEL_VALUED = {"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file", "--delay",
+                    "--timeout", "-N", "-n", "-L", "--colsep", "-C", "--joblog", "--results",
+                    "--tmpdir", "-d", "--delimiter", "-E", "-I", "--max-args"}
+# Windows deleters and writers (_win_targets): cmd builtins and PowerShell
+# cmdlets with their aliases (lowercase, as _prog gives them).
+_CMD_PROGS = {"del", "erase", "rd", "rmdir", "copy", "move", "xcopy", "robocopy"}
+_WIN_DELETERS = {"del", "erase", "rd", "remove-item", "ri"}
+_WIN_COPIERS = {"copy", "xcopy", "robocopy", "copy-item", "cpi", "move", "move-item", "mi"}
+_WIN_PROGS = _WIN_DELETERS | _WIN_COPIERS | {
+    "set-content", "add-content", "ac", "out-file", "clear-content", "clc", "new-item", "ni"}
+_PS_SWITCHES = {"recurse", "force", "r", "confirm", "whatif", "nonewline", "append",
+                "noclobber", "passthru", "container", "verbose"}
 # PowerShell options that take a value: matched as a prefix of the long name,
 # plus the aliases that are not prefixes.
 _PS_VALUE = ("windowstyle", "version", "workingdirectory", "outputformat", "inputformat",
@@ -431,17 +469,130 @@ def is_guard_file(path: str) -> bool:
 # <cache root>/agentwatch/coach, and the plugin's state_dir() is
 # $CLAUDE_PLUGIN_DATA/coach, <config dir>/plugins/data/agentwatch-<marketplace>/coach.
 _STATE_TAIL = "/agentwatch/coach/"
-_PLUGIN_VARS = ("$claude_plugin_data", "${claude_plugin_data}")
 _APP_DIRS = ("/.cache/agentwatch", "/appdata/local/agentwatch")
 # The suppression files (suppress.py: user_file(), project_file()), which can
 # hide any finding: <config>/agentwatch/ignore.toml and <project>/.agentwatch/
 # ignore.toml. A delete or copy also counts on the dir holding one.
 _IGNORE_TAILS = ("/agentwatch/ignore.toml", "/.agentwatch/ignore.toml")
 _IGNORE_DIRS = ("/.agentwatch", "/.config/agentwatch", "/appdata/roaming/agentwatch")
+# Variables a path may start with ($X, ${X}, %X%, $env:X; case-insensitive),
+# read from the hook's own environment; unset (or a relative XDG value) -> the
+# default under home. "" = home itself. CLAUDE_PLUGIN_DATA has no default.
+_VAR_DEFAULTS = {"home": "", "userprofile": "", "xdg_cache_home": ".cache",
+                 "xdg_config_home": ".config", "localappdata": "AppData/Local",
+                 "appdata": "AppData/Roaming", "claude_plugin_data": None}
+# The files the hook keeps in a state dir (coach state files are <key>.json).
+_STATE_FILES = ("guard", "budget", "notify", "state-dir")
+_GLOB_CHARS = "*?["
+# An operand holding none of these (and not absolute, and not relative to a cwd
+# near the protected dirs) cannot name them: not checked (rm a a a ..., #M2 perf).
+_HOT = ("agentwatch", ".cache", ".config", "appdata", "coach", "ignore", "plugin",
+        "$", "%", "~", "*", "?", "[", "..")
 _cwd: str | None = None  # the hook payload's cwd, set by check() for one call
 _top: str | None = None  # the outermost command, set by check_command
 _top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
 _deferred: str | None = None  # the first deferred REASONS key (_defer)
+_roots_cache: list[tuple[str, str]] | None = None  # _roots(), per outermost check
+_cwd_hot: bool | None = None  # _cwd is near a protected dir (_hot_cwd)
+
+
+def _home() -> str:
+    return os.path.expanduser("~").replace("\\", "/").rstrip("/")
+
+
+def _var(name: str) -> str | None:
+    """The value of a path variable (lowercase *name*) as the hook sees it, with
+    its default when unset; None for an unknown or unset-without-default one."""
+    if name not in _VAR_DEFAULTS:
+        return None
+    env = next((v for k, v in os.environ.items() if k.lower() == name), None) \
+        if os.name == "nt" else os.environ.get(name.upper())
+    if name.startswith("xdg_") and env and not os.path.isabs(env):
+        env = None  # the XDG spec: a relative value is invalid
+    if env:
+        return env.replace("\\", "/").rstrip("/") or "/"
+    default = _VAR_DEFAULTS[name]
+    if default is None:
+        return None
+    return _home() + ("/" + default if default else "")
+
+
+def _lead_var(p: str) -> tuple[str, str] | None:
+    """(lowercase name, rest) when *p* starts with $X, ${X}, %X% or $env:X."""
+    low = p.lower()
+    if low.startswith("${"):
+        end = p.find("}")
+        return (low[2:end], p[end + 1:]) if end > 2 else None
+    if low.startswith("%"):
+        end = p.find("%", 1)
+        return (low[1:end], p[end + 1:]) if end > 1 else None
+    start = 5 if low.startswith("$env:") else 1 if low.startswith("$") else 0
+    if not start:
+        return None
+    end = start
+    while end < len(p) and (p[end].isalnum() or p[end] == "_"):
+        end += 1
+    return (low[start:end], p[end:]) if end > start else None
+
+
+def _norm(p: str) -> str:
+    """Lowercase, `/`, normalised, with a leading `/` (a drive stays: /c:/...)."""
+    return "/" + posixpath.normpath(p.lower()).strip("/")
+
+
+def _roots() -> list[tuple[str, str]]:
+    """The protected dirs as (normalised path, kind): "state" (everything in it:
+    the hook's settings and state files) or "config" (its ignore.toml). Read once
+    per outermost check (_roots_cache)."""
+    global _roots_cache
+    if _roots_cache is not None:
+        return _roots_cache
+    from agentwatch import coach  # lazy: stdlib only, already loaded by the hook
+
+    out: list[tuple[str, str]] = []
+    dirs = []
+    for fn in (coach.user_state_dir, coach.state_dir):
+        try:
+            dirs.append((str(fn()).replace("\\", "/"), "state"))
+        except Exception:  # an unset home, a bad env value: the tails still match
+            pass
+    for name, sub, kind in (("xdg_cache_home", "agentwatch/coach", "state"),
+                            ("localappdata", "agentwatch/coach", "state"),
+                            ("claude_plugin_data", "coach", "state"),
+                            ("xdg_config_home", "agentwatch", "config"),
+                            ("appdata", "agentwatch", "config")):
+        try:
+            if (base := _var(name)) is not None:
+                dirs.append((base + "/" + sub, kind))
+        except Exception:
+            pass
+    for d, kind in dirs:
+        item = (_norm(d), kind)
+        if item[0] != "/" and item not in out:
+            out.append(item)
+    if _deadline is not None:  # inside a check_command: kept until it ends
+        _roots_cache = out
+    return out
+
+
+def _absolute(path: str, cwd: str | None) -> str | None:
+    """*path* with a leading variable or `~` read and made absolute against *cwd*
+    (`/` form, case kept); None when it starts with an unset variable."""
+    p = path.replace("\\", "/")
+    if p == "~" or p.startswith("~/"):
+        p = _home() + p[1:]
+    elif (lead := _lead_var(p)) is not None and lead[0] in _VAR_DEFAULTS:
+        base = _var(lead[0])
+        if base is None:
+            return None
+        p = base + lead[1]
+    if not _is_abs(p) and cwd:
+        p = cwd.replace("\\", "/").rstrip("/") + "/" + p
+    return p
+
+
+def _is_abs(p: str) -> bool:
+    return p.startswith("/") or (len(p) > 1 and p[1] == ":")
 
 
 def _plugin_state(form: str, delete: bool) -> bool:
@@ -457,92 +608,107 @@ def _plugin_state(form: str, delete: bool) -> bool:
     return False
 
 
-def _is_abs(p: str) -> bool:
-    return p.startswith("/") or (len(p) > 1 and p[1] == ":")
+def _segs(ps: list[str], xs: list[str]) -> bool:
+    """Path segments *xs* match glob segments *ps* (`**`: any number of them);
+    `*` and `?` do not match a leading dot, as bash's globs."""
+    if not ps:
+        return not xs
+    if ps[0] == "**":
+        return any(_segs(ps[1:], xs[i:]) for i in range(len(xs) + 1))
+    if not xs or (xs[0].startswith(".") and not ps[0].startswith(".")
+                  and ps[0][:1] in _GLOB_CHARS):
+        return False
+    return fnmatch.fnmatchcase(xs[0], ps[0]) and _segs(ps[1:], xs[1:])
 
 
-def _config_dir() -> str | None:
-    """suppress.user_file()'s dir as it resolves here (lowercase, `/`), without
-    importing suppress: $XDG_CONFIG_HOME (absolute only) / %APPDATA%."""
-    try:
-        if os.name == "nt":
-            base = os.environ.get("APPDATA") or os.path.join(
-                os.path.expanduser("~"), "AppData", "Roaming")
-        else:
-            xdg = os.environ.get("XDG_CONFIG_HOME")
-            base = xdg if xdg and os.path.isabs(xdg) else os.path.join(
-                os.path.expanduser("~"), ".config")
-        return "/" + posixpath.normpath(
-            os.path.join(base, "agentwatch").replace("\\", "/")).lower().strip("/")
-    except Exception:
-        return None
-
-
-def _is_ignore_file(form: str, delete: bool) -> bool:
-    """*form* (lowercase, `/`, leading `/`) is a suppression file, or with
-    *delete* a dir holding one."""
-    if form.endswith(_IGNORE_TAILS) or (delete and form.endswith(_IGNORE_DIRS)):
+def _glob_hits(pattern: str, delete: bool, tree: bool) -> bool:
+    """A glob that could match a protected file or dir: one of its state files,
+    any file directly in a state dir, a config dir's ignore.toml, and with
+    *delete* the dir holding one, with *tree* any ancestor. Too complex to
+    match (many `**`, long or bracket-heavy segments) counts as a match.
+    (*delete* alone adds no dirs: a non-recursive delete of a dir fails.)"""
+    ps = pattern.strip("/").split("/")
+    if pattern.count("**") > 4 or pattern.count("[") > _GLOB_BRACKETS_MAX \
+            or any(len(s) > _GLOB_SEG_MAX for s in ps):
         return True
-    conf = _config_dir()
-    return conf is not None and (form == conf + "/ignore.toml" or (delete and form == conf))
+    names = []
+    for d, kind in _roots():
+        files = [d + "/" + f for f in _STATE_FILES] + [d + "/x.json"] if kind == "state" \
+            else [d + "/ignore.toml"]
+        names += files
+        if kind == "state" and len(ps) > 1 and _segs(ps[:-1], d.strip("/").split("/")):
+            return True  # a glob over the files in a state dir
+        if tree:  # a non-recursive delete of a dir changes nothing
+            names.append(d)
+            up = posixpath.dirname(d)
+            while up != "/" and (tree or up == posixpath.dirname(d)):
+                names.append(up)
+                up = posixpath.dirname(up)
+    return any(_segs(ps, n.strip("/").split("/")) for n in names)
 
 
-def _real_dirs() -> list[str]:
-    """user_state_dir() and state_dir() as the hook resolves them (lowercase, `/`)."""
-    from agentwatch import coach  # lazy: stdlib only, already loaded by the hook
+def _hot_cwd(cwd: str | None) -> bool:
+    """Relative operands must be checked: *cwd* is in, at or above a protected
+    dir, or names one (cached per outermost check)."""
+    global _cwd_hot
+    if _cwd_hot is not None and _deadline is not None:
+        return _cwd_hot
+    hot = False
+    if cwd:
+        c = _norm(cwd.replace("\\", "/"))
+        hot = any(t in c + "/" for t in ("/agentwatch/", "/.agentwatch/", "/coach/")) or any(
+            d == c or d.startswith(c + "/") or c.startswith(d + "/") for d, _ in _roots())
+    if _deadline is not None:
+        _cwd_hot = hot
+    return hot
 
-    out = []
-    for fn in (coach.user_state_dir, coach.state_dir):
-        try:
-            d = posixpath.normpath(str(fn()).replace("\\", "/")).lower()
-        except Exception:  # an unset home, a bad env value: the tails still match
-            continue
-        if d not in out:
-            out.append(d)
-    return out
 
-
-def is_state_path(path: str, delete: bool = False, cwd: str | None = None) -> bool:
+def is_state_path(path: str, delete: bool = False, cwd: str | None = None,
+                  tree: bool = False) -> bool:
     """*path* is in agentwatch's own state (the guard, budget and notify settings,
     the state-dir pointer, the coach state files, the suppression files
-    ignore.toml; case-insensitive), with `~`,
-    `$HOME`, `${HOME}` and `$CLAUDE_PLUGIN_DATA` read and a relative path read
-    against *cwd*. *delete*: also the dir holding it (`rm -rf ~/.cache/agentwatch`,
-    `$CLAUDE_PLUGIN_DATA`). Read as written and normalised: either counts."""
+    ignore.toml; case-insensitive). A leading `~`, $HOME, $XDG_CACHE_HOME,
+    $XDG_CONFIG_HOME, $LOCALAPPDATA, $APPDATA, $CLAUDE_PLUGIN_DATA (also ${X},
+    %X%, $env:X) is read from the hook's environment, a relative path against
+    *cwd*. *delete*: also the dir holding one (`rm -rf ~/.cache/agentwatch`);
+    *tree* (a recursive delete or a move): also any dir above one (`rm -rf
+    ~/.cache`). A glob counts when it could match one (_glob_hits). Read as
+    written and normalised: either counts."""
     if not isinstance(path, str) or not path:
         return False
-    p = path.replace("\\", "/")
-    low = p.lower()
-    if low.startswith("/dev/"):  # > /dev/null: never state, skip the dir lookup
-        return False
-    for var in _PLUGIN_VARS:
-        if low.startswith(var) and (len(low) == len(var) or low[len(var)] == "/"):
-            rest = posixpath.normpath("/" + low[len(var):].lstrip("/"))
-            if delete and rest == "/":
-                return True
-            if rest == "/coach" or rest.startswith("/coach/"):
-                return True
-            p = os.environ.get("CLAUDE_PLUGIN_DATA", "").replace("\\", "/") + p[len(var):]
-            break
-    if home := _HOME_RE.match(p):
-        p = os.path.expanduser("~").replace("\\", "/") + p[home.end():]
     cwd = cwd if cwd is not None else _cwd
-    if not _is_abs(p) and cwd:
-        p = cwd.replace("\\", "/").rstrip("/") + "/" + p
-    real = None
-    for form in dict.fromkeys((p.lower(), posixpath.normpath(p).lower())):
-        form = "/" + form.strip("/")
-        if _STATE_TAIL in form + "/" or _plugin_state(form, delete) \
-                or _is_ignore_file(form, delete):
+    low = path.lower()
+    if not any(t in low for t in _HOT) and not _is_abs(path) and not _hot_cwd(cwd):
+        return False  # cannot name a protected path: the cheap common case
+    if low.startswith("/dev/"):  # > /dev/null: never state
+        return False
+    p = _absolute(path, cwd)
+    if p is None:  # $CLAUDE_PLUGIN_DATA unset here: read the rest literally
+        lead = _lead_var(path.replace("\\", "/"))
+        rest = "/" + (lead[1] if lead else "").strip("/")
+        rest = _norm(rest)
+        if (delete or tree) and rest == "/":
             return True
-        if delete and form.endswith(_APP_DIRS):
+        if any(c in rest for c in _GLOB_CHARS):
+            ps = rest.strip("/").split("/")
+            return _segs(ps, ["coach"]) or _segs(ps[:-1], ["coach"])
+        return rest == "/coach" or rest.startswith("/coach/")
+    for form in dict.fromkeys(("/" + p.lower().strip("/"), _norm(p))):
+        if any(c in form for c in _GLOB_CHARS) and _glob_hits(form, delete, tree):
             return True
-        if real is None:
-            real = _real_dirs()
-        for d in real:
-            d = "/" + d.strip("/")
-            if form == d or form.startswith(d + "/") or (
-                    delete and form == posixpath.dirname(d) and form != "/"):
+        if _STATE_TAIL in form + "/" or _plugin_state(form, delete):
+            return True
+        if form.endswith(_IGNORE_TAILS) or (
+                (delete or tree) and form.endswith(_IGNORE_DIRS + _APP_DIRS)):
+            return True
+        for d, kind in _roots():
+            inner = d if kind == "state" else d + "/ignore.toml"
+            if form == inner or form.startswith(inner + "/"):
+                return True
+            if delete and form != "/" and (
+                    form == d or (kind == "state" and form == posixpath.dirname(d))):
+                return True
+            if tree and form != "/" and inner.startswith(form + "/"):
                 return True
     return False
 
@@ -691,10 +857,12 @@ def _control(argv: list[str]) -> str | None:
         if hook:
             return "guard_off"
         return _defer("guard_off")
+    if _HELP & set(args):  # `budget off --help`: prints help, changes nothing
+        return None
     for sub, verbs in _CONTROL_VERBS.items():
         if sub in args and any(v in verbs for v in args[args.index(sub) + 1:]):
             return _defer("controls")
-    if hook and "hook" in args and not _HELP & set(args):
+    if hook and "hook" in args:
         return _defer("controls")
     return None
 
@@ -1014,6 +1182,15 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
     # (owner-written marker) if agents try those.
     if key := _control(argv):
         return REASONS[key]
+    if (wrapped := _wrapped(prog, args)) is not None:
+        if isinstance(wrapped, str):  # watch: runs its words through sh -c
+            if reason := _script(wrapped, depth):
+                return reason
+        else:
+            for inner in wrapped:
+                _tick()
+                if reason := _check_argv(_strip_prefixes(inner), set(), depth + 1):
+                    return reason
     if prog in _XARGS:
         return _xargs(args, piped_from, depth, stdin or [])
     if prog == "eval":  # bash joins eval's args and parses them again
@@ -1098,41 +1275,211 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
 _CURL_FILE = compile_linear(r"(?:[^=@]*=)?@")  # curl -d @FILE, -F name=@FILE
 
 
+def _skip_opts(args: list[str], valued: set[str]) -> list[str]:
+    """*args* from the first operand on: `-x` / `--x` skipped, and the next word
+    after one in *valued* (`--x=v` and glued `-xV` take none)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        if args[i] == "--":
+            return args[i + 1:]
+        i += 2 if args[i] in valued else 1
+    return args[i:]
+
+
+def _wrapped(prog: str, args: list[str]) -> list[list[str]] | str | None:
+    """The commands a wrapper runs: chronic CMD; poetry|hatch|pdm|uv run CMD;
+    parallel CMD ::: ARGS (one run per arg); find -exec/-execdir/-ok CMD; or the
+    script `watch [-n N] CMD...` gives sh -c. None for any other program."""
+    if prog == "chronic":
+        inner = _skip_opts(args, set())
+        return [inner] if inner else None
+    if prog in ("poetry", "hatch", "pdm", "uv") and "run" in args[:3]:
+        inner = _skip_opts(args[args.index("run") + 1:], _RUN_VALUED)
+        return [inner] if inner else None
+    if prog == "watch":
+        inner = _skip_opts(args, {"-n", "--interval", "-q", "--equexit"})
+        return " ".join(inner) if inner else None
+    if prog == "parallel":
+        inner = _skip_opts(args, _PARALLEL_VALUED)
+        at = next((i for i, a in enumerate(inner) if a in (":::", "::::", ":::+")), len(inner))
+        cmd, items = inner[:at], [a for a in inner[at + 1:] if a not in (":::", ":::+")]
+        if not cmd:
+            return None
+        return [cmd + [x] for x in items[:_XARGS_LINES]] or [cmd]
+    if prog == "find":
+        return _find_exec(args) or None
+    return None
+
+
 def _state_writes(prog: str, args: list[str], ops: list[str]) -> None:
     """A write to or delete of agentwatch's own state files (is_state_path):
-    rm/unlink/rmdir/shred/mv of one (mv: any operand), tee/truncate/chmod/chown/
-    chgrp of one, cp/install/ln/rsync onto one (the last operand, or -t DIR),
-    sed -i on one, dd of=one (deferred, _defer). The guard file keeps its own
+    rm/unlink/rmdir/shred of one (rm -r: also any dir above one), mv (its
+    sources also any dir above), tee/truncate/chmod/chown/chgrp of one,
+    cp/install/ln/rsync onto one (the last operand, or -t DIR), sed -i on one,
+    dd of=one, find DIR with -delete or -exec/-execdir/-ok of a writer, and the
+    Windows forms (_win_targets: del, rd /s, Remove-Item, Set-Content,
+    Out-File, Copy-Item, ...). Deferred (_defer); the guard file keeps its own
     reason."""
-    targets: list[tuple[str, bool]] = []
-    if prog in _DELETERS:
-        targets = [(op, True) for op in ops]
+    targets: list[tuple[str, bool, bool]] = []  # (path, delete, tree)
+    if prog in ("rmdir", "rd") and any(a.lower() == "/s" for a in args):
+        targets = _win_targets("rd", args)  # cmd's rd /s: a tree
+    elif prog == "rm":
+        flags = _flags(args)[0]
+        tree = bool(flags & {"r", "R", "--recursive"})
+        targets = [(op, True, tree) for op in ops]
+    elif prog in _DELETERS and prog != "mv":
+        targets = [(op, True, False) for op in ops]
+    elif prog == "mv":
+        targets = [(op, True, True) for op in ops[:-1]] + [(op, True, False) for op in ops[-1:]]
     elif prog in _WRITERS:
-        targets = [(op, False) for op in ops]
+        targets = [(op, False, False) for op in ops]
     elif prog in _COPIERS:  # onto the dir above too: `cp -r x ~/.cache/agentwatch/`
-        targets = [(op, True) for op in ops[-1:]]
+        targets = [(op, True, False) for op in ops[-1:]]
         for i, a in enumerate(args):
             # -t DIR, also grouped (-rt DIR); rsync's -t keeps times, not a dir.
             if (a == "--target-directory" or (prog != "rsync" and a.startswith("-")
                                              and not a.startswith("--") and a.endswith("t"))) \
                     and i + 1 < len(args):
-                targets.append((args[i + 1], True))
+                targets.append((args[i + 1], True, False))
             elif a.startswith("--target-directory="):
-                targets.append((a.split("=", 1)[1], True))
+                targets.append((a.split("=", 1)[1], True, False))
             elif prog != "rsync" and a.startswith("-t") and len(a) > 2 \
                     and not a.startswith("--"):
-                targets.append((a[2:], True))
+                targets.append((a[2:], True, False))
     elif prog == "sed" and any(a.startswith(("-i", "--in-place")) or (
             a.startswith("-") and not a.startswith("--") and "i" in a[1:]) for a in args):
-        targets = [(op, False) for op in ops]
+        # Without -e/-f the first operand is the script, not a file.
+        scripted = any(a in ("-e", "-f") or a.startswith(("--expression", "--file"))
+                       for a in args)
+        targets = [(op, False, False) for op in (ops if scripted else ops[1:])]
     elif prog == "dd":
-        targets = [(a[3:], False) for a in args if a.startswith("of=")]
-    for path, delete in targets:
+        targets = [(a[3:], False, False) for a in args if a.startswith("of=")]
+    elif prog == "find":
+        targets = [(d, True, True) for d in _find_writes(args)]
+    elif prog in _WIN_PROGS:
+        targets = _win_targets(prog, args)
+    _check_targets(targets)
+
+
+def _win_words(text: str, depth: int = 0) -> list[str]:
+    """*text* split with Windows quoting; a quoted word holding spaces (a
+    `pwsh -c '...'` script) is split again, twice at most."""
+    try:
+        words = shlex.split(text, posix=False)
+    except ValueError:
+        words = text.split()
+    out = []
+    for w in words:
+        if depth < 2 and len(w) > 2 and w[0] == w[-1] and w[0] in "'\"" and " " in w:
+            out += _win_words(w[1:-1], depth + 1)
+        else:
+            out.append(w)
+    return out
+
+
+def _win_raw(command: str) -> str | None:
+    """Windows deleters and writers with backslash paths, which shlex (POSIX
+    rules) eats unquoted (`del %LOCALAPPDATA%\\agentwatch\\coach\\budget`, `Remove-Item
+    $env:LOCALAPPDATA\\agentwatch -Recurse`): the command split on `;`, `&`, `|`
+    and newlines, each piece read with Windows quoting (shlex posix=False) from
+    its first Windows program on (_win_targets). Only when the command has a
+    backslash and names one; commands over MAX_PARSE are not read this way."""
+    if "\\" not in command or len(command) > MAX_PARSE:
+        return None
+    low = command.lower()
+    if not any(w in low for w in _WIN_PROGS | {"rmdir"}):
+        return None
+    piece, pieces = [], []
+    for ch in command + "\n":
+        if ch in ";&|\n":
+            pieces.append("".join(piece))
+            piece = []
+        else:
+            piece.append(ch)
+    global _deferred
+    for text in pieces:
+        _tick()
+        words = _win_words(text)
+        for i, w in enumerate(words):
+            prog = _prog(w.strip("'\"").replace("\\", "/"))
+            if prog in _WIN_PROGS or (prog in ("rmdir", "rd") and any(
+                    a.lower() == "/s" for a in words[i + 1:])):
+                _check_targets(_win_targets("rd" if prog == "rmdir" else prog, words[i + 1:]))
+                break
+    reason = REASONS[_deferred] if _deferred else None
+    return reason
+
+
+def _check_targets(targets: list[tuple[str, bool, bool]]) -> None:
+    for path, delete, tree in targets:
+        _tick()
         if is_guard_file(path):
             _defer("guard_off")
-        elif is_state_path(path, delete):
+        elif is_state_path(path, delete, tree=tree):
             _defer("controls")
-    return None
+
+
+def _find_exec(args: list[str]) -> list[list[str]]:
+    """The commands find runs: each -exec/-execdir/-ok/-okdir up to `;` or `+`
+    (shlex already split a `\\;`, so the last one runs to the end)."""
+    out, i = [], 0
+    while i < len(args):
+        if args[i] in _FIND_EXEC:
+            j = i + 1
+            while j < len(args) and args[j] not in (";", "+"):
+                j += 1
+            if j > i + 1:
+                out.append(args[i + 1:j])
+            i = j
+        i += 1
+    return out
+
+
+def _find_writes(args: list[str]) -> list[str]:
+    """find's start dirs when it deletes or runs a writer on what it finds."""
+    starts = []
+    for a in args:
+        if a.startswith(("-", "(", "!", ")")) and a not in ("-", "--"):
+            break
+        starts.append(a)
+    writes = "-delete" in args or any(
+        cmd and (_prog(cmd[0]) in _DELETERS | _WRITERS | _COPIERS | {"sed", "dd"}
+                 or _is_shell(_prog(cmd[0])))
+        for cmd in _find_exec(args))
+    return (starts or ["."]) if writes else []
+
+
+def _win_targets(prog: str, args: list[str]) -> list[tuple[str, bool, bool]]:
+    """Targets of a Windows deleter or writer: cmd's del/erase/rd/rmdir/copy/
+    move/xcopy/robocopy (`/s`-style switches skipped) and PowerShell's
+    Remove-Item, Set-Content, Add-Content, Out-File, Clear-Content, New-Item,
+    Copy-Item, Move-Item (and aliases): every operand and the value of -Path,
+    -LiteralPath, -FilePath, -Destination; other -Param VALUE pairs skipped."""
+    deleter = prog in _WIN_DELETERS
+    ops, i = [], 0
+    while i < len(args):
+        a = args[i].strip("'\"")
+        low = a.lower()
+        if prog in _CMD_PROGS and a.startswith("/") and len(a) <= 4 and a[1:2].isalpha():
+            i += 1  # /s /q /f /y
+            continue
+        if low.startswith("-") and len(low) > 1:
+            name = low.lstrip("-").split(":", 1)[0]
+            if name in ("path", "literalpath", "filepath", "destination", "lp", "pspath"):
+                if i + 1 < len(args):
+                    ops.append(args[i + 1].strip("'\""))
+                i += 2
+            elif name in _PS_SWITCHES or ":" in low:
+                i += 1
+            else:
+                i += 2  # -Value x, -Encoding utf8, -Filter *.json, ...
+            continue
+        ops.append(a)
+        i += 1
+    if prog in _WIN_COPIERS:  # the destination: the last operand
+        return [(op, True, prog in ("move", "move-item", "mi")) for op in ops[-1:]] + (
+            [(op, True, True) for op in ops[:-1]] if prog in ("move", "move-item", "mi") else [])
+    return [(op, deleter, deleter) for op in ops]
 
 
 class _UnparsedError(Exception):
@@ -1958,6 +2305,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
     global _deadline, _long, _pieces, _continued, _windowed, _quoted, _top, _top_aw, _deferred
+    global _roots_cache, _cwd_hot
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
@@ -1965,6 +2313,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     budget = _BUDGET_S if budget_s is None else budget_s
     _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
     _windowed, _quoted, _top, _top_aw, _deferred = {}, {}, command, None, None
+    _roots_cache, _cwd_hot = None, None
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
@@ -1975,7 +2324,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
         # Last, an ask added since develop (_defer), only when nothing else asked.
         return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
                 or (_near_risky() if len(command) > MAX_PARSE else None)
-                or (REASONS[_deferred] if _deferred else None))
+                or (REASONS[_deferred] if _deferred else None)
+                or (_win_raw(command) if depth == 0 and not _sub else None))
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
@@ -1983,6 +2333,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     finally:
         _deadline, _long, _pieces, _continued, _windowed = None, {}, {}, {}, {}
         _quoted, _top, _top_aw, _deferred = {}, None, None, None
+        _roots_cache, _cwd_hot = None, None
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:

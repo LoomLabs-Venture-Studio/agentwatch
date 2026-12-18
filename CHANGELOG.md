@@ -123,6 +123,17 @@ numbers refer to the GitHub repository.
   block now says "Stop and ask the user to raise or remove the cap." instead of naming the
   commands. Not caught (guard.py docs, README): writes by other programs or languages
   (`python -c`), `cd` then a relative path, names built from variables set elsewhere.
+- More forms of changing agentwatch's controls now ask: a leading `$XDG_CACHE_HOME`,
+  `$XDG_CONFIG_HOME`, `$LOCALAPPDATA`, `$APPDATA`, `$CLAUDE_PLUGIN_DATA` or `$HOME` (also
+  `${X}`, `%X%`, `$env:X`) is read from the hook's own environment; a recursive delete or a
+  move of any dir above a protected one (`rm -rf ~/.cache`, `rm -rf ~/.config`); a glob that
+  could match one (`rm ~/.cache/agentwatch/c*/budget`, `rm -rf ~/.cache/*`); `find DIR -delete`
+  or `-exec` of a writer; Windows `del`, `erase`, `rd /s`, `Remove-Item`, `Set-Content`,
+  `Add-Content`, `Out-File`, `Copy-Item`, `Move-Item` and friends, also with unquoted
+  backslash paths; and commands run through `chronic`, `poetry|hatch|pdm|uv run`, `watch`,
+  `parallel` and `find -exec`. `agentwatch budget|notify|hook ... --help` no longer asks.
+  Operands that cannot name a protected path are not read, so `rm` with 10k operands is
+  back to ~0.05 s.
 - The agent could also hide any finding (`monitor_tamper` too) by writing agentwatch's
   suppression files. The guard now asks (same fixed reason, which now names finding
   suppressions) on a write to or delete of `<config>/agentwatch/ignore.toml`
