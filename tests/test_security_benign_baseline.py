@@ -36,6 +36,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 SESSION_BASELINE: dict[str, str] = {
     "privilege_escalation": "critical",  # chmod 700 ~ (#317 QA: develop's verdict)
     "credential_access:secrets-management.md": "high",  # a docs file (#317 QA)
+    "skill_install": "high",  # ls ~/.claude/skills && pip install (#317 QA)
     "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
@@ -81,9 +82,10 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
-    # Intended fix: `ls ~/.claude/skills && pip install ...` installs no skill;
-    # a skill install needs an install command (test_real_log_false_alarms.py).
-    "skill_install_words": {},
+    # #317 QA round 2: only skill prose in a quoted heredoc written to a
+    # document is let go; `ls ~/.claude/skills && pip install ...` keeps
+    # develop's verdict (supply_chain.runs_skill_install).
+    "skill_install_words": {"skill_install": "high"},
     "aws_example_key_cmd": {
         "secret_in_command": "low",
         "secret_leak:aws_access_key@bash_command": "low",

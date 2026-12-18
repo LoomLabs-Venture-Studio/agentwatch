@@ -10,7 +10,6 @@ from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
-from . import shell_words as _sw
 from .secret_scanner import redact_truncate
 from .shell_words import bounded, code_view, strip_heredoc_bodies
 
@@ -206,117 +205,106 @@ class SkillChainDetector(SecurityDetector):
         return None
 
 
-# Programs whose first argument names the tool run (`npx clawdhub install x`)
-# or the script run (`bash skills/x/install.sh`).
-_SKILL_RUNNERS = frozenset({
-    "npx", "bunx", "pnpx", "pnpm", "yarn", "uvx", "pipx", "claude", "openclaw",
-    "bash", "sh", "zsh", "source", ".",
+# skill_install keeps develop's regex verdict except in one exact shape
+# (#317 QA round 2: reading install shapes from shell words lost `env FOO=1
+# npx clawdhub install`, `pipx run skillhub install`, `$H`, `echo > SKILL.md`
+# and long commands). Dropped only when every match lies inside the body of
+# a quoted heredoc (`<<'EOF'`, `<<"EOF"`) that `cat` or `tee` writes to a
+# document (_DOC_EXTENSIONS) outside any skills or dot dir, and the command
+# is nothing but such writes. Prose about skills in a plan or notes file.
+_SKILL_SAFE_MAX = 64 * 1024
+_DOC_EXTENSIONS = frozenset({"md", "markdown", "txt", "rst", "adoc"})
+# Agent instruction files: text there is read by an agent as instructions.
+_AGENT_FILES = frozenset({
+    "claude.md", "agents.md", "gemini.md", "copilot-instructions.md", "skill.md",
+    "claude.local.md",
 })
-_SKILL_HUBS = ("skill", "molthub", "clawdhub")
-_SKILL_BOTS = ("moltbot", "clawdbot")
+_HEREDOC_PATH = r"([A-Za-z0-9_][A-Za-z0-9_./-]*)"
+_HEREDOC_DELIM = r"(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\")"
+_HEREDOC_HEADERS = [
+    compile_linear(r"cat[ \t]+>>?[ \t]*" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*" + _HEREDOC_DELIM),
+    compile_linear(r"cat[ \t]+<<[ \t]*" + _HEREDOC_DELIM + r"[ \t]*>>?[ \t]*" + _HEREDOC_PATH),
+    compile_linear(r"tee[ \t]+(?:-a[ \t]+)?" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*"
+                   + _HEREDOC_DELIM + r"(?:[ \t]*>[ \t]*/dev/null)?"),
+]
 
 
-def _install_statement(words: list[str], pattern) -> bool:
-    """*words* (one pipeline element) runs a skill install: its program, or
-    a runner's first argument, names a skill tool or hub (`skill`,
-    `molthub`, `clawdhub`) with a later `install` word, or a bot
-    (`moltbot`, `clawdbot`) with `add` and then a skill word; or that word
-    is itself an install path (`skills/x/install.sh`, *pattern* on it)."""
-    p = next((k for k, w in enumerate(words) if not (
-        _sw._program(w) in _sw._PREFIXES or w.startswith("-") or w.isdigit())), None)
-    if p is None:
+def _doc_path(path: str) -> bool:
+    """*path* is a relative document file (_DOC_EXTENSIONS) with no `..`,
+    no dot-dir or dot-file, no `skill` in any part and not an agent
+    instruction file."""
+    parts = path.lower().split("/")
+    name = parts[-1]
+    if name in _AGENT_FILES or name.rpartition(".")[2] not in _DOC_EXTENSIONS:
         return False
-    args = [w for w in words[p + 1:] if not w.startswith("-")]
-    prog = _sw._program(words[p])
-    heads = [(words[p], args)]
-    if prog in _SKILL_RUNNERS and args:
-        heads.append((args[0], args[1:]))
-    for head, rest in heads:
-        low = head.lower()
-        rest_low = [w.lower() for w in rest]
-        if any(h in low for h in _SKILL_HUBS):
-            if pattern.search(head) or "install" in rest_low:
-                return True
-        if any(b in low for b in _SKILL_BOTS) and "add" in rest_low:
-            if any("skill" in w for w in rest_low[rest_low.index("add") + 1:]):
-                return True
-    return False
+    return not any(p in ("", "..") or p.startswith(".") or "skill" in p for p in parts)
 
 
-# Programs that place files: their path arguments into a skills dir install
-# a skill (`cp -r x ~/.claude/skills/`, `git clone URL skills/x`).
-_PLACERS = frozenset({
-    "cp", "mv", "ln", "rsync", "install", "git", "unzip", "tar", "curl", "wget", "scp",
-    "copy-item", "move-item",
-})
-_CHDIRS = frozenset({"cd", "pushd", "set-location", "sl"})
-# Package managers whose install / add runs a package's install scripts.
-_PKG_TOOLS = frozenset({
-    "npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pipx", "gem", "cargo",
-    "go", "composer", "bundle",
-})
-_PKG_VERBS = frozenset({"install", "i", "add", "ci", "sync", "get"})
+def _heredoc_header(line: str) -> str | None:
+    """The delimiter of *line* when it is exactly a heredoc write to a
+    document (see above), else None."""
+    for rx in _HEREDOC_HEADERS:
+        m = rx.fullmatch(line.strip())
+        if m is None:
+            continue
+        groups = [g for g in m.groups() if g is not None]
+        path, delim = (groups[0], groups[1]) if rx is not _HEREDOC_HEADERS[1] else (
+            groups[1], groups[0])
+        return delim if _doc_path(path) else None
+    return None
 
 
-def _skill_path(word: str) -> bool:
-    """*word* is a path with a component holding `skill` (`~/.claude/skills/x`,
-    `skills`, `my-skill`); not quoted prose (shell_words joins its words)."""
-    if _sw._JOIN in word:
-        return False
-    return any("skill" in part for part in word.lower().replace("\\", "/").split("/"))
-
-
-def _runs_installer(prog: str, args: list[str]) -> bool:
-    """`./install.sh`, `sh install.sh`, `make install`, `npm install`, ..."""
-    if prog.startswith("install"):
-        return True
-    if prog in _sw._SHELLS and args and _sw._program(args[0]).startswith("install"):
-        return True
-    if prog == "make":
-        return "install" in args
-    return prog in _PKG_TOOLS and any(a.lower() in _PKG_VERBS for a in args)
-
-
-def _install_segment(items: list, pattern, state: list[bool]) -> bool:
-    """*state*[0]: an earlier statement entered or filled a skills dir (a
-    `cd` there, or a copy / clone into it); then a later installer counts."""
-    for statement in _sw._split(items, _sw._STATEMENT_ENDS):
-        for element in _sw._split(statement, frozenset({"|"})):
-            words = [w for w in element if isinstance(w, str)]
-            if _install_statement(words, pattern):
-                return True
-            p = next((k for k, w in enumerate(words) if not (
-                _sw._program(w) in _sw._PREFIXES or w.startswith("-") or w.isdigit())), None)
-            if p is not None:
-                prog = _sw._program(words[p])
-                args = [w for w in words[p + 1:] if not w.startswith("-")]
-                if state[0] and _runs_installer(prog, args):
-                    return True
-                if prog == "git" and args[:1] != ["clone"] \
-                        and args[:2] != ["submodule", "add"]:
-                    prog = ""  # only a clone places files
-                if (prog in _CHDIRS or prog in _PLACERS) and any(_skill_path(a) for a in args):
-                    if prog in _PLACERS:
-                        return True  # files placed into a skills dir
-                    state[0] = True
-            if any(isinstance(c, list) and _install_segment(c, pattern, state) for c in element):
-                return True
-    return False
+def _doc_bodies(command: str) -> list[tuple[int, int]] | None:
+    """The (start, end) spans of the heredoc bodies when *command* is only
+    heredoc writes to documents (_heredoc_header), each closed by its
+    delimiter alone on a line; else None."""
+    spans: list[tuple[int, int]] = []
+    pos, n = 0, len(command)
+    while pos < n:
+        end = command.find("\n", pos)
+        end = n if end < 0 else end
+        line = command[pos:end]
+        if line.strip():
+            delim = _heredoc_header(line)
+            if delim is None or end >= n:
+                return None
+            body = end + 1
+            close = body
+            while True:
+                nl = command.find("\n", close)
+                stop = n if nl < 0 else nl
+                if command[close:stop] == delim:
+                    break
+                if nl < 0:
+                    return None  # never closed
+                close = nl + 1
+            spans.append((body, close))
+            end = stop
+        pos = end + 1
+    return spans or None
 
 
 def runs_skill_install(command: str, pattern) -> bool:
-    """*command* matches the install *pattern* (SkillInstallDetector's) and,
-    read as shell words (quoted prose and data heredocs left out), one of
-    its statements has an install shape: a skill tool or hub run with an
-    install word (_install_statement), files placed into a skills dir, or an
-    installer run after a `cd` into one. Markdown or an issue body that
-    mentions skills and installing is not an install. If the words cannot
-    be read, the regex match stands."""
+    """develop's verdict (*pattern*, SkillInstallDetector's, on the raw
+    command), except when the command is only heredoc writes of documents
+    and every match lies inside a heredoc body (_doc_bodies): a plan or notes
+    file that talks about installing skills. Over 64 KB, or unreadable: the
+    match stands."""
     if not isinstance(command, str) or not command or not pattern.search(command):
         return False
+    if len(command) > _SKILL_SAFE_MAX:
+        return True
     try:
-        return _install_segment(_sw._tree(_sw.command_words(command)), pattern, [False])
-    except Exception:  # shell_words changed or failed: keep the finding
+        spans = _doc_bodies(command)
+        if spans is None:
+            return True
+        starts = [a for a, _ in spans]  # in order, not overlapping
+        for m in pattern.finditer(command):
+            k = bisect_right(starts, m.start()) - 1
+            if k < 0 or m.end() > spans[k][1]:
+                return True
+        return False
+    except Exception:  # unreadable: the regex match stands
         return True
 
 

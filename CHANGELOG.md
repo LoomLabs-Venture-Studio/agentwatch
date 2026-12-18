@@ -111,15 +111,13 @@ numbers refer to the GitHub repository.
   trailing `/`, globs, expansions, credential paths (`.env`) and repository / key / config
   dirs (`.git`, `.ssh`, `.aws`, `.config`, ...) still fire; a command the scanner cannot read
   is matched raw.
-- `skill_install` no longer fires on prose. The rule (`skill.*install`, `molthub.*install`,
-  `clawdhub.*install`, `moltbot.*add.*skill`, `clawdbot.*add.*skill` over the raw command)
-  now also needs an install command read as shell words (quoted text and data heredocs left
-  out): the program, or a runner's first argument (`npx`, `bash`, ...), names a skill tool or
-  hub with a later `install` word (or a bot with `add` and a skill word), or is itself an
-  install path (`bash skills/x/install.sh`); or files are placed into a skills dir (`cp`,
-  `mv`, `ln`, `rsync`, `git clone`, ...), or an installer (`./install.sh`, `make install`,
-  `npm install`, ...) runs after a `cd` into one. Markdown written through a heredoc, an
-  issue body and `ls ~/.claude/skills && pip install ...` are not installs.
+- `skill_install` no longer fires on skill prose written to a document: a command that is
+  only `cat > notes.md <<'EOF'` / `cat <<"EOF" >> PLAN.md` / `tee [-a] doc.txt <<'EOF'`
+  writes (a quoted heredoc into a relative `.md`, `.markdown`, `.txt`, `.rst` or `.adoc`
+  file outside any skills or dot dir, not `CLAUDE.md`, `AGENTS.md` or `SKILL.md`), with
+  every rule match inside a heredoc body. Everything else keeps develop's regex verdict:
+  any other program in the command, an unquoted heredoc, an issue body, a commit message,
+  a command over 64 KB.
 - `credential_access` no longer fires on a source-code file named after what it handles
   (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`; editing one was
   critical). The word patterns (password, secret, token, api key, keychain, ...) skip a
