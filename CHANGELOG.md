@@ -123,11 +123,11 @@ numbers refer to the GitHub repository.
   critical). The word patterns (password, secret, token, api key, keychain, ...) skip a
   file only when its extension is source code (`.py`, `.ts`, `.js`, `.go`, `.rs`, `.java`,
   `.rb`, `.c`, `.cpp`, `.h`, `.cs`, `.kt`, `.swift`, ...), the word sits only in the
-  name before its first dot, and that name holds another word that is not a credential
-  qualifier (`scanner`, `refresh`, `utils`). Docs, text, data and config files
+  name before its first dot, and that name holds a word saying the code works on secrets
+  (`scanner`, `refresh`, `reset`, `form`, `utils`, `validator`, `redact`, ...). Docs, text, data and config files
   (`bank_passwords.md`, `secrets-management.md`, `tokens.txt`, `secrets.yaml`), a word in
-  a parent dir (`config/secrets/prod.py`), a bare or qualified name (`secrets.py`,
-  `secrets.local.py`, `api_key.py`, `secret_key.py`, `token_store.rs`), names over 255
+  a parent dir (`config/secrets/prod.py`), any other name (`secrets.py`,
+  `secrets.local.py`, `stripe_secret.py`, `openai_api_key.py`, `test_secret.py`), names over 255
   chars and credential files (`.env`, SSH keys, `*.pem`, `secrets.json`, ...) keep
   develop's verdict; so does the docs-lookup check in `exfil_pattern`.
 - `privilege_escalation` no longer fires on one exact numeric `chmod` shape: run as a

@@ -209,6 +209,7 @@ def _file(tool: str, path: str, tool_type: ToolType) -> ActionBuffer:
     "/repo/tests/test_secret_scanner.py",
     "C:\\repo\\src\\token_refresh.rs",
     "/repo/src/secretScanner.go",
+    "/repo/src/token_utils.ts", "/repo/web/passwordReset.tsx",
 ])
 def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
     assert not is_credential_like_path(path)
@@ -229,6 +230,9 @@ def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
     "/repo/docs/secrets-management.md", "/home/dev/secret-project/src/main.go",
     "C:\\repo\\src\\token_store.rs", "/repo/api_key.py", "/repo/secret_key.py",
     "/repo/aws_secrets.py", "/repo/secrets/__init__.py",
+    # A vendor or other word is not a subject word: develop's verdict.
+    "/repo/stripe_secret.py", "/repo/jwt_secret.ts", "/repo/openai_api_key.py",
+    "/repo/django_secret_key.py", "/repo/slack_token.js", "/repo/test_secret.py",
 ])
 def test_credential_files_still_fire(path):
     assert is_credential_like_path(path)

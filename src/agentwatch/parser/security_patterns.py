@@ -226,29 +226,26 @@ CREDENTIAL_EXTRA_PATTERN = compile_linear(
 )
 
 
-# Source code: a credential word in a code file's own name, next to other
-# words (`secret_scanner.py`, `token_refresh.py`), names what the code is
-# about, not a file holding a secret (#317). Strict (QA round 2): code
-# extensions only (not docs, text, data or config: `bank_passwords.md`,
-# `tokens.txt`, `secrets.yaml` count); the word must sit in the name before
-# its first dot, and nowhere else in the path (`config/secrets/prod.py`,
-# `credentials/aws.js` count); and the name must hold another word that is
-# not one of _CREDENTIAL_QUALIFIERS (`secrets.py`, `secrets.local.py`,
-# `api_key.py`, `aws_credentials.py`, `secret_key.py` count).
+# Source code: a credential word in a code file's own name, next to a word
+# that says the code handles secrets (`secret_scanner.py`, `token_refresh.py`,
+# `passwordReset.tsx`), names what the code is about, not a file holding a
+# secret (#317). Strict (QA round 2): code extensions only (not docs, text,
+# data or config: `bank_passwords.md`, `tokens.txt`, `secrets.yaml` count);
+# the word must sit in the name before its first dot, and nowhere else in the
+# path (`config/secrets/prod.py`, `credentials/aws.js` count); and the name
+# must hold one of _SUBJECT_WORDS (`secrets.py`, `secrets.local.py`,
+# `stripe_secret.py`, `openai_api_key.py`, `test_secret.py` count).
 _CODE_EXTENSIONS = frozenset({
     "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts",
     "scala", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm",
 })
-# Words that, next to a credential word, still name a credential store.
-_CREDENTIAL_QUALIFIERS = frozenset({
-    "s", "key", "keys", "pass", "pw", "pwd", "store", "vault", "file", "files", "prod",
-    "production", "local", "dev", "development", "staging", "stage", "env", "config", "cfg",
-    "conf", "settings", "private", "priv", "master", "root", "admin", "aws", "gcp", "azure",
-    "db", "my", "bank", "personal", "backup", "bak", "old", "new", "real", "live", "all",
-    "list", "data", "access", "auth", "oauth", "api", "client", "app", "user", "users",
-    "service", "account", "accounts", "cred", "creds", "default", "main", "test", "github",
-    "gh", "npm", "pypi", "docker", "ssh", "gpg", "kube", "token", "tokens", "secret",
-    "secrets", "password", "passwords", "credential", "credentials", "passwd",
+# Words that say a file's code works on secrets rather than holds one.
+_SUBJECT_WORDS = frozenset({
+    "scanner", "scan", "scanning", "refresh", "reset", "form", "util", "utils", "helper",
+    "helpers", "validator", "validation", "validate", "detector", "detection", "detect",
+    "parser", "parse", "redact", "redactor", "redaction", "mask", "masking", "rotation",
+    "rotate", "generator", "generate", "manager", "handler", "handlers", "input", "field",
+    "strength", "middleware", "schema", "schemas", "checker",
 })
 _NAME_WORDS = compile_linear(r"[A-Z]?[a-z0-9]+|[A-Z]+")
 
@@ -267,8 +264,7 @@ def _code_file(path: str) -> bool:
             name[len(stem):]):
         return False  # a credential word outside the name's first part
     rest = CREDENTIAL_EXTRA_PATTERN.sub(" ", stem)
-    words = [w.lower() for w in _NAME_WORDS.findall(rest)]
-    return any(w not in _CREDENTIAL_QUALIFIERS and len(w) > 1 for w in words)
+    return any(w.lower() in _SUBJECT_WORDS for w in _NAME_WORDS.findall(rest))
 
 
 def is_credential_like_path(path: str | None, *, code_files: bool = False) -> bool:
