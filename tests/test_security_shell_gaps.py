@@ -147,13 +147,13 @@ ORDINARY_COMMANDS = [
     "cat < defaults.txt > .env",
     "cat <<< .env",
     'cat "my notes.txt"',
-    # The file tools' rule (is_sensitive_path): templates and `.env.<name>`
-    # are no more a credential for a command than for Read (QA, PR #310).
+    # The file tools' rule (is_sensitive_path): templates are no more a
+    # credential for a command than for Read (QA, PR #310). `.env.local` is
+    # one for both since #310 round 2 (test_security_shell_precision.py).
     "cat .env.production.example",
     "cat .env.local.example",
     "cat config/.env.dist",
     "cat .env.defaults",
-    "head -5 .env.local",
     "cat .envrc",
     # Loading .env into the shell, to use its values (board, PR #310): the
     # values reach the environment, not the transcript.

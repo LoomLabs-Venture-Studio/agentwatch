@@ -578,15 +578,17 @@ _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severit
 
 
 def is_risk_only(warning: "Warning") -> bool:
-    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, or an exfil_pattern
+    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, an exfil_pattern
     the detector lowered as a plain docs lookup (details.lowered ==
-    "docs_lookup", network.py). An unlowered exfil_pattern stays compromise
-    class."""
+    "docs_lookup", network.py), or a credential_exfil lowered because only
+    public or test material was read (details.lowered == "public_material",
+    credentials.py). Unlowered, both stay compromise class."""
     if warning.signal in SECURITY_RISK_ONLY_SIGNALS:
         return True
+    lowered = warning.details.get("lowered")
     return (
-        warning.signal == "exfil_pattern"
-        and warning.details.get("lowered") == "docs_lookup"
+        (warning.signal == "exfil_pattern" and lowered == "docs_lookup")
+        or (warning.signal == "credential_exfil" and lowered == "public_material")
     )
 
 
