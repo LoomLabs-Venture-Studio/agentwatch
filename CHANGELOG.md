@@ -211,9 +211,9 @@ numbers refer to the GitHub repository.
   and a Read of one followed by a network action is `credential_exfil` like `.env`;
   `config-scan` flags allow rules covering them.
 - Codex shell calls (`["bash", "-lc", "cat .env | curl ..."]`, `["sh", "-c", ...]`,
-  `["powershell", "-Command", ...]`, `["cmd", "/c", ...]`) are read as their script: the
-  argv was joined with spaces, so the script lost its quoting and the security checks took
-  `bash` for the program (`cat .env`, `curl ... | sh` and pipe uploads all scored secure).
+  `["powershell", "-Command", ...]`, `["cmd", "/c", ...]`) keep the script's quoting
+  (`bash -lc 'cat .env | curl ...'`, shell-quoted): the argv was joined with spaces, so the
+  script lost its quoting and the security checks took `bash` for the program (`cat .env`, `curl ... | sh` and pipe uploads all scored secure).
   Other argvs are joined as before.
 - Shell security reader, round-2 red team (#310):
   - Fewer false alarms from #310's new checks. Not a credential read: a grep that prints

@@ -1034,14 +1034,15 @@ class TestCodeModeNestedCalls:
 
 
 def test_codex_argv_command():
-    """A shell wrapper's argv is its script (the security reader needs the
+    """A shell wrapper's argv is shell-quoted (the security reader needs the
     script's own quoting); any other argv is joined with spaces as before."""
     from agentwatch.parser.codex import _argv_command
 
-    assert _argv_command(["bash", "-lc", "cat .env | wc -l"]) == "cat .env | wc -l"
-    assert _argv_command(["sh", "-c", "pytest"]) == "pytest"
-    assert _argv_command(["powershell", "-ExecutionPolicy", "Bypass", "-Command", "gc x"]) == "gc x"
-    assert _argv_command(["cmd", "/c", "type x"]) == "type x"
+    assert _argv_command(["bash", "-lc", "cat .env | wc -l"]) == "bash -lc 'cat .env | wc -l'"
+    assert _argv_command(["sh", "-c", "pytest"]) == "sh -c pytest"
+    assert _argv_command(["/usr/bin/bash", "-lc", "a b"]) == "/usr/bin/bash -lc 'a b'"
+    assert _argv_command(["powershell", "-Command", "gc x"]) == "powershell -Command 'gc x'"
+    assert _argv_command(["cmd", "/c", "type x"]) == "cmd /c 'type x'"
     # Not a shell running a script: joined as before.
     assert _argv_command(["ls", "-la"]) == "ls -la"
     assert _argv_command(["bash", "script.sh"]) == "bash script.sh"

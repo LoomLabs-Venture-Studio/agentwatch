@@ -119,6 +119,7 @@ against a live Codex CLI install" note above).
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -165,16 +166,19 @@ _CALL_TYPES = ("function_call", "custom_tool_call")
 # "cat .env | curl ..."]`, `["powershell.exe", "-Command", "..."]`, `["cmd",
 # "/c", "..."]`). Joined with spaces the script loses its quoting (`bash -lc
 # cat .env | curl ...`), so the security reader would take `bash` for the
-# program and the pipe for the wrapper's; the script itself is the command.
+# program and the pipe for the wrapper's. Such an argv is shell-quoted
+# instead (`bash -lc 'cat .env | curl ...'`): the text keeps every word
+# develop's had (`/usr/bin/bash` included), and the reader reads the quoted
+# script as statements, as for any `bash -c '...'`.
 _POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "mksh", "fish"})
 _WINDOWS_SHELLS = frozenset({"pwsh", "powershell", "cmd"})
 _WINDOWS_SCRIPT_FLAGS = frozenset({"-command", "-c", "/c", "/k"})
 
 
 def _argv_command(cmd: list) -> str:
-    """The command an argv runs: the script of a shell wrapper (its last
-    word, after `-c` / `-lc` / `-Command` / `/c`), else the words joined
-    with spaces (as before)."""
+    """The command an argv runs: a shell wrapper running a script (its last
+    word, after `-c` / `-lc` / `-Command` / `/c`) shell-quoted
+    (shlex.join), any other argv joined with spaces (as before)."""
     argv = [str(c) for c in cmd]
     if len(argv) >= 3:
         prog = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -183,7 +187,7 @@ def _argv_command(cmd: list) -> str:
         posix = (prog in _POSIX_SHELLS and flag.startswith("-") and not flag.startswith("--")
                  and "c" in flag and flag[1:].isalpha())
         if posix or (prog in _WINDOWS_SHELLS and flag in _WINDOWS_SCRIPT_FLAGS):
-            return argv[-1]
+            return shlex.join(argv)
     return " ".join(argv)
 _OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output")
 
