@@ -385,18 +385,34 @@ def format_message(warning, actions: list = ()) -> str:
     return "\n".join(lines)
 
 
+def _call_action(tool_name: str, tool_input: object):
+    block = {"type": "tool_use", "name": tool_name,
+             "input": tool_input if isinstance(tool_input, dict) else {}}
+    return next(_parse([{"type": "assistant",
+                         "message": {"role": "assistant", "content": [block]}}]))
+
+
 def call_loop_id(tool_name: str, tool_input: object) -> str:
-    """LoopDetector's details["loop_id"] for one call: built through the same
-    Claude Code parser and `_loop_key`, so the two always agree."""
+    """LoopDetector's details["loop_id"] for one call whose result is not in
+    yet: built through the same Claude Code parser and `_loop_key`, so the
+    two always agree."""
     import hashlib
 
     from agentwatch.detectors.health.loops import _loop_key
 
-    block = {"type": "tool_use", "name": tool_name,
-             "input": tool_input if isinstance(tool_input, dict) else {}}
-    action = next(_parse([{"type": "assistant",
-                           "message": {"role": "assistant", "content": [block]}}]))
-    return hashlib.sha1(_loop_key(action).encode()).hexdigest()[:12]
+    return hashlib.sha1(_loop_key(_call_action(tool_name, tool_input)).encode()).hexdigest()[:12]
+
+
+def call_loop_ids(tool_name: str, tool_input: object) -> set[str]:
+    """Every loop_id the call can have once it has run (loops.call_loop_keys):
+    a file edit's per-file id (if it fails) and its content id (if it
+    succeeds). The breaker denies when the armed loop is either."""
+    import hashlib
+
+    from agentwatch.detectors.health.loops import call_loop_keys
+
+    keys = call_loop_keys(_call_action(tool_name, tool_input))
+    return {hashlib.sha1(k.encode()).hexdigest()[:12] for k in keys}
 
 
 def _breaker(payload: dict, key: str) -> str | None:
@@ -416,10 +432,10 @@ def _breaker(payload: dict, key: str) -> str | None:
     armed = _load_armed(path)
     if not armed.get("loop_id") or armed.get("blocked"):
         return None
-    loop_id = call_loop_id(name, tool_input)  # parser import, before the read-modify-write
+    loop_ids = call_loop_ids(name, tool_input)  # parser import, before the read-modify-write
     state = json.loads(path.read_text(encoding="utf-8"))
     armed = state["armed"]
-    if armed.get("blocked") or armed.get("loop_id") != loop_id:
+    if armed.get("blocked") or armed.get("loop_id") not in loop_ids:
         return None
     armed["blocked"] = True
     _atomic_write(path, json.dumps(state))

@@ -170,11 +170,27 @@ class TestLoopKeyUsesCommand:
         assert LoopDetector(threshold=4, window=10).check(buf) is None
 
 
-def _edit(path: str, old: str, new: str, i: int, tool: str = "Edit") -> Action:
+def _edit(path: str, old: str, new: str, i: int, tool: str = "Edit",
+          result: str | None = "ok") -> Action:
+    """A Claude Code Edit call; *result* "ok" (merged, success), "error"
+    (merged, failed) or None (no result yet)."""
     action = _make_action(tool, ToolType.EDIT, file_path=path, offset_seconds=i)
     action.raw = {"type": "tool_use", "name": tool,
                   "input": {"file_path": path, "old_string": old, "new_string": new}}
+    if result is not None:
+        action.result_revision = 1
+    if result == "error":
+        action.success, action.error_message = False, "String to replace not found"
     return action
+
+
+def _edits(pairs, result: str | None = "ok") -> ActionBuffer:
+    buf = ActionBuffer()
+    for i in range(4):
+        buf.add(_bash(f"git log -{i}", i))
+    for i, (old, new) in enumerate(pairs):
+        buf.add(_edit("/p/app.py", old, new, 10 + i, result=result))
+    return buf
 
 
 class TestLoopKeyUsesEditContent:
@@ -214,3 +230,46 @@ class TestLoopKeyUsesEditContent:
         for i in range(10):
             buf.add(_make_action("edit", ToolType.EDIT, file_path="/p/a.py", offset_seconds=i))
         assert LoopDetector(threshold=4, window=10).check(buf) is not None
+
+    def test_whitespace_only_edits_are_a_high_loop(self):
+        """QA #317: 12 Edits that each add one space (develop: loop high)."""
+        pairs = [("x = 1" + " " * i, "x = 1" + " " * (i + 1)) for i in range(12)]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs))
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_space_between_words_is_whitespace_only(self):
+        pairs = [("ab", "a b"), ("a b", "a  b"), ("ab", "a\tb")] * 2
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs))
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_edit_and_undo_toggling_is_a_high_loop(self):
+        """QA #317: A->B, B->A, ... (develop: loop high)."""
+        pairs = [("x = 1", "x = 2") if i % 2 == 0 else ("x = 2", "x = 1") for i in range(8)]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs))
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_failed_different_edits_to_one_file_are_a_loop(self):
+        """A failing edit keeps develop's per-file key: retrying it with
+        different text is still a loop."""
+        pairs = [(f"x = {i}", f"x = {i + 1}") for i in range(6)]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs, result="error"))
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_edits_without_a_result_keep_the_per_file_key(self):
+        pairs = [(f"x = {i}", f"x = {i + 1}") for i in range(6)]
+        warning = LoopDetector(threshold=4, window=10).check(_edits(pairs, result=None))
+        assert warning is not None and warning.severity.value == "high"
+
+    def test_writes_of_different_content_keep_the_per_file_key(self):
+        """Write is keyed on tool + path as on develop (a toggle or a
+        whitespace change of a whole file is still a loop)."""
+        buf = ActionBuffer()
+        for i in range(10):
+            action = _make_action("Write", ToolType.WRITE, file_path="/p/a.py", offset_seconds=i)
+            action.raw = {"type": "tool_use", "name": "Write",
+                          "input": {"file_path": "/p/a.py", "content": "x = 1" + " " * i}}
+            action.result_revision = 1
+            buf.add(action)
+        warning = LoopDetector(threshold=4, window=10).check(buf)
+        assert warning is not None and warning.severity.value == "high"
+

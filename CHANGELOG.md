@@ -149,11 +149,14 @@ numbers refer to the GitHub repository.
   0.0.0.0) or is rerouted (a proxy option or `*_proxy` variable, `--resolve`, `--connect-to`,
   a config file). A client the command does not name as a word (`curl $URL`, text in quotes)
   keeps the finding. Repeated fetches of a loopback host are not counted.
-- `loop` no longer fires on different edits to one file. An edit's loop key (Edit, MultiEdit,
-  Write and the other parsers' edit tools) now holds a hash of what it writes, so 6 different
-  successful Edits to one file are work, and only the same edit repeated is a loop. The coach
-  hook's loop breaker uses the same key, so it no longer denies the next, different Edit to
-  that file. An edit whose parser keeps no input is keyed on tool + path, as before.
+- `loop` no longer fires on different successful edits to one file. An Edit or MultiEdit
+  whose result came back successful is keyed on what it changes: its old/new text pairs,
+  whitespace removed and each pair unordered, so 6 different edits to one file are work,
+  while the same edit repeated, an edit and its undo (A->B, B->A) and whitespace-only edits
+  are still one loop. A failed edit, one whose result is not in yet, a Write, NotebookEdit or
+  patch keeps develop's tool + path key. The coach hook's loop breaker denies a call when
+  the armed loop is either key it can get, so failing edits to a file are denied as before,
+  and only a different edit after a loop of successful identical edits is let through.
 - The command guard did not normalise paths: Read of `~/.ssh/./id_rsa`, `.ssh//id_rsa`,
   `.ssh/x/../id_rsa`, `.aws/./credentials` and a content-mode Grep of `~/.ssh/.` were
   allowed. A path is now matched both as written and normalised (`posixpath.normpath`), so
