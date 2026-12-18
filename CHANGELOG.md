@@ -171,8 +171,17 @@ numbers refer to the GitHub repository.
   while the same edit repeated, an edit and its undo (A->B, B->A) and whitespace-only edits
   are still one loop. A failed edit, one whose result is not in yet, a Write, NotebookEdit or
   patch keeps develop's tool + path key. The coach hook's loop breaker denies a call when
-  the armed loop is either key it can get, so failing edits to a file are denied as before,
-  and only a different edit after a loop of successful identical edits is let through.
+  the armed loop is either key it can get, so failing edits to a file are denied as before.
+- `loop`: the content key from the entry above dropped two loops. A cycle on one file
+  (A->B, B->C, C->A, repeated) and edits that alternate between succeeding and failing were
+  HIGH on develop before it and are again, with the breaker denying the next edit. A file's
+  edits now get content keys only when every edit to it in the window is a successful Edit or
+  MultiEdit and none returns the file to an earlier state (its new text, whitespace removed, is
+  its own old text or the old or new text of an earlier edit there, so whitespace-only edits
+  to different lines are a loop again too); otherwise all of them get develop's tool +
+  path key and its verdict. `tool_thrash` keys its window the same way. A Claude Code
+  PostToolUse hook that runs before the transcript has the call sees that edit as pending, so
+  the file keeps the per-file key there.
 - The command guard did not normalise paths: Read of `~/.ssh/./id_rsa`, `.ssh//id_rsa`,
   `.ssh/x/../id_rsa`, `.aws/./credentials` and a content-mode Grep of `~/.ssh/.` were
   allowed. A path is now matched both as written and normalised (`posixpath.normpath`), so

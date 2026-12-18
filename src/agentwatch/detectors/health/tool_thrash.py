@@ -16,18 +16,19 @@ from agentwatch.detectors.health._window import (
     scaled_action_window,
     session_maturity_factor,
 )
-from agentwatch.detectors.health.loops import _loop_key
+from agentwatch.detectors.health.loops import loop_keys
 from agentwatch.detectors.security.secret_scanner import redact_truncate
 from agentwatch.parser.models import MetricResult, Turn, is_tool_call, turns_from_buffer
 
 if TYPE_CHECKING:
     from agentwatch.parser.models import ActionBuffer
 
-def _tool_call_hash(action) -> str:
-    """Produce a short hash of tool name + normalized arguments: LoopDetector's
-    key, so a tool with neither path nor command (SendMessage, MCP tools) is
-    keyed on its input, not its name alone."""
-    return hashlib.md5(_loop_key(action).encode(), usedforsecurity=False).hexdigest()[:12]
+def _tool_call_hashes(actions) -> list[str]:
+    """A short hash per call of LoopDetector's keys for this window
+    (loops.loop_keys), so a tool with neither path nor command (SendMessage,
+    MCP tools) is keyed on its input, not its name alone."""
+    return [hashlib.md5(k.encode(), usedforsecurity=False).hexdigest()[:12]
+            for k in loop_keys(actions)]
 
 
 # ---------------------------------------------------------------------------
@@ -50,9 +51,9 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
     if len(recent) < 4:
         return 0.0, []
 
+    call_hashes = _tool_call_hashes(recent)
     hashes: dict[str, int] = {}
-    for a in recent:
-        h = _tool_call_hash(a)
+    for h in call_hashes:
         hashes[h] = hashes.get(h, 0) + 1
 
     max_count = max(hashes.values()) if hashes else 0
@@ -63,8 +64,8 @@ def _repeated_tool_calls(buffer: "ActionBuffer", window: int = 20) -> tuple[floa
     if score > 0:
         worst = max(hashes, key=hashes.get)  # type: ignore[arg-type]
         # Find a representative action for the hash
-        for a in reversed(recent):
-            if _tool_call_hash(a) == worst:
+        for a, h in zip(reversed(recent), reversed(call_hashes)):
+            if h == worst:
                 desc = a.tool_name
                 if a.file_path:
                     desc += f" on {a.file_path}"
