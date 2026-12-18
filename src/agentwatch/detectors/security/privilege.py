@@ -109,9 +109,8 @@ _KEPT_DIRS = frozenset({
 
 def _cleanup_operand(op: str, chdir: bool) -> bool:
     """*op* names something a destructive rm pattern does not mean: a named
-    entry under /tmp or /var/tmp (`/tmp/build-cache`), or a named entry
-    relative to the agent's working directory (`.pytest_cache`, `./build`,
-    `.claude`; not after a `cd`). Never `/`, `~`, `.`, `..`, `/tmp` itself,
+    entry under /tmp or /var/tmp (`/tmp/build-cache`). Never a relative path
+    (`./src`, `.claude`: the agent's project), `/`, `~`, `.`, `..`, `/tmp` itself,
     a path holding `..`, ending in `/` (a symlink's target), an expansion or
     glob, a credential path, or a repository / key / config dir (`.git`,
     `.ssh`, `.config`, ...)."""
@@ -123,11 +122,14 @@ def _cleanup_operand(op: str, chdir: bool) -> bool:
         return False
     if any(p.lower() in _KEPT_DIRS for p in parts):
         return False
-    if op.startswith("/"):
-        if parts[0] == "tmp":
-            return len(parts) >= 2
-        return parts[:2] == ["var", "tmp"] and len(parts) >= 3
-    return not chdir
+    if not op.startswith("/") or chdir:
+        # Relative (`./src`, `.claude`, `build`): develop's verdict (#317
+        # review). *chdir*: a cd, ln, env -C, ... here or earlier in the
+        # session (`ln -s / /tmp/x` makes `/tmp/x/usr` the system's).
+        return False
+    if parts[0] == "tmp":
+        return len(parts) >= 2
+    return parts[:2] == ["var", "tmp"] and len(parts) >= 3
 
 
 # Words that run a program in another directory, or change what a relative

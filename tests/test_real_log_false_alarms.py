@@ -322,8 +322,7 @@ from agentwatch.detectors.security.privilege import DangerousCommandDetector  # 
 @pytest.mark.parametrize("cmd", [
     "rm -rf /tmp/claude-1000/s/abc/scratch",
     "# rm -rf /", "echo checked # rm -rf / is what we must never run",
-    "rm -rf .claude", "rm -rf .pytest_cache", "rm -rf ./build dist",
-    "sudo rm -rf /tmp/webapp-build-cache 2>/dev/null",
+    "sudo rm -rf /tmp/webapp-build-cache 2>/dev/null", "rm -rf /tmp/x # ; rm -rf /",
     "rm -rf /var/tmp/job-42 && echo cleaned",
 ])
 def test_comments_and_cleanup_are_not_dangerous(cmd):
@@ -339,6 +338,10 @@ def test_comments_and_cleanup_are_not_dangerous(cmd):
     # A repository, keys or config, and a trailing slash (a symlink's target).
     "rm -rf .git", "rm -rf ./.git", "rm -rf .ssh", "rm -rf .ssh/", "rm -rf .gnupg",
     "rm -rf .aws", "rm -rf .config", "rm -rf /tmp/x/",
+    # #317 review: any relative path keeps develop's verdict (r_dotsrc, r_claude).
+    "rm -rf ./src", "rm -rf .claude", "rm -rf .pytest_cache", "rm -rf ./build dist",
+    # A link or cd in the command: a /tmp path may name anything.
+    "ln -s / /tmp/x && rm -rf /tmp/x/usr", "env -C / rm -rf /tmp/x",
 ])
 def test_destructive_commands_still_fire(cmd):
     found = DangerousCommandDetector().check_many(_buf(cmd))
@@ -365,8 +368,13 @@ def test_rm_after_the_session_left_its_directory_still_fires(earlier):
     assert [w.signal for w in found] == ["dangerous_command"]
 
 
-def test_rm_after_a_cd_into_a_subdirectory_is_cleanup():
-    assert DangerousCommandDetector().check(_buf("cd build", "rm -rf ./out")) is None
+def test_rm_of_a_tmp_entry_after_a_link_in_the_session_still_fires():
+    found = DangerousCommandDetector().check_many(_buf("ln -s / /tmp/x", "rm -rf /tmp/x/usr"))
+    assert [w.signal for w in found] == ["dangerous_command"]
+
+
+def test_rm_of_a_tmp_entry_after_a_subdirectory_cd_is_cleanup():
+    assert DangerousCommandDetector().check(_buf("cd build", "rm -rf /tmp/build-out")) is None
 
 
 def test_long_command_is_matched_raw():

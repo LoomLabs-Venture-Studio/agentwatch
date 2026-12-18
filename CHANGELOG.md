@@ -100,17 +100,15 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
-- `dangerous_command` no longer fires on shell comments or named scratch cleanup. The
-  destructive patterns are matched on the command as bash runs it (the command guard's own
-  scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose every operand
-  is a named entry under `/tmp` or `/var/tmp` (`rm -rf /tmp/build-cache`) or relative to the
-  working directory (`rm -rf .pytest_cache`, `./build`) is cleanup. A relative operand is
-  not cleanup after a `cd`, `ln`, `xargs`, `env -C`, `--chdir`, `sudo -D` in the command,
-  or after an earlier `cd` out of the agent's directory or `ln` in the session (`cd /`,
-  then `rm -rf ./usr`). `/`, `~`, `/tmp` itself, `/tmp/*`, `.`, `..`, paths with `..` or a
-  trailing `/`, globs, expansions, credential paths (`.env`) and repository / key / config
-  dirs (`.git`, `.ssh`, `.aws`, `.config`, ...) still fire; a command the scanner cannot read
-  is matched raw.
+- `dangerous_command` no longer fires on shell comments or named scratch cleanup under
+  `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
+  guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
+  every operand is a named entry under `/tmp` or `/var/tmp` (`rm -rf /tmp/build-cache`) is
+  cleanup, unless a `cd`, `ln`, `xargs`, `env -C`, `--chdir` or `sudo -D` is in the
+  command or an earlier `cd` out of the agent's directory or `ln` is in the session. Any
+  relative path (`rm -rf ./src`, `.claude`, `.pytest_cache`), `/`, `~`, `/tmp` itself,
+  `/tmp/*`, paths with `..` or a trailing `/`, globs, expansions and credential paths keep
+  develop's verdict; a command the scanner cannot read is matched raw.
 - `skill_install` no longer fires on skill prose written to a document: a command that is
   only `cat > notes.md <<'EOF'` / `cat <<"EOF" >> PLAN.md` / `tee [-a] doc.txt <<'EOF'`
   writes (a quoted heredoc into a relative `.md`, `.markdown`, `.txt`, `.rst` or `.adoc`

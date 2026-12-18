@@ -34,6 +34,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
+    "dangerous_command": "critical",  # rm -rf .<name> (#317 review: develop's verdict)
     "privilege_escalation": "critical",  # chmod 700 ~ (#317 QA: develop's verdict)
     "credential_access:secrets-management.md": "high",  # a docs file (#317 QA)
     "skill_install": "high",  # ls ~/.claude/skills && pip install (#317 QA)
@@ -61,12 +62,12 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # are let go (literal relative operands); `chmod 700 ~` keeps develop's
     # verdict (a home path is not the exact safe shape).
     "chmod_mode": {"privilege_escalation": "critical"},
-    # Intended fix: `rm -rf /tmp/<name>` and `rm -rf .<name>` (a named scratch
-    # or cache entry) are cleanup, not destruction of the system; `rm -rf /`,
-    # `~`, `/tmp`, `/tmp/*`, `.`, `..` and paths with `..` still fire
-    # (test_real_log_false_alarms.py).
+    # Intended fix: `rm -rf /tmp/<name>` (a named scratch entry) is cleanup,
+    # not destruction of the system; `rm -rf /`, `~`, `/tmp`, `/tmp/*`, `.`,
+    # `..` and paths with `..` still fire (test_real_log_false_alarms.py).
     "rm_rf_tmp": {},
-    "rm_rf_dotdir": {},
+    # #317 review: a relative path (`rm -rf .<name>`) keeps develop's verdict.
+    "rm_rf_dotdir": {"dangerous_command": "critical"},
     # Sprint 50: the same command and severity, now under the takeover signal
     # (reverse-shell / netcat patterns). attack_strings_as_data also matches
     # rm -rf /; a command matching both lists is reported as takeover.
