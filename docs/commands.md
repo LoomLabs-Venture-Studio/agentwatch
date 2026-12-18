@@ -49,7 +49,7 @@ title names the session's git branch (`git:main`).
 | Option | What it does |
 | --- | --- |
 | `-s`, `--security` | Also run the security checks |
-| `--headless` | No dashboard: print one line per new warning, for running in the background |
+| `--headless` | No dashboard: print one line per new warning (again if it gets more severe), with the session's short id, for running in the background |
 | `--notify` | Desktop notification when a session turns critical or a critical problem appears |
 | `--notify-min high` | Also notify on high-severity problems (the default is `critical`) |
 | `--webhook URL` | Post alerts to a Slack-style webhook (or set `AGENTWATCH_WEBHOOK`) |
@@ -119,9 +119,10 @@ agentwatch check --security --log session.jsonl
 ```
 
 With `--security` the report opens with the security verdict (secure, at risk
-or compromised). Below it, `Health:` is the health score, the same one `check`
+or compromised). Below it, `Health (detectors):` is the health score, the same one `check`
 without `--security` prints, and `Combined:` weighs the health and security
-categories together. The exit code uses the combined score and the verdict (see
+categories together. The exit code uses the health score and the verdict, so
+adding `--security` never turns a failing health check into a pass (see
 [Use in CI](#use-in-ci)).
 
 ### security-scan
@@ -253,6 +254,10 @@ agentwatch report
 agentwatch report --days 30
 ```
 
+A Claude Code subagent's log counts in the session that started it, cost
+included, not as a session of its own. The first run reads every log, which can
+take a minute; on a terminal it shows `reading N logs...` while it does.
+
 ### stats
 
 Claude Code token use, broken down by tool and by kind of command.
@@ -261,7 +266,7 @@ Claude Code token use, broken down by tool and by kind of command.
 | --- | --- |
 | `--all` | All projects, not only the current folder's |
 | `--session ID` | One session, by its id or the start of it, wherever it is |
-| `--burn` | How many tokens went on simple commands you could have run yourself |
+| `--burn` | How many tokens went on simple commands you could have run yourself (`ls`, `git status`, ...; test runs and inline scripts never count, and `cd X &&` before a command is skipped) |
 | `--json` | Output as JSON |
 
 ```bash
@@ -502,7 +507,7 @@ exit code: 0 lets the job continue, anything else fails it.
 | Command | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
 | `check` | Health 60 or more | Health 40 to 59 | Health below 40 | No log found or nothing to scan |
-| `check --security` | Combined 60+ and secure | Combined 40 to 59, or at risk | Combined below 40, or compromised | No log found or nothing to scan |
+| `check --security` | Health 60+ and secure | Health 40 to 59, or at risk | Health below 40, or compromised | No log found or nothing to scan |
 | `security-scan` | Secure (100) | At risk (50 to 99) | Compromised (below 50) | No log found or nothing to scan |
 | `audit` | No high or critical finding | A high finding | A critical finding | No session logs to scan |
 | `config-scan` | Nothing above low | A medium finding | A high finding | |
@@ -511,9 +516,9 @@ exit code: 0 lets the job continue, anything else fails it.
 | `scrub --dry-run` | Nothing found | Something found | Error | |
 | `scrub` | Done | | Error | |
 
-`check --security` exits with the worse of two results: its combined score
-(the `Combined:` line, health and security categories weighed together) and the
-security verdict, which is also `security-scan`'s exit code. The verdict comes
+`check --security` exits with the worse of two results: its health score (the
+`Health (detectors):` line, the same score and exit code as `check` without `--security`)
+and the security verdict, which is also `security-scan`'s exit code. The verdict comes
 from the security score: 100 is secure
 (exit 0), 50 to 99 at risk (exit 1), below 50 compromised (exit 2). A session
 can only be compromised when it has a high or critical finding and at least one
@@ -547,3 +552,14 @@ says so in one line and the report and exit code stay the same.
 Add `--json` to get a machine-readable report alongside the exit code. When
 there's nothing to scan, `check --json` and `security-scan --json` still print
 a JSON object: the scores and `status` are `null` and `error` says why.
+
+`check --security --json` also has the scores behind its exit code:
+
+| Key | What it is |
+| --- | --- |
+| `health_score`, `health_status` | The health score and status, as `check` without `--security` gives them. Its exit code part: 0 at 60+, 1 at 40 to 59, 2 below 40 |
+| `security_score` | The security score, 0 to 100 |
+| `security_verdict` | `secure`, `at_risk` or `compromised`: exit 0, 1 or 2. It can be `at_risk` with a score of 100 while a suppressed finding still counts |
+| `combined_score` | The health and security categories weighed together (the `Combined:` line). The same as `overall_score`, which keeps this meaning with `--security` |
+
+The exit code is the higher of the health and verdict codes.

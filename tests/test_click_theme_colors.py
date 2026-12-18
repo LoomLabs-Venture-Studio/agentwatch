@@ -85,9 +85,9 @@ def test_click_color_mapping():
 @pytest.mark.parametrize("theme", sorted(THEMES))
 @pytest.mark.parametrize("args, leak, code", [
     ([], False, 1),                # health 40-59: exit 1
-    # Health 49 (the orange line), but the secure categories lift the
-    # combined score the exit code uses to 74: exit 0.
-    (["--security"], False, 0),
+    # Health 49 (the orange line): the secure categories lift only the
+    # Combined score (74); the exit code uses health, so still exit 1.
+    (["--security"], False, 1),
     (["--security"], True, 2),     # compromised: exit 2, never the crash's 1
 ])
 def test_check_in_the_third_band_does_not_crash(tmp_path, theme, args, leak, code):
@@ -97,6 +97,6 @@ def test_check_in_the_third_band_does_not_crash(tmp_path, theme, args, leak, cod
     assert res.exception is None or isinstance(res.exception, SystemExit), res.exception
     assert res.exit_code == code, res.output
     label = THEMES[theme].level_2.upper()
-    line = "Health:" if args else "Overall:"
+    line = "Health (detectors):"
     assert any(ln.strip().startswith(line) and f"{label} (" in ln
                for ln in res.output.splitlines()), res.output

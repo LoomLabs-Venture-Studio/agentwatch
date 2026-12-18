@@ -1,6 +1,8 @@
 """`agentwatch report`: what your agents cost you, from the history store.
 
-Sessions are counted in the period their last action falls in. A session
+Sessions are counted in the period their last action falls in; a Claude
+Code subagent log counts in its parent session (history stores it under that
+session's id), its cost included. A session
 with no price (no token data, or a model with no listed price) is counted
 but left out of spend and of the waste %, never guessed. Waste is each
 session's `check` waste figure (calls behind health findings, each call once)
@@ -20,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from agentwatch.safe_text import safe_text
 from agentwatch.themes import ascii_safe
 
 JSON_SCHEMA = 1
@@ -41,15 +44,23 @@ def _r(x: float | None) -> float | None:
     return None if x is None else round(x, 4)
 
 
+def _session(r: sqlite3.Row) -> tuple:
+    """A row's session: a Claude Code subagent log is stored under its parent
+    session's id, so it counts there (cost included), not as a session."""
+    return r["agent"], r["session_id"] or r["log_hash"]
+
+
 def _totals(rows: list[sqlite3.Row]) -> dict[str, Any]:
     priced = [r for r in rows if r["cost_usd"] is not None]
     wasted = [r for r in priced if r["waste_usd"] is not None]
     spend = sum(r["cost_usd"] for r in priced)
     waste = sum(r["waste_usd"] for r in wasted)
     base = sum(r["cost_usd"] for r in wasted)
+    sessions = {_session(r) for r in rows}
     return {
-        "sessions": len(rows),
-        "unpriced_sessions": len(rows) - len(priced),
+        "sessions": len(sessions),
+        # no log of the session has a price
+        "unpriced_sessions": len(sessions - {_session(r) for r in priced}),
         "cost_usd": _r(spend) if priced else None,
         "tokens": sum(r["tokens"] or 0 for r in rows),
         "waste_usd": _r(waste) if wasted else None,
@@ -103,7 +114,7 @@ def _errors(cur: list[sqlite3.Row], prev: list[sqlite3.Row], sessions: int) -> d
         out: dict[str, tuple[int, set[str]]] = {}
         for r in rows:
             n, hashes = out.get(r[key], (0, set()))
-            hashes.add(r["log_hash"])
+            hashes.add(_session(r))
             out[r[key]] = (n + r["count"], hashes)
         return out
 
@@ -113,8 +124,8 @@ def _errors(cur: list[sqlite3.Row], prev: list[sqlite3.Row], sessions: int) -> d
     before = tally(prev, "kind")
     return {
         "failed_calls": sum(r["count"] for r in cur),
-        "sessions": len({r["log_hash"] for r in cur}),
-        "sessions_pct": _pct(len({r["log_hash"] for r in cur}), sessions),
+        "sessions": len({_session(r) for r in cur}),
+        "sessions_pct": _pct(len({_session(r) for r in cur}), sessions),
         "by_kind": [
             {"kind": k, "count": n, "sessions": len(h), "sessions_pct": _pct(len(h), sessions),
              "previous": before.get(k, (0,))[0], "delta": n - before.get(k, (0,))[0]}
@@ -180,7 +191,8 @@ def build(
 
     def failed(lo: float, hi: float) -> list[sqlite3.Row]:
         return conn.execute(
-            "SELECT e.log_hash, e.kind, e.tool, e.count FROM session_errors e"
+            "SELECT e.log_hash, s.agent, s.session_id, e.kind, e.tool, e.count"
+            " FROM session_errors e"
             " JOIN sessions s USING (log_hash)"
             " WHERE s.actions > 0 AND s.ended >= ? AND s.ended < ?" + where, (lo, hi, *args),
         ).fetchall()
@@ -249,7 +261,7 @@ def _n(n: int, word: str) -> str:
 
 def _cell(x: Any) -> str:
     """A name column: 22 wide, longer names cut with an ellipsis (columns stay aligned)."""
-    s, dots = str(x or "-"), ascii_safe("…", "...")
+    s, dots = safe_text(x or "-"), ascii_safe("…", "...")
     return f"{s if len(s) <= 22 else s[:22 - len(dots)] + dots:<22}"
 
 
@@ -258,7 +270,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
     t, days = rep["totals"], rep["period"]["days"]
     start = rep["period"]["start"][:10]
     end = rep["period"]["end"][:10]
-    scope = "".join(f"  {k}={v}" for k, v in rep["filters"].items() if v)
+    scope = "".join(f"  {k}={safe_text(v)}" for k, v in rep["filters"].items() if v)
     lines = [f"agentwatch report: last {days} days ({start} to {end}){scope}", ""]
     if not t["sessions"]:
         # report syncs by itself, but skips logs written in the last 60 s.
@@ -298,7 +310,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
         lines += ["", "  Cost by model"]
         for m in rep["models"][:limit]:
             hit = "" if m["cache_hit_pct"] is None else f"   cache {m['cache_hit_pct']:.0f}%"
-            lines.append(f"    {_cell(m['model'] or '(not logged)')} {m['agent']:<12} "
+            lines.append(f"    {_cell(m['model'] or '(not logged)')} {safe_text(m['agent']):<12} "
                          f"{_tok(m['tokens']):>7} tok {_usd(m['cost_usd']):>10}{hit}")
         if len(rep["models"]) > limit:
             lines.append(f"    ... and {len(rep['models']) - limit} more")
@@ -323,7 +335,7 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
             share = f"{_n(k['sessions'], 'session')} ({k['sessions_pct']:.0f}%)"
             lines.append(f"    {_cell(k['kind'])} {k['count']:>6}   {share:<20} "
                          f"{k['delta']:+d} vs previous")
-        tools = ", ".join(f"{t['tool']} {t['count']}" for t in e["by_tool"][:limit])
+        tools = ", ".join(f"{safe_text(t['tool'])} {t['count']}" for t in e["by_tool"][:limit])
         lines.append(f"    by tool: {tools}")
 
     s = rep["security"]
@@ -364,7 +376,11 @@ def write_csv(data: dict[str, Any], out: Any, root: str = "report") -> None:
 
 
 def csv_cell(x: Any) -> Any:
-    """None as empty; text a spreadsheet would run as a formula gets a leading '."""
+    """None as empty; text is one line without control characters (safe_text:
+    CSV goes to a terminal too); text a spreadsheet would run as a formula
+    gets a leading '."""
     if x is None:
         return ""
+    if isinstance(x, str):
+        x = safe_text(x)
     return "'" + x if isinstance(x, str) and x[:1] in ("=", "+", "-", "@", "\t", "\r") else x
