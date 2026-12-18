@@ -1257,15 +1257,25 @@ def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[Match
     text) resumes at its quote, so a real assignment that quote opens
     (``read -p "Password: " PW; DB_PASSWORD="..."``) is still matched.
     """
+    if label == "password_assignment":
+        yield from (m for m, _ in _password_scan(pattern, text))
+        return
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
         yield m
-        if label in _URL_LABELS:
-            pos = _value_span(m, label)[1]
-        elif label == "password_assignment" and not password_value(m):
-            pos = _password_quote(m)
-        else:
-            pos = m.end()
+        pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
+
+
+def _password_scan(pattern: PatternLike, text: str) -> Iterator[tuple[MatchLike, bool]]:
+    """(match, password_value(match)) for each password_assignment match,
+    as _iter_matches finds them; the quote state of a line is carried from
+    one match to the next (_QuoteReader), so a line is read once."""
+    reader = _QuoteReader(text)
+    pos = 0
+    while (m := pattern.search(text, pos)) is not None:
+        value = password_value(m, reader)
+        yield m, value
+        pos = m.end() if value else _password_quote(m)
 
 
 # How far back on its line a password value's quote is read (password_value).
@@ -1276,26 +1286,79 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>.")
 # A value that only names where a password comes from: an environment or
 # command read (${DB_PASSWORD}, $DB_PASSWORD, $(cat pw)), a template
 # ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
-# lowercase (`$ecretPass1`) may be a literal: not a reference here.
+# lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
+# reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
+# (only a bare `${NAME}` is), and `$(echo ...)` / `$(printf ...)`, which
+# print a literal (_PRINTS).
 _PASSWORD_REFERENCE_RE = compile_linear(
-    r"\$\{[^{}]*\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}|\{[\w.\[\]-]*\}"
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}|\{[\w.\[\]-]*\}"
     r"|%\([\w.-]+\)[a-z]"
 )
+_PRINTS = frozenset({"echo", "printf"})
+_REFERENCE_CHARS = frozenset("${%")
 
 
 def _password_quote(m: MatchLike) -> int:
-    """Index of the quote after a password_assignment match's separator."""
-    prefix = _ASSIGNMENT_PREFIX_RE.match(m.group(0))
-    return m.start() + prefix.end() - 1
+    """Index of the quote that opens a password_assignment match's value:
+    the value holds no quote, so it is the last one before the closing
+    quote."""
+    text, start, end = m.string, m.start(), m.end() - 1
+    return max(text.rfind("'", start, end), text.rfind('"', start, end))
 
 
 def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     """The password_assignment matches of *pattern* in *text* that hold a
     value (password_value), found as the scanner finds them."""
-    return (m for m in _iter_matches(pattern, "password_assignment", text) if password_value(m))
+    return (m for m, value in _password_scan(pattern, text) if value)
 
 
-def password_value(m: MatchLike) -> bool:
+def _reference(value: str) -> bool:
+    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE),
+    not `$(echo|printf ...)`."""
+    if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
+            value):
+        return False
+    if value.startswith("$("):
+        words = value[2:].split(None, 1)
+        return not (words and words[0].rstrip(")") in _PRINTS)
+    return True
+
+
+class _QuoteReader:
+    """Which quote is open at a position of *text*, read left to right from
+    the start of the line (quotes and backslash escapes) and carried from
+    one call to the next on the same line, so each char is read once."""
+
+    __slots__ = ("text", "cr", "line", "pos", "inside")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.cr = "\r" in text
+        self.line = -2
+        self.pos = 0
+        self.inside: str | None = None
+
+    def open_at(self, line: int, quote: int) -> str | None:
+        text = self.text
+        if line != self.line or self.pos > quote:
+            self.line, self.pos, self.inside = line, line + 1, None
+        i, inside = self.pos, self.inside
+        while i < quote:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if inside is None:
+                if c == "'" or c == '"':
+                    inside = c
+            elif c == inside:
+                inside = None
+            i += 1
+        self.pos, self.inside = i, inside
+        return inside
+
+
+def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     """A password_assignment match holds an actual value: the quote after
     the label is not the end of a prompt string (the string the label is in,
     closed by that same quote char and followed by code: ``read -rsp
@@ -1303,32 +1366,28 @@ def password_value(m: MatchLike) -> bool:
     line and is not a variable, template or format reference. The quote is
     judged by reading the line up to it (quotes and backslash escapes, at
     most _PASSWORD_LOOKBACK chars back); a line start further back is not
-    read and the value counts."""
+    read and the value counts. Only a value that starts with a space or one
+    of _AFTER_PROMPT can be prompt text; any other is a value at once."""
     text = m.string
     quote = _password_quote(m)
     value = text[quote + 1 : m.end() - 1]
-    if "\n" in value or "\r" in value or _PASSWORD_REFERENCE_RE.fullmatch(value):
+    if "\n" in value or "\r" in value or _reference(value):
         return False
+    first = value[0]
+    if not (first.isspace() or first in _AFTER_PROMPT):
+        return True
+    if reader is None:
+        reader = _QuoteReader(text)
     lo = max(0, quote - _PASSWORD_LOOKBACK)
-    line = max(text.rfind("\n", lo, quote), text.rfind("\r", lo, quote))
+    line = text.rfind("\n", lo, quote)
+    if reader.cr:
+        line = max(line, text.rfind("\r", lo, quote))
     if line < 0 and lo > 0:
         return True  # the line starts out of view
-    inside = None
-    i = line + 1
-    while i < quote:
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if inside is None and c in "'\"":
-            inside = c
-        elif c == inside:
-            inside = None
-        i += 1
-    # The quote closes the string the label is in. The text after it is a
-    # value only when glued to it (`echo 'password = 'hunter2x''` prints
-    # one), not after a space, `)`, `,` or `+` (a prompt's own code).
-    return inside != text[quote] or not (value[:1].isspace() or value[:1] in _AFTER_PROMPT)
+    inside = reader.open_at(line, quote)
+    # The quote closes the string the label is in: what follows is a prompt's
+    # own code (a space, `)`, `,`, `+`, ...), not a value.
+    return inside != text[quote]
 
 
 def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:

@@ -55,6 +55,14 @@ _VALUES = [
     # are values (QA cases from #256).
     'echo "db password = \'hunter2real\'"',
     "echo 'password = 'hunter2real''",
+    # QA #317 round 2: a command that prints a literal is a value (develop: high).
+    'export DB_PASSWORD="$(echo x9fQz7kk9secret)"',
+    'export DB_PASSWORD="$( printf hunter2real )"',
+    'export DB_PASSWORD="$(echo aHVudGVyMg== | base64 -d)"',
+    # Only a bare ${NAME} is a reference; a default is a literal.
+    'password = "${DB_PASSWORD:-hunter2real}"',
+    'password = "${DB_PASSWORD-hunter2real}"',
+    'password = "${DB_PASSWORD:=hunter2real}"',
 ]
 
 
@@ -397,3 +405,23 @@ def test_skill_prose_check_is_linear():
     t = time.perf_counter()
     assert SkillInstallDetector().check(_buf(cmd)) is None
     assert time.perf_counter() - t < 0.5
+
+
+@pytest.mark.parametrize("unit", [
+    'read -p "Password: " x\n', "password: ' ", 'password="$(', 'password: " x',
+    'password:" xxxxxxxx" ', 'password: " abcdefgh"\n', '\\"password: "abcdefgh" ',
+])
+def test_password_values_is_linear(unit):
+    """1 MB of dense password-label text in under 0.5 s (QA #317 round 2
+    measured 0.56-0.61 s before the line's quote state was carried)."""
+    import time
+
+    from agentwatch.detectors.security.secret_scanner import password_values
+
+    rx = next(rx for rx, label in secret_scanner._SECRET_PATTERNS
+              if label == "password_assignment")
+    text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
+    t = time.perf_counter()
+    sum(1 for _ in password_values(rx, text))
+    assert time.perf_counter() - t < 0.5
+

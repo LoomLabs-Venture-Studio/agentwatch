@@ -146,7 +146,9 @@ numbers refer to the GitHub repository.
   the closing quote of a prompt string followed by code (`read -rsp "Password: " PW`,
   `getpass("Password: ")`, `prompt("Password: " + x)`), not a value across lines, not a
   variable, command or template reference (`${DB_PASSWORD}`, `$DB_PASSWORD`, `$(cat f)`,
-  `{{ pw }}`, `{password}`, `%(password)s`). After a prompt, matching resumes at its quote, so
+  `{{ pw }}`, `{password}`, `%(password)s`). `$(echo ...)` / `$(printf ...)` and `${VAR:-x}`
+  style defaults print or hold a literal and still count. A line's quote state is carried
+  from one match to the next (1 MB of dense labels under 0.5 s). After a prompt, matching resumes at its quote, so
   a real assignment right after it is still found. `password = "..."`, `{"password": "..."}`,
   a value glued to a closing quote and a quote inside another string still count.
 - `c2_beacon` no longer fires on one exact loopback-poll shape: `sleep 1; curl
