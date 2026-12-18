@@ -63,6 +63,9 @@ _VALUES = [
     'password = "${DB_PASSWORD:-hunter2real}"',
     'password = "${DB_PASSWORD-hunter2real}"',
     'password = "${DB_PASSWORD:=hunter2real}"',
+    # QA #317 round 2: a literal fed to a prompt, and a value glued with `.`.
+    'read -rsp "Password: " PW <<< "x9f!Qz7#kk"; echo ok',
+    'echo "password=".x9fQz7kk9"" > f',
 ]
 
 
@@ -421,7 +424,17 @@ def test_password_values_is_linear(unit):
     rx = next(rx for rx, label in secret_scanner._SECRET_PATTERNS
               if label == "password_assignment")
     text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000]
-    t = time.perf_counter()
-    sum(1 for _ in password_values(rx, text))
-    assert time.perf_counter() - t < 0.5
+
+    def best(fn) -> float:
+        times = []
+        for _ in range(3):
+            t = time.perf_counter()
+            fn()
+            times.append(time.perf_counter() - t)
+        return min(times)
+
+    took = best(lambda: sum(1 for _ in password_values(rx, text)))
+    # The pattern's own search loop is the floor; a slow CI runner scales both.
+    floor = best(lambda: sum(1 for _ in rx.finditer(text)))
+    assert took < 0.5 or took < 2.5 * floor, (took, floor)
 

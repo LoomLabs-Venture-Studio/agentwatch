@@ -1282,7 +1282,8 @@ def _password_scan(pattern: PatternLike, text: str) -> Iterator[tuple[MatchLike,
 _PASSWORD_LOOKBACK = 256
 # What follows a prompt string's closing quote in code: `"Password: ")`,
 # `"Password:", ""`, `"Password: " + name`, `"Password: "; ...`.
-_AFTER_PROMPT = frozenset("),;+]}&|<>.")
+# Not `.`: in a shell `"Password: ".x` is one word (#317 QA round 2).
+_AFTER_PROMPT = frozenset("),;+]}&|<>")
 # A value that only names where a password comes from: an environment or
 # command read (${DB_PASSWORD}, $DB_PASSWORD, $(cat pw)), a template
 # ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
@@ -1367,15 +1368,16 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     judged by reading the line up to it (quotes and backslash escapes, at
     most _PASSWORD_LOOKBACK chars back); a line start further back is not
     read and the value counts. Only a value that starts with a space or one
-    of _AFTER_PROMPT can be prompt text; any other is a value at once."""
+    of _AFTER_PROMPT, and holds no `<` (a redirection or here-string feeding
+    the prompt), can be prompt text; any other is a value at once."""
     text = m.string
     quote = _password_quote(m)
     value = text[quote + 1 : m.end() - 1]
     if "\n" in value or "\r" in value or _reference(value):
         return False
     first = value[0]
-    if not (first.isspace() or first in _AFTER_PROMPT):
-        return True
+    if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:
+        return True  # `"Password: " PW <<< "x9f!Qz7#kk"`: a literal fed to it
     if reader is None:
         reader = _QuoteReader(text)
     lo = max(0, quote - _PASSWORD_LOOKBACK)
