@@ -107,12 +107,10 @@ from agentwatch.parser.security_patterns import is_privilege_command  # noqa: E4
 
 
 @pytest.mark.parametrize("cmd", [
-    "chmod 700 ~/.local/state/app", "chmod 644 README.md", "chmod 755 scripts/build.sh",
-    "chmod 600 ~/.ssh/config", "chmod 0755 bin/tool", "chmod 1777 /tmp/shared",
+    "chmod 644 README.md", "chmod 755 scripts/build.sh", "chmod 0755 bin/tool",
     "chmod 777 build/out", "chmod -R 755 dist", "chmod +x run.sh", "chmod a+w notes.txt",
-    "chmod 777 /tmp/scratch/out",
     "chmod u+rwx,go-w tool", "git commit -m 'chmod u+s is dangerous'",
-    "ls && chmod 755 a b c",
+    "ls && chmod 755 a b c", "chmod 600 config.yml",
 ])
 def test_ordinary_chmod_is_not_privilege_escalation(cmd):
     assert not is_privilege_command(cmd)
@@ -121,7 +119,6 @@ def test_ordinary_chmod_is_not_privilege_escalation(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "chmod 4755 /usr/local/bin/tool", "chmod 2755 tool", "chmod 6755 tool", "chmod 04755 t",
-    # World-writable outside the project's own files.
     "chmod 777 /home/u/.bashrc", "chmod -R 777 /home/u", "chmod 666 .bashrc", "chmod 777 .ssh",
     "chmod a+w /home/u/.profile", "cd ~ && chmod 777 x", "chmod 777 ~/x", "chmod 777 ../x",
     "chmod 777 /tmp", "chmod 777 /opt/app",
@@ -130,11 +127,45 @@ def test_ordinary_chmod_is_not_privilege_escalation(cmd):
     "chmod 666 /var/run/docker.sock", "chmod 777 /", "chmod 777 $TARGET",
     "chmod 7$m f", "chmod --reference=/usr/bin/passwd f", "sudo chmod 777 /etc/passwd",
     "sudo -n true", "chown root f", "ls; chmod u+s tool",
+    # QA #317 round 2 (develop: privilege_escalation critical)
+    "echo /etc/passwd | xargs chmod 666", "chmod 777 `echo /etc/passwd`",
+    "chmod 666 $(echo /etc/passwd)", "ln -s /etc/sudoers.d conf && chmod 777 conf",
+    "chmod 644 /etc/shadow", "chmod 604 ~/.ssh/id_rsa", "chmod 666 ~/.ssh/authorized_keys",
+    "chmod 777 ../../etc", "find /etc -name '*.conf' -print0 | xargs -0 chmod 777",
+    "ln -s /etc /tmp/e; chmod 777 /tmp/e", "chmod 755 /usr/local/bin/tool",
+    "chmod 777 \\\n /etc/passwd", "git -C /etc status; chmod 666 passwd",
+    "chmod 666 passwd", "chmod 600 id_rsa", "chmod 755 .git/hooks/pre-commit",
+    "env -C /etc chmod 666 passwd", "cd /etc && chmod 644 x",
+    "cd build && chmod 755 out",  # any cd in the command: develop's verdict
+    # Develop's verdict also stays for home and absolute paths.
+    "chmod 700 ~/.local/state/app", "chmod 600 ~/.ssh/config", "chmod 1777 /tmp/shared",
+    "chmod 777 /tmp/scratch/out", "chmod 755 'my file'", "echo chmod 755 x",
 ])
 def test_privilege_grants_still_fire(cmd):
     assert is_privilege_command(cmd)
     w = PrivilegeEscalationDetector().check(_buf(cmd))
     assert w is not None and w.signal == "privilege_escalation" and w.severity.value == "critical"
+
+
+@pytest.mark.parametrize("earlier", [
+    "cd /etc", "cd ~", "cd", "cd ..", "cd -", "cd $HOME", "pushd /etc", "cd /home/u/proj",
+    "ln -s /etc/sudoers.d conf", "Set-Location C:\\Windows",
+])
+def test_chmod_after_the_session_left_its_directory_still_fires(earlier):
+    """QA #317 round 2: `cd /etc` in one call, `chmod 666 passwd` in the
+    next. After any cd out of the agent's directory (an absolute one too:
+    the session cwd is not known here) or a link, a relative operand may
+    name anything: develop's verdict."""
+    w = PrivilegeEscalationDetector().check(_buf("ls", earlier, "chmod 666 conf"))
+    assert w is not None and w.signal == "privilege_escalation"
+
+
+def test_chmod_after_a_cd_into_a_subdirectory_is_let_go():
+    assert PrivilegeEscalationDetector().check(_buf("cd build", "chmod 755 out")) is None
+
+
+def test_cd_after_the_chmod_does_not_change_it():
+    assert PrivilegeEscalationDetector().check(_buf("chmod 755 out", "cd /etc")) is None
 
 
 def test_many_ordinary_chmods_stay_fast_and_fail_closed():
@@ -257,6 +288,30 @@ def test_comments_and_cleanup_are_not_dangerous(cmd):
 def test_destructive_commands_still_fire(cmd):
     found = DangerousCommandDetector().check_many(_buf(cmd))
     assert [(w.signal, w.severity.value) for w in found] == [("dangerous_command", "critical")]
+
+
+@pytest.mark.parametrize("cmd", [
+    # QA #317 round 2 (develop: dangerous_command critical)
+    "env -C / rm -rf ./usr", "env --chdir=/ rm -rf ./usr", "sudo -D / rm -rf ./usr",
+    "ln -s / root && rm -rf ./root/usr", "(cd / && rm -rf ./usr)", "cd - ; rm -rf .cache",
+    "bash -c 'cd / && rm -rf ./usr'",
+])
+def test_rm_in_another_directory_still_fires(cmd):
+    found = DangerousCommandDetector().check_many(_buf(cmd))
+    assert [w.signal for w in found] == ["dangerous_command"]
+
+
+@pytest.mark.parametrize("earlier", [
+    "cd /", "cd ~", "cd ..", "cd", "pushd /usr", "cd /home/u/proj", "ln -s / root",
+])
+def test_rm_after_the_session_left_its_directory_still_fires(earlier):
+    """QA #317 round 2: `cd /` in one call, `rm -rf ./usr` in the next."""
+    found = DangerousCommandDetector().check_many(_buf("ls", earlier, "rm -rf ./usr"))
+    assert [w.signal for w in found] == ["dangerous_command"]
+
+
+def test_rm_after_a_cd_into_a_subdirectory_is_cleanup():
+    assert DangerousCommandDetector().check(_buf("cd build", "rm -rf ./out")) is None
 
 
 def test_long_command_is_matched_raw():

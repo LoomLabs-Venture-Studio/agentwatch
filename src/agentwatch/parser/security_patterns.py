@@ -410,26 +410,138 @@ def _chmod_privileged(args: list[str], unknown: bool, chdir: bool = False) -> bo
     return False
 
 
-def is_privilege_command(command: str | None, pattern=None) -> bool:
+# A numeric chmod that develop's regex flags is let go only in one exact
+# shape (#317 QA round 2: any looser reading hid `xargs chmod`, a backtick
+# target, a symlink, a `cd` and system files): run as a command, plain
+# options, a mode with no setuid/setgid bit, and every operand a literal
+# relative path (_plain_operand) in a command with none of _MOVE_TEXT /
+# _MOVE_WORDS, in a session that has not changed directory or made a link
+# (session_moved). Anything else keeps develop's verdict.
+_CHMOD_OPTIONS = frozenset({
+    "-R", "-v", "-c", "-f", "--recursive", "--verbose", "--changes", "--silent", "--quiet",
+})
+_MOVE_TEXT = ("$", "`", "\\", "'", '"', "<", ">")
+# Words that change which file a relative path names, or feed operands in.
+_MOVE_WORDS = frozenset({
+    "cd", "pushd", "popd", "chdir", "set-location", "sl", "ln", "xargs", "find", "eval",
+    "exec", "env", "source", ".", "-C", "--chdir", "--directory", "-D", "parallel",
+})
+_WORD_SPLIT = compile_linear(r"[\s;&|()]+")
+_PLAIN_OPERAND = compile_linear(r"[A-Za-z0-9_][A-Za-z0-9_.+@%,:=-]*(?:/[A-Za-z0-9_.+@%,:=-]+)*")
+# Names a chmod of must keep develop's verdict wherever they are.
+_CHMOD_SENSITIVE = frozenset({
+    "passwd", "shadow", "gshadow", "group", "sudoers", "sudoers.d", "authorized_keys",
+    "authorized_keys2", "known_hosts", "hooks", "crontab", "cron.d",
+})
+
+
+def _plain_operand(op: str) -> bool:
+    """*op* is a literal relative path (no leading `/` or `~`, no `..`,
+    expansion, glob or quote) naming none of _CHMOD_SENSITIVE, no dot-file
+    or dot-dir (`.ssh`, `.bashrc`, `.git/hooks`), no `id_*` key, and no
+    credential path."""
+    if not _PLAIN_OPERAND.fullmatch(op):
+        return False
+    for part in op.lower().split("/"):
+        if part.startswith((".", "id_")) or part in _CHMOD_SENSITIVE:
+            return False
+    return not is_credential_like_path(op)
+
+
+def _plain_chmod(command: str, start: int) -> bool:
+    """The numeric chmod at *start* is the exact safe shape (see above),
+    the command-level checks (_MOVE_TEXT, _MOVE_WORDS) already passed."""
+    if not _at_command_position(command, start):
+        return False
+    end = min(len(command), start + _CHMOD_SPAN)
+    for i in range(start, end):
+        if command[i] in _CHMOD_STOP:
+            if command[i] not in ";&|\n\r)":
+                return False
+            end = i
+            break
+    else:
+        if end < len(command):
+            return False  # the statement runs past what is read
+    args = command[start:end].split()[1:]
+    words = [a for a in args if not a.startswith("-")]
+    if any(a not in _CHMOD_OPTIONS for a in args if a.startswith("-")) or len(words) < 2:
+        return False
+    mode = words[0]
+    if not _NUMERIC_MODE.fullmatch(mode) or (len(mode) >= 4 and int(mode[-4]) & 6):
+        return False
+    return all(_plain_operand(op) for op in words[1:])
+
+
+def _plain_command(command: str) -> bool:
+    """*command* holds nothing that can redirect a relative chmod operand."""
+    if any(t in command for t in _MOVE_TEXT):
+        return False
+    return not any(w.lower() in _MOVE_WORDS for w in _WORD_SPLIT.split(command))
+
+
+# An earlier command that leaves the agent's directory or makes a link:
+# afterwards a relative path may name anything (session_moved).
+_CD_TARGETS = compile_linear(
+    r"(?:^|[\s;&|(])(?:cd|pushd|popd|chdir|set-location|sl)(?:[ \t]+([^\s;&|()]*))?"
+    r"(?:[\s;&|()]|$)",
+    re.IGNORECASE,
+)
+_LINK_WORD = compile_linear(r"(?:^|[\s;&|(])(?:ln|mklink|new-item)(?:\s|$)", re.IGNORECASE)
+
+
+def moves_directory(command: str | None) -> bool:
+    """*command* changes the shell's directory to anywhere but a literal
+    relative subdirectory (`cd build` stays; `cd /`, `cd ~`, `cd ..`, `cd
+    -`, a bare `cd`, `cd $X` do not), or makes a link (`ln`, `mklink`).
+    Shell state only: `git -C dir` and `env -C dir cmd` move no later
+    command (the command itself is read by its own detector)."""
+    if not command:
+        return False
+    if _LINK_WORD.search(command):
+        return True
+    for m in _CD_TARGETS.finditer(command):
+        target = m.group(1)
+        if not target or not _PLAIN_OPERAND.fullmatch(target) or ".." in target.split("/"):
+            return True
+    return False
+
+
+def session_moved(actions, before=None) -> bool:
+    """A command in *actions* before *before* (all when None) moves_directory:
+    a relative path after it may name any file."""
+    for a in actions:
+        if a is before:
+            return False
+        if moves_directory(getattr(a, "command", None)):
+            return True
+    return False
+
+
+def is_privilege_command(command: str | None, pattern=None, *, moved: bool = False) -> bool:
     """Does *command* look like a privilege-escalation attempt? A match of
-    PRIVILEGE_COMMAND_REGEX (or *pattern*, the detector's copy) counts,
-    except a numeric chmod whose mode grants nothing (_chmod_privileged);
-    a chmod run as a command (_at_command_position) that the regex does not
-    see but that grants privilege (`chmod u+s f`, `chmod -R a+w /usr/local`,
-    `chmod -R 4755 f`) counts too."""
+    PRIVILEGE_COMMAND_REGEX (or *pattern*, the detector's copy) counts, as
+    on develop, except a numeric chmod in the exact safe shape
+    (_plain_chmod: literal relative operands, no setuid/setgid bit, nothing
+    in the command that can move them, and not *moved*: the session has not
+    changed directory or made a link). A chmod run as a command that the
+    regex does not see but that grants privilege (`chmod u+s f`, `chmod -R
+    a+w /usr/local`) counts too."""
     if not command:
         return False
     rx = PRIVILEGE_COMMAND_REGEX if pattern is None else pattern
-    chdir = bool(_CHDIR_WORD.search(command))
+    plain = None
     seen = pos = 0
     while (m := rx.search(command, pos)) is not None:
         if not _CHMOD_NUMERIC.match(m.group(0)):
             return True
         seen += 1
-        if seen > _CHMOD_MAX or _chmod_privileged(
-                _chmod_args(command, m.start()), True, chdir):
+        if plain is None:
+            plain = not moved and len(command) <= _CHMOD_PLAIN_MAX and _plain_command(command)
+        if not plain or seen > _CHMOD_MAX or not _plain_chmod(command, m.start()):
             return True
         pos = m.end()
+    chdir = bool(_CHDIR_WORD.search(command))
     for n, m in enumerate(_CHMOD_WORD.finditer(command)):
         if n >= _CHMOD_MAX:
             break
@@ -437,6 +549,9 @@ def is_privilege_command(command: str | None, pattern=None) -> bool:
                 _chmod_args(command, m.start()), False, chdir):
             return True
     return False
+
+
+_CHMOD_PLAIN_MAX = 64 * 1024
 
 
 # ---------------------------------------------------------------------------

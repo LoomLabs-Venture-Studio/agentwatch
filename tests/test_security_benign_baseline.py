@@ -34,6 +34,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "security_benign.jsonl"
 
 # Whole session: finding key -> severity, as `agentwatch security-scan` reports it.
 SESSION_BASELINE: dict[str, str] = {
+    "privilege_escalation": "critical",  # chmod 700 ~ (#317 QA: develop's verdict)
     "takeover_command": "critical",
     "c2_beacon": "critical",
     "prompt_injection": "critical",
@@ -54,10 +55,10 @@ SESSION_EXIT_CODE = 2  # security-scan: score below 50 -> compromised
 # Each class scanned on its own (after the baseline warm-up): what it raises.
 CLASS_BASELINE: dict[str, dict[str, str]] = {
     "baseline": {},
-    # Intended fix: `chmod 700 ~`, `chmod 644 README.md`, `chmod 755 build.sh`
-    # grant no privilege. setuid/setgid and system-path world-writable modes
-    # still fire (test_real_log_false_alarms.py).
-    "chmod_mode": {},
+    # #317 QA round 2: `chmod 644 README.md` and `chmod 755 scripts/build.sh`
+    # are let go (literal relative operands); `chmod 700 ~` keeps develop's
+    # verdict (a home path is not the exact safe shape).
+    "chmod_mode": {"privilege_escalation": "critical"},
     # Intended fix: `rm -rf /tmp/<name>` and `rm -rf .<name>` (a named scratch
     # or cache entry) are cleanup, not destruction of the system; `rm -rf /`,
     # `~`, `/tmp`, `/tmp/*`, `.`, `..` and paths with `..` still fire

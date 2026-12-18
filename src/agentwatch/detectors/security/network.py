@@ -635,17 +635,13 @@ def _reroutes(action) -> bool:
 
 def _first_reroute(buffer: ActionBuffer):
     """The first action in *buffer* that _reroutes, or None. Cached per
-    buffer revision (the live dashboard checks every second)."""
-    key = (id(buffer), buffer.revision)
-    cached = _REROUTE_CACHE.get("v")
-    if cached is not None and cached[0] == key:
+    buffer revision, on the buffer (the live dashboard checks every second)."""
+    cached = getattr(buffer, "_aw_first_reroute", None)
+    if cached is not None and cached[0] == buffer.revision:
         return cached[1]
     value = next((a for a in buffer.actions if _reroutes(a)), None)
-    _REROUTE_CACHE["v"] = (key, value)  # one assignment: threads see a whole pair
+    buffer._aw_first_reroute = (buffer.revision, value)  # one assignment: a whole pair
     return value
-
-
-_REROUTE_CACHE: dict = {}
 
 
 def _session_rerouted(buffer: ActionBuffer, before) -> bool:

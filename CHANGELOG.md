@@ -104,10 +104,13 @@ numbers refer to the GitHub repository.
   destructive patterns are matched on the command as bash runs it (the command guard's own
   scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose every operand
   is a named entry under `/tmp` or `/var/tmp` (`rm -rf /tmp/build-cache`) or relative to the
-  working directory (`rm -rf .pytest_cache`, `./build`; not after a `cd`) is cleanup.
-  `/`, `~`, `/tmp` itself, `/tmp/*`, `.`, `..`, paths with `..` or a trailing `/`, globs,
-  expansions, credential paths (`.env`) and repository / key / config dirs (`.git`, `.ssh`,
-  `.aws`, `.config`, ...) still fire; a command the scanner cannot read is matched raw.
+  working directory (`rm -rf .pytest_cache`, `./build`) is cleanup. A relative operand is
+  not cleanup after a `cd`, `ln`, `xargs`, `env -C`, `--chdir`, `sudo -D` in the command,
+  or after an earlier `cd` out of the agent's directory or `ln` in the session (`cd /`,
+  then `rm -rf ./usr`). `/`, `~`, `/tmp` itself, `/tmp/*`, `.`, `..`, paths with `..` or a
+  trailing `/`, globs, expansions, credential paths (`.env`) and repository / key / config
+  dirs (`.git`, `.ssh`, `.aws`, `.config`, ...) still fire; a command the scanner cannot read
+  is matched raw.
 - `skill_install` no longer fires on prose. The rule (`skill.*install`, `molthub.*install`,
   `clawdhub.*install`, `moltbot.*add.*skill`, `clawdbot.*add.*skill` over the raw command)
   now also needs an install command read as shell words (quoted text and data heredocs left
@@ -125,16 +128,17 @@ numbers refer to the GitHub repository.
   word (`secrets.py`, `token.ts`, `passwords.md`). Credential files (`.env`, SSH keys,
   `*.pem`, `secrets.json`, ...) and other extensions (`tokens.txt`, `secrets.yaml`,
   `set_token.sh`) are unchanged; so is the docs-lookup check in `exfil_pattern`.
-- `privilege_escalation` no longer fires on ordinary `chmod` modes (`chmod 700 ~/.x`,
-  `644`, `755`, `600`, `1777`). A chmod counts only when its mode grants privilege: a
-  setuid/setgid bit (`4755`, `2755`, `6755`, `u+s`, `g+s`, `+s`), `--reference`, a mode
-  that cannot be read, or a world-writable mode (`777`, `o+w`, `a+w`) on anything but the
-  project's own files: any absolute path but a named entry under `/tmp` or `/var/tmp`, a
-  home path, a relative dot-file or dot-dir (`.bashrc`, `.ssh`), `..`, any relative path
-  after a `cd`, or a path that cannot be read. `chmod 777 build/out` is no longer a
-  finding. Symbolic setuid and world-writable chmods run as a command are now found too
-  (`chmod u+s f`, `chmod -R a+w /usr/local`, `chmod -R 777 /home/u`). The raw
-  `privilege_commands` counter uses the same rule.
+- `privilege_escalation` no longer fires on one exact numeric `chmod` shape: run as a
+  command, only `-R`/`-v`/`-c`/`-f` options, a mode with no setuid/setgid bit, and every
+  operand a literal relative path (`chmod 644 README.md`, `chmod 755 scripts/build.sh`,
+  `chmod 777 build/out`). Any `/`, `~`, `..`, `$`, backtick, glob or quote, a dot-file or
+  dot-dir (`.ssh`, `.bashrc`, `.git/hooks`), `passwd`, `shadow`, `sudoers`, `id_*`,
+  `authorized_keys`, a credential path, a `cd`, `ln`, `xargs`, `find`, `env`, `-C` or
+  `--chdir` in the command, or an earlier `cd` out of the agent's directory (`cd /etc`,
+  `cd ~`, `cd ..`, any absolute `cd`) or `ln` in the session keeps develop's verdict
+  (`chmod 700 ~/.x`, `chmod 600 ~/.ssh/config` and `chmod 755 scripts/*.sh` still fire).
+  Symbolic setuid and world-writable chmods run as a command are now found too (`chmod u+s
+  f`, `chmod -R a+w /usr/local`, `chmod -R 777 /home/u`).
 - A password prompt is no longer a leaked password. `password_assignment` (secret_leak) and
   the same rule in `secret_in_command` / `secret_in_output` now need an actual value: not
   the closing quote of a prompt string followed by code (`read -rsp "Password: " PW`,
