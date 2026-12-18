@@ -463,6 +463,63 @@ def test_migration_3_keeps_existing_sessions(env):
     assert history.prune(conn, 10) == 1 and history.sync(conn)["pruned"] == 1
 
 
+def _stale_v3_db(env):
+    """A schema 3 DB as an older agentwatch left it: log a.jsonl's row has
+    wrong numbers but the file's exact size and mtime (so a plain sync calls
+    it unchanged), b.jsonl was pruned, gone.jsonl's file no longer exists."""
+    a, b = write_log(env / "a.jsonl"), write_log(env / "b.jsonl")
+    gone = write_log(env / "gone.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    gone.unlink()
+    conn.execute("UPDATE sessions SET actions = 999, tokens = 0, cost_usd = NULL"
+                 " WHERE log_hash IN (?, ?)", (history.log_hash(a), history.log_hash(gone)))
+    conn.execute("UPDATE session_models SET calls = 77")
+    conn.commit()
+    conn.execute("INSERT INTO pruned SELECT log_hash, size, mtime_ns FROM sessions"
+                 " WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("DELETE FROM sessions WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("PRAGMA user_version = 3")
+    conn.commit()
+    conn.close()
+    return a, b, gone
+
+
+def test_migration_4_rereads_every_log_once(env):
+    """Round-2 bug: an upgraded DB kept the numbers older parsers wrote."""
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION >= 4
+    counts = history.sync(conn)
+    assert (counts["updated"], counts["new"], counts["pruned"]) == (1, 0, 1)
+    row = _rows(conn, "SELECT actions, tokens FROM sessions WHERE log_hash = ?",
+                history.log_hash(a))[0]
+    assert row[0] < 999 and row[1] > 0
+    assert _rows(conn, "SELECT max(calls) FROM session_models WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 77
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]  # pruned stays out
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(gone)) == [(999,)]  # its log is gone: kept as is
+    assert history.sync(conn)["unchanged"] == 1  # once only
+
+
+def test_sync_full_rereads_unchanged_logs(env):
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET actions = 999 WHERE log_hash = ?", (history.log_hash(a),))
+    conn.commit()
+    assert history.sync(conn)["unchanged"] == 1
+    out = CliRunner().invoke(cli, ["history", "sync", "--full"])
+    assert out.exit_code == 0, out.output
+    assert "1 updated" in out.output and "1 pruned earlier, skipped" in out.output
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 999
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]
+
+
 @pytest.mark.parametrize("value", ["0d", "0", "00d"])
 def test_prune_zero_days_is_refused(env, value):
     write_log(env / "a.jsonl")

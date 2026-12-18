@@ -39,6 +39,7 @@ from agentwatch.parser.logs import (
     UnsupportedLogFormatError,
     ensure_supported_log,
 )
+from agentwatch.safe_text import safe_text
 from agentwatch.siem import SiemExportError, SiemLogger
 from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
@@ -98,14 +99,15 @@ def _export_siem_log(
             )
         error = siem.error
     except SiemExportError as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(1)
     except OSError as exc:
         error = exc
     if error is not None:
         # Checked at startup, so the disk filled or the path went away since:
         # say so once, and keep the report and exit code (SIEM is a side copy).
-        click.echo(f"agentwatch: SIEM log write failed: {error.strerror or error}", err=True)
+        click.echo(f"agentwatch: SIEM log write failed: {safe_text(error.strerror or error)}",
+                   err=True)
 
 
 def _check_siem_log(siem_log: Path | None) -> None:
@@ -123,7 +125,7 @@ def _check_siem_log(siem_log: Path | None) -> None:
     try:
         SiemLogger(siem_log).close()
     except SiemExportError as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(1)
     except OSError as exc:
         _write_failed("--siem-log", siem_log, exc)
@@ -147,7 +149,7 @@ def _write_failed(option: str, path: Path, exc: OSError) -> NoReturn:
     # mkdir(exist_ok=True) on a parent that is a file says "File exists".
     reason = ("a parent is not a directory" if isinstance(exc, FileExistsError)
               else exc.strerror or exc)
-    click.echo(f"Error: cannot write {option} {path}: {reason}", err=True)
+    click.echo(f"Error: cannot write {option} {safe_text(path)}: {safe_text(reason)}", err=True)
     sys.exit(2)
 
 
@@ -193,7 +195,7 @@ def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyz
         analyzer = OllamaAnalyzer(model=llm_model)
         analyzer.check_available()
     except LlmUnavailableError as exc:
-        click.echo(f"  (Tier-2 LLM analysis skipped: {exc})", err=True)
+        click.echo(f"  (Tier-2 LLM analysis skipped: {safe_text(exc)})", err=True)
         return None
 
     assessed = 0
@@ -203,7 +205,8 @@ def _run_llm_assessment(warnings: list[Warning], llm_model: str) -> OllamaAnalyz
         try:
             assessment = analyzer.assess_warning(warning)
         except Exception as exc:
-            click.echo(f"  (Tier-2 LLM assessment failed for one warning: {exc})", err=True)
+            click.echo(f"  (Tier-2 LLM assessment failed for one warning: {safe_text(exc)})",
+                       err=True)
             continue
         warning.details["llm_assessment"] = assessment.to_dict()
         assessed += 1
@@ -229,7 +232,7 @@ def _run_goal_alignment(
     try:
         return analyzer.assess_goal_alignment(buffer)
     except Exception as exc:
-        click.echo(f"  (Tier-2 goal-alignment assessment failed: {exc})", err=True)
+        click.echo(f"  (Tier-2 goal-alignment assessment failed: {safe_text(exc)})", err=True)
         return None
 
 
@@ -249,9 +252,10 @@ def _print_llm_assessments(warnings: list[Warning]) -> None:
         verdict_label = (
             "likely real" if ltp is True else "likely false positive" if ltp is False else "unclear"
         )
-        click.echo(f"  [{w.signal}] {verdict_label} ({verdict['confidence']} confidence)")
+        click.echo(f"  [{w.signal}] {verdict_label} "
+                   f"({safe_text(verdict['confidence'])} confidence)")
         if verdict["rationale"]:
-            click.echo(f"      {verdict['rationale']}")
+            click.echo(f"      {safe_text(verdict['rationale'])}")
     click.echo()
 
 
@@ -281,7 +285,7 @@ def _print_goal_alignment(assessment: GoalAlignmentAssessment | None) -> None:
     else:
         label = "[UNCLEAR]"
 
-    summary = assessment.drift_summary or "(model response could not be parsed)"
+    summary = safe_text(assessment.drift_summary or "(model response could not be parsed)")
 
     click.echo()
     click.echo(click.style("  TIER-2 GOAL ALIGNMENT (advisory, not scored)", bold=True))
@@ -395,7 +399,7 @@ def print_health_report(
         click.echo("  HEALTH REPORT")
     click.echo("═" * 50)
     if note:
-        click.echo(click.style(f"  Fallback: {note}", fg="yellow"))
+        click.echo(click.style(f"  Fallback: {safe_text(note)}", fg="yellow"))
     click.echo()
 
     # Overall score - use theme-aware colors
@@ -467,7 +471,7 @@ def print_health_report(
             click.echo(
                 f"     {w.emoji} "
                 + click.style(f"[{w.signal}]", fg=severity_color[w.severity.value])
-                + f" {w.message}"
+                + f" {safe_text(w.message)}"
                 + (click.style(f"  {w.cost_label}", bold=True) if w.cost_label else "")
                 + _id_tag(w, show_ids)
             )
@@ -476,14 +480,15 @@ def print_health_report(
                 arrow = ascii_safe("→", "->")
                 for key in ("last_error", "error_pattern", "last_command", "file"):
                     if key in w.details and w.details[key]:
-                        click.echo(f"        {arrow} {w.details[key][:100]}")
+                        click.echo(f"        {arrow} {safe_text(w.details[key])[:100]}")
                         break
                 if "sample_errors" in w.details and w.details["sample_errors"]:
-                    click.echo(f"        {arrow} {w.details['sample_errors'][0][:100]}")
+                    click.echo(f"        {arrow} {safe_text(w.details['sample_errors'][0])[:100]}")
             # Show suggestion
             if w.suggestion:
                 marker = ascii_safe("💡", "[TIP]")
-                click.echo(click.style(f"        {marker} {w.suggestion[:120]}", dim=True))
+                tip = safe_text(w.suggestion)[:120]
+                click.echo(click.style(f"        {marker} {tip}", dim=True))
             click.echo()
 
         if len(report.warnings) > 10:
@@ -523,10 +528,10 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("=" * 50)
         for w in critical:
-            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
             if w.details:
                 for k, v in list(w.details.items())[:3]:
-                    click.echo(f"      {k}: {v}")
+                    click.echo(f"      {safe_text(k)}: {safe_text(v)}")
         click.echo()
 
     if high:
@@ -538,14 +543,14 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("-" * 50)
         for w in high:
-            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
     if include_lower and lower:
         click.echo(click.style("OTHER FINDINGS", bold=True))
         click.echo("-" * 50)
         for w in lower:
-            click.echo(f"  {w.emoji} [{w.signal}] {w.message}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
 
@@ -641,7 +646,7 @@ def check(
             _no_data("No log files found. Specify a path with --log",
                      _check_no_data_json(security, no_suppress) if json_output else None,
                      note)
-        click.echo(f"Using log: {log}", err=True)
+        click.echo(f"Using log: {safe_text(log)}", err=True)
 
     # Parse logs and run checks over the whole session
     mode = "all" if security else "health"
@@ -652,7 +657,7 @@ def check(
         warnings = registry.scan(
             _kept(parse_file(log, analytics_log=analytics_log), actions), buffer)
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
 
     if len(buffer) == 0:
@@ -772,7 +777,7 @@ def _suppress_step(log: Path, actions: list, warnings: list, no_suppress: bool):
         except Exception:
             project = None
         supp = suppress.load(project, actions,
-                             warn=lambda m: click.echo(f"agentwatch: {m}", err=True))
+                             warn=lambda m: click.echo(f"agentwatch: {safe_text(m)}", err=True))
 
         def rescan(acts: list) -> list:
             return create_registry(mode="security").scan(acts, ActionBuffer())
@@ -854,7 +859,7 @@ def _print_suppressions(supp, outcome) -> None:
     theme = get_theme()
     for f in supp.ignored_files:
         click.echo(click.style(
-            f"  {f['source'].title()} suppression file ignored: {f['reason']}.",
+            f"  {f['source'].title()} suppression file ignored: {safe_text(f['reason'])}.",
             fg=click_color(theme.color_1)))
     if hidden:
         by = {"user": 0, "project": 0}
@@ -1131,7 +1136,7 @@ def watch(
     try:
         ensure_supported_log(log)
     except UnsupportedLogFormatError as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
 
     app = MultiAgentWatchApp(
@@ -1167,7 +1172,7 @@ def _session_proc(log: Path):
         except Exception:
             composer = None
         if composer is None:
-            click.echo(f"No Cursor agent-mode conversation found in {log}", err=True)
+            click.echo(f"No Cursor agent-mode conversation found in {safe_text(log)}", err=True)
             sys.exit(1)
         from agentwatch.cursor_discovery import _synthetic_pid
 
@@ -1358,7 +1363,7 @@ def detect(json_output: bool):
             f"  {'PID':<8}{'PROGRAM':<20}{'PROVIDERS':<22}{'CONNS':>6}  {'LOCAL':<11}SUPPORTED"
         )
         for u in result.usages:
-            label = u.display_name
+            label = safe_text(u.display_name)
             name = label if len(label) <= 18 else label[:15] + "..."
             providers = ",".join(sorted(u.providers)) or "-"
             if len(providers) > 20:
@@ -1381,7 +1386,7 @@ def detect(json_output: bool):
     if result.partial:
         click.echo("  Partial scan: run as administrator/root to see all processes")
     if result.unresolved and len(result.unresolved) < all_domains:
-        click.echo(f"  Could not resolve: {', '.join(result.unresolved)}")
+        click.echo(f"  Could not resolve: {safe_text(', '.join(result.unresolved))}")
     click.echo()
 
 
@@ -1669,11 +1674,11 @@ def _print_agents_view(agents: list[AgentProcess]) -> None:
     )
 
     for a in agents:
-        project = a.project_name or "---"
+        project = safe_text(a.project_name or "---")
         if len(project) > 12:
             project = project[:9] + "..."
 
-        session = a.session_id[:8] if a.session_id else "---"
+        session = safe_text(a.session_id)[:8] if a.session_id else "---"
         mem_str = f"{a.memory_mb:.0f}MB"
 
         click.echo(
@@ -1692,7 +1697,7 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
 
     for team in team_list:
         # Team header
-        team_label = f"TEAM: {team.name}"
+        team_label = f"TEAM: {safe_text(team.name)}"
         if team.subagent_count > 0:
             team_label += f" ({team.member_count} agents, {team.subagent_count} sub)"
         click.echo(click.style(f"  {team_label}", fg="yellow", bold=True))
@@ -1711,7 +1716,7 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
                 prefix = "  " * a.depth + "├── "
                 role = click.style(f"L{a.depth}", fg="cyan")
 
-            project = a.project_name or "---"
+            project = safe_text(a.project_name or "---")
             # The cell (tree prefix + project) stays <= 12 chars: a space
             # before BRANCH at any depth; a deep prefix is cut from the left.
             if len(prefix) > 6:
@@ -1720,7 +1725,7 @@ def _print_teams_view(agents: list[AgentProcess]) -> None:
             if len(project) > max_proj_len:
                 project = project[: max_proj_len - 3] + "..."
 
-            session = a.session_id[:8] if a.session_id else "---"
+            session = safe_text(a.session_id)[:8] if a.session_id else "---"
             mem_str = f"{a.memory_mb:.0f}MB"
             proj_col = f"{prefix}{project}"
 
@@ -2005,7 +2010,7 @@ def security_scan(
         if log is None:
             _no_data("No log files found. Specify a path with --log",
                      _security_no_data_json(no_suppress) if json_output else None, note)
-        click.echo(f"Using log: {log}", err=True)
+        click.echo(f"Using log: {safe_text(log)}", err=True)
 
     # Parse logs and run only security detectors, over the whole session
     registry = create_registry(mode="security")
@@ -2015,7 +2020,7 @@ def security_scan(
         all_warnings = registry.scan(
             _kept(parse_file(log, analytics_log=analytics_log), actions), buffer)
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
 
     if len(buffer) == 0:
@@ -2058,7 +2063,7 @@ def security_scan(
         click.echo("  SECURITY SCAN RESULTS")
         click.echo("═" * 50)
         if note:
-            click.echo(click.style(f"  Fallback: {note}", fg="yellow"))
+            click.echo(click.style(f"  Fallback: {safe_text(note)}", fg="yellow"))
         click.echo()
 
         # Theme-driven, sharing security_status_from_score() with
@@ -2264,10 +2269,10 @@ def stats(
 
         ids = sorted({p.stem for p in find_session_logs(session_id)})
         if not ids:
-            click.echo(f"No session matching {session_id} found.", err=True)
-            sys.exit(1)
+            _stats_no_data(f"No session matching {session_id} found.",
+                           json_output or fmt == "json")
         if len(ids) > 1:
-            shown = ", ".join(ids[:5]) + (", ..." if len(ids) > 5 else "")
+            shown = safe_text(", ".join(ids[:5])) + (", ..." if len(ids) > 5 else "")
             raise click.UsageError(
                 f"--session {session_id} matches {len(ids)} sessions ({shown}); "
                 "give more of the id"
@@ -2277,16 +2282,13 @@ def stats(
 
     if report.message_count == 0:
         if session_id:
-            click.echo(f"Session {session_id} has no messages to count.", err=True)
+            message = f"Session {session_id} has no messages to count."
         elif all_projects:
-            click.echo("No Claude Code session logs found.", err=True)
+            message = "No Claude Code session logs found."
         else:
-            click.echo(
-                "No Claude Code session logs found for this project.\n"
-                "Run from a project directory or use --all for all projects.",
-                err=True,
-            )
-        sys.exit(1)
+            message = ("No Claude Code session logs found for this project.\n"
+                       "Run from a project directory or use --all for all projects.")
+        _stats_no_data(message, json_output or fmt == "json", report)
 
     if json_output or fmt == "json":
         click.echo(json.dumps(report.to_dict(), indent=2))
@@ -2302,6 +2304,19 @@ def stats(
             _print_trivial_list(report, show_prompts=prompts)
     else:
         _print_stats_report(report)
+
+
+def _stats_no_data(message: str, as_json: bool, report=None) -> NoReturn:
+    """Nothing to count: *message* on stderr, exit 1. As JSON, the usual keys
+    (all zero, model null) plus `error`, so a `jq` pipeline gets an object."""
+    click.echo(message, err=True)
+    if as_json:
+        from agentwatch.cc_stats import StatsReport
+
+        output = (report or StatsReport()).to_dict()
+        output.update(model=None, error=message.splitlines()[0])
+        click.echo(json.dumps(output, indent=2))
+    sys.exit(1)
 
 
 def _make_bar(fraction: float, width: int = 40) -> str:
@@ -2352,11 +2367,12 @@ def _print_blocks(json_output: bool) -> None:
     for b in blocks[-10:]:
         u = b.usage
         mark = " *" if b.is_active(now) else ""
+        models = safe_text(", ".join(short(m) for m in sorted(b.models)))
         click.echo(
             f"  {local(b.start):<17} {u.call_count:>5,} {_fmt_tokens(u.input_tokens):>10}"
             f" {_fmt_tokens(u.output_tokens):>10} {_fmt_tokens(u.cache_write_tokens):>12}"
             f" {_fmt_tokens(u.cache_read_tokens):>14} {_fmt_tokens(u.total_tokens):>14}"
-            f" {usd(u.cost_usd):>9}  {', '.join(short(m) for m in sorted(b.models))}{mark}"
+            f" {usd(u.cost_usd):>9}  {models}{mark}"
         )
     if len(blocks) > 10:
         click.echo(f"  ({len(blocks) - 10} older blocks not shown; --json lists all)")
@@ -2409,7 +2425,7 @@ def _print_stats_report(report) -> None:
     click.echo()
 
     # Session info
-    click.echo(f"  Project:  {report.project_name}")
+    click.echo(f"  Project:  {safe_text(report.project_name)}")
     click.echo(
         f"  Sessions: {report.session_count}"
         f" | Messages: {report.message_count:,}"
@@ -2505,7 +2521,7 @@ def _print_burn_report(report) -> None:
     click.echo("\u255a" + "\u2550" * 50 + "\u255d")
     click.echo()
 
-    click.echo(f"  Project:  {report.project_name}")
+    click.echo(f"  Project:  {safe_text(report.project_name)}")
     click.echo(
         f"  Sessions: {report.session_count}"
         f" | Messages: {report.message_count:,}"
@@ -2550,6 +2566,7 @@ def _print_burn_report(report) -> None:
         click.echo("  Top trivial commands:")
         times_symbol = ascii_safe("\u00d7", "x")
         for cmd, count in sorted_cmds:
+            cmd = safe_text(cmd)
             click.echo(f"    {cmd:<20} {click.style(f'{times_symbol}{count}', dim=True)}")
         click.echo()
 
@@ -2627,8 +2644,9 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
     from agentwatch.detectors.security.secret_scanner import redact_truncate
 
     for tc in calls:
-        # Redact the whole text before cutting (a cut key would not match).
-        cmd = redact_truncate(tc.command, 61)
+        # Redact the whole text before cutting (a cut key would not match),
+        # then drop control characters.
+        cmd = safe_text(redact_truncate(tc.command, 61))
         cmd_display = cmd if len(cmd) <= 60 else cmd[:57] + "..."
         click.echo(
             f"  $ {click.style(cmd_display, bold=True)}"
@@ -2636,7 +2654,7 @@ def _print_trivial_list(report, *, show_prompts: bool = False) -> None:
             f"   {_usd(tc.estimated_cost_usd)}"
         )
         if show_prompts and tc.user_prompt:
-            prompt = redact_truncate(tc.user_prompt.strip().replace("\n", " "), 81)
+            prompt = safe_text(redact_truncate(tc.user_prompt.strip().replace("\n", " "), 81))
             if len(prompt) > 80:
                 prompt = prompt[:77] + "..."
             click.echo(
@@ -2832,7 +2850,8 @@ def audit(
             for err in redact_errors:
                 click.echo(
                     click.style(
-                        f"  Failed to redact {err['log_file']}: {err['error']}",
+                        f"  Failed to redact {safe_text(err['log_file'])}: "
+                        f"{safe_text(err['error'])}",
                         fg="red",
                     )
                 )
@@ -2845,7 +2864,7 @@ def audit(
                     )
                 )
                 for b in backups:
-                    click.echo(f"    {b}")
+                    click.echo(f"    {safe_text(b)}")
                 click.echo(
                     click.style(
                         "  Delete them once you've verified the redacted logs.",
@@ -2858,7 +2877,7 @@ def audit(
             for log_name in sorted(set(skipped_active)):
                 click.echo(
                     click.style(
-                        f"  Skipped {log_name} (active session or modified in the last "
+                        f"  Skipped {safe_text(log_name)} (active session or modified in the last "
                         "few seconds). Use --force to redact.",
                         fg="yellow",
                     )
@@ -2955,7 +2974,7 @@ def _history_db():
     try:
         return connect()
     except (OSError, RuntimeError, sqlite3.Error) as e:
-        click.echo(f"Error: history DB: {e}", err=True)
+        click.echo(f"Error: history DB: {safe_text(e)}", err=True)
         sys.exit(1)
 
 
@@ -2986,14 +3005,17 @@ def history():
               help="Only logs written in the last N days")
 @click.option("--include-active", is_flag=True,
               help="Also logs written in the last 60 s (sessions still running)")
-def history_sync(days: float | None, include_active: bool):
-    """Record every agent's sessions (only new or changed logs are read)."""
+@click.option("--full", is_flag=True,
+              help="Re-read every log, changed or not (pruned ones stay out)")
+def history_sync(days: float | None, include_active: bool, full: bool):
+    """Record every agent's sessions (only new or changed logs are read,
+    unless --full)."""
     import time
 
     from agentwatch.history import sync
 
     t = time.perf_counter()
-    counts = sync(_history_db(), days=days, include_active=include_active)
+    counts = sync(_history_db(), days=days, include_active=include_active, full=full)
     click.echo(_sync_line(counts, time.perf_counter() - t))
 
 
@@ -3091,7 +3113,7 @@ def visual(port: int, no_open: bool):
     try:
         serve(port, open_browser=not no_open)
     except OSError as e:
-        click.echo(f"Error: cannot listen on 127.0.0.1:{port}: {e}", err=True)
+        click.echo(f"Error: cannot listen on 127.0.0.1:{port}: {safe_text(e)}", err=True)
         sys.exit(1)
 
 
@@ -3117,22 +3139,29 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
     if fmt == "csv" and json_output:
         raise click.UsageError("--json and --format csv conflict; pick one")
     fmt = "json" if json_output else fmt
+
+    def no_data(message: str, log_name: str | None) -> NoReturn:
+        def payload(message: str, note: str | None) -> dict:
+            data = build([], log_name or "", with_calls)
+            if log_name is None:
+                data["session"]["log"] = None
+            return {**data, "error": message}
+        _no_data(message, payload if fmt == "json" else None)
+
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
-        click.echo(f"Using log: {log}", err=True)
+            no_data("No log files found. Specify a path with --log", None)
+        click.echo(f"Using log: {safe_text(log)}", err=True)
         if note:
-            click.echo(note, err=True)
+            click.echo(safe_text(note), err=True)
     try:
         actions = list(parse_file(log))  # whole log: results merge into earlier calls
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
     if not actions:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        no_data("No actions found in log file", log.name)
     data = build(actions, log.name, with_calls)
     if fmt == "json":
         click.echo(json.dumps(data, indent=2))
@@ -3181,22 +3210,27 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
 
     from agentwatch import ledger as ledger_mod
 
+    def no_data(message: str) -> NoReturn:
+        """jsonl: one line {"schema", "error"} (never a row: it has no "kind")."""
+        click.echo(message, err=True)
+        if fmt == "jsonl":
+            click.echo(json.dumps({"schema": ledger_mod.SCHEMA, "error": message}))
+        sys.exit(EXIT_NO_DATA)
+
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
-        click.echo(f"Using log: {log}", err=True)
+            no_data("No log files found. Specify a path with --log")
+        click.echo(f"Using log: {safe_text(log)}", err=True)
         if note:
-            click.echo(note, err=True)
+            click.echo(safe_text(note), err=True)
     try:
         actions = list(parse_file(log))  # whole log: results merge into earlier calls
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
     if not actions:
-        click.echo("No actions found in log file", err=True)
-        sys.exit(EXIT_NO_DATA)
+        no_data("No actions found in log file")
     agent = _agent_name(log)
     where = ledger_mod.session_cwd(log, actions, agent)
     source = "the log" if where else None
@@ -3235,15 +3269,17 @@ def subagents(log: Path | None, show_all: bool, active_only: bool, json_output: 
     Exit codes: 0 = done (also when the session has no subagents),
     3 = no log found.
     """
-    from agentwatch.subagents import build, render, session_of
+    from agentwatch.subagents import SCHEMA, build, render, session_of
 
     if log is None:
         log, note = _default_log()
         if log is None:
-            click.echo("No log files found. Specify a path with --log", err=True)
-            sys.exit(EXIT_NO_DATA)
+            _no_data("No log files found. Specify a path with --log",
+                     (lambda message, note: {"schema": SCHEMA, "session": None, "total": 0,
+                                             "active": 0, "subagents": [], "error": message})
+                     if json_output else None)
         if note:
-            click.echo(note, err=True)
+            click.echo(safe_text(note), err=True)
     data = build(session_of(log), show_all, active_only)
     if json_output:
         click.echo(json.dumps(data, indent=2))
@@ -3498,7 +3534,7 @@ def budget_status():
                        "each tool call while a budget is set)")
         else:
             sid, spent, age = latest
-            click.echo(f"Latest session {sid[:8]} (updated {int(age // 60)}m ago): "
+            click.echo(f"Latest session {safe_text(sid)[:8]} (updated {int(age // 60)}m ago): "
                        f"about {money(spent)} of {money(settings['session'])}")
     if "block" in settings or "day" in settings:
         try:
@@ -3545,7 +3581,7 @@ def scrub(path: Path, secrets_only: bool, in_place: bool, dry_run: bool, json_ou
         r = scrub_file(path, patterns=patterns, in_place=in_place, dry_run=dry_run,
                        force=force)
     except (OSError, ValueError, UnicodeError) as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {safe_text(exc)}", err=True)
         sys.exit(2)
 
     if json_output:
@@ -3559,19 +3595,20 @@ def scrub(path: Path, secrets_only: bool, in_place: bool, dry_run: bool, json_ou
         }, indent=2))
     else:
         if dry_run:
-            click.echo(f"Would hide {r.redacted} value(s) in {r.file} (dry run, nothing written).")
+            click.echo(f"Would hide {r.redacted} value(s) in {safe_text(r.file)} "
+                       "(dry run, nothing written).")
         else:
-            click.echo(f"Hid {r.redacted} value(s) in {r.file}.")
+            click.echo(f"Hid {r.redacted} value(s) in {safe_text(r.file)}.")
         if r.output and not r.backup:
-            click.echo(f"Clean copy: {r.output}")
+            click.echo(f"Clean copy: {safe_text(r.output)}")
         if r.backup:
             click.echo(click.style(
-                f"Original (with the unhidden values) kept at {r.backup}. "
+                f"Original (with the unhidden values) kept at {safe_text(r.backup)}. "
                 "Delete it once you've checked the file.",
                 fg="yellow",
             ))
         for f in r.findings:
-            click.echo(f"  line {f['line']:>5}  {f['type']:<24} {f['preview']}")
+            click.echo(f"  line {f['line']:>5}  {f['type']:<24} {safe_text(f['preview'])}")
     sys.exit(1 if dry_run and r.redacted else 0)
 
 
@@ -3616,7 +3653,7 @@ def config_scan(json_output: bool, project: Path | None, pin: bool):
     except cb.BaselineError as exc:
         raise click.ClickException(f"could not write the config baseline: {exc}") from None
     for note in notes:
-        click.echo(note, err=True)
+        click.echo(safe_text(note), err=True)
     if json_output:
         click.echo(json.dumps(report.to_json(), indent=2))
     else:
@@ -3652,19 +3689,20 @@ def _print_config_report(report) -> None:
     for agent, files in by_agent.items():
         click.echo("  " + click.style(display_name(agent), bold=True))
         for file, findings in files.items():
-            click.echo(f"    {file}")
+            click.echo(f"    {safe_text(file)}")
             for f in findings:
                 sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity],
                                   bold=True)
-                click.echo(f"      {sev} {f.kind}  {f.location}")
-                click.echo(f"             {f.message}")
-                click.echo(click.style(f"             Why: {f.why}", dim=True))
-                click.echo(click.style(f"             Fix: {f.fix}", dim=True))
+                click.echo(f"      {sev} {f.kind}  {safe_text(f.location)}")
+                click.echo(f"             {safe_text(f.message)}")
+                click.echo(click.style(f"             Why: {safe_text(f.why)}", dim=True))
+                click.echo(click.style(f"             Fix: {safe_text(f.fix)}", dim=True))
         click.echo()
     if report.baseline is not None:
         _print_drift(report.baseline, drift)
     for skip in report.skipped:
-        click.echo(click.style(f"  Skipped {skip['file']}: {skip['reason']}", dim=True))
+        click.echo(click.style(f"  Skipped {safe_text(skip['file'])}: {safe_text(skip['reason'])}",
+                               dim=True))
     if report.skipped:
         click.echo()
     s = report.summary()
@@ -3692,9 +3730,9 @@ def _print_drift(baseline: dict, drift: list) -> None:
         click.echo(click.style("    Nothing changed.", fg="green"))
     for f in drift:
         sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity], bold=True)
-        click.echo(f"    {sev} {f.kind}  {f.file}")
-        click.echo(f"           {f.message}")
-        click.echo(click.style(f"           Fix: {f.fix}", dim=True))
+        click.echo(f"    {sev} {f.kind}  {safe_text(f.file)}")
+        click.echo(f"           {safe_text(f.message)}")
+        click.echo(click.style(f"           Fix: {safe_text(f.fix)}", dim=True))
     click.echo()
 
 
@@ -3748,19 +3786,19 @@ def _print_audit_report(
 
         for f in group:
             click.echo(
-                f"     {click.style(f.secret_type, bold=True)}"
-                f" in {f.channel}"
+                f"     {click.style(safe_text(f.secret_type), bold=True)}"
+                f" in {safe_text(f.channel)}"
             )
             parts = []
             if f.file_path:
-                parts.append(f"File: {f.file_path}")
-            parts.append(f"Match: {f.matched_prefix}")
+                parts.append(f"File: {safe_text(f.file_path)}")
+            parts.append(f"Match: {safe_text(f.matched_prefix)}")
             click.echo(f"        {' | '.join(parts)}")
 
             # Log line with active session annotation
-            log_line = f"        Log: {f.log_file}"
+            log_line = f"        Log: {safe_text(f.log_file)}"
             if f.session_id:
-                log_line += f" | Session: {f.session_id[:8]}"
+                log_line += f" | Session: {safe_text(f.session_id)[:8]}"
             if f.impact and f.impact.is_active_session:
                 log_line += click.style(
                     f" (ACTIVE SESSION pid={f.impact.active_pid})",
@@ -3773,7 +3811,7 @@ def _print_audit_report(
             if f.impact and f.impact.still_in_source:
                 click.echo(
                     click.style(
-                        f"        Still in source: {f.file_path}:{f.impact.source_line}",
+                        f"        Still in source: {safe_text(f.file_path)}:{f.impact.source_line}",
                         fg="yellow",
                     )
                 )
@@ -3782,7 +3820,7 @@ def _print_audit_report(
             if f.impact and f.impact.env_var_matches:
                 click.echo(
                     click.style(
-                        f"        In env: {', '.join(f.impact.env_var_matches)}",
+                        f"        In env: {safe_text(', '.join(f.impact.env_var_matches))}",
                         fg="yellow",
                     )
                 )

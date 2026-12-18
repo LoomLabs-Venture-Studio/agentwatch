@@ -1,10 +1,10 @@
 {
   "name": "agentwatch",
   "version": "0.2.2",
-  "description": "Coach: tells Claude when it is looping, thrashing, stuck or in an error spiral, using agentwatch's health detectors. Plus the agentwatch-scrub skill. Needs `agentwatch` on PATH (pipx install agentwatch-monitor).",
+  "description": "Coach: tells Claude when it is looping, thrashing, stuck or in an error spiral, using agentwatch's health detectors. Command guard: asks before catastrophic commands (rm -rf ~, git push --force, curl | sh, ...) and secrets reads (`agentwatch guard off`). Loop breaker: blocks one repeat of a HIGH loop. Spend caps: asks or blocks over a cap set with `agentwatch budget set`. Attention alerts: desktop or webhook alert when the session needs you or has finished, after `agentwatch notify on`. Says once a day when `agentwatch` is not on PATH. Plus the agentwatch-scrub skill. Needs `agentwatch` on PATH (pipx install agentwatch-monitor).",
   "author": { "name": "LoomLabs" },
   "homepage": "https://github.com/LoomLabs-Venture-Studio/agentwatch",
   "repository": "https://github.com/LoomLabs-Venture-Studio/agentwatch",
   "license": "MIT",
-  "keywords": ["monitoring", "health", "agents", "coach"]
+  "keywords": ["monitoring", "health", "agents", "coach", "security", "guard", "budget", "notifications"]
 }
