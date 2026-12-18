@@ -8,6 +8,12 @@ numbers refer to the GitHub repository.
 
 ### Added
 
+- `monitor_tamper` security finding (medium, risk class: at risk alone, never
+  compromised): the agent ran `agentwatch|agentguard guard off`, `budget off|set`,
+  `notify on|off` or `hook`, or wrote or deleted agentwatch's state files (the command
+  guard's own verdict, read without data heredoc bodies; a file tool's path). In
+  `security-scan`, `check --security`, `watch --security` and `list-detectors` (40 checks,
+  24 security).
 - Context window fill and git branch per session (`session_info.py`). `ps` has CTX
   (latest call's context / the model's window; theme warn from 80%, critical from 95%; `>100%`
   when a call outgrew the window (`100+` in `watch-all`; `percent` stays clamped at 100); `-`
@@ -94,6 +100,49 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The command guard did not normalise paths: Read of `~/.ssh/./id_rsa`, `.ssh//id_rsa`,
+  `.ssh/x/../id_rsa`, `.aws/./credentials` and a content-mode Grep of `~/.ssh/.` were
+  allowed. A path is now matched both as written and normalised (`posixpath.normpath`), so
+  every path that asked before still asks with the same label.
+- The agent could turn off agentwatch's own controls with no prompt:
+  `agentwatch budget off`, `budget set --session 999`, `notify off`, `notify on --webhook
+  URL`, or a write to or delete of the budget, notify or guard settings or its own coach
+  state files (zeroing the recorded spend). The hook's command guard now asks (fixed reason
+  "this changes agentwatch's own safety settings") before Bash runs `agentwatch|agentguard
+  budget off|set`, `notify on|off` or `hook` (not with `-h`/`--help`), by any path to the
+  binary, through `python -m`, `uvx`, `pipx run`, `npx`, `xargs`, `bash -c`, `sudo`, ... as
+  for `guard off`, or with the program name built at run time (`$(which agentwatch)`, a
+  backtick, `$x`) when the command names agentwatch; and before Write/Edit/MultiEdit/
+  NotebookEdit of, or a Bash `>`/`>>`/`&>`, `rm`, `unlink`, `rmdir`, `shred`, `mv`, `tee`,
+  `truncate`, `chmod`/`chown`, `cp`/`install`/`ln`/`rsync` onto, `sed -i` or `dd of=` of,
+  a path in agentwatch's state (`<cache>/agentwatch/coach`, `$CLAUDE_PLUGIN_DATA/coach`,
+  `plugins/data/agentwatch*/coach`; deleting `~/.cache/agentwatch` or the plugin's data dir
+  too; relative paths read against the hook payload's cwd). `install`, `ln -sf`, `dd of=`,
+  `rm` and `truncate` of the guard file now ask as turning the guard off. `budget status`,
+  `notify status`, `guard status`, `check` and reading the files stay allowed. A spend-cap
+  block now says "Stop and ask the user to raise or remove the cap." instead of naming the
+  commands. Not caught (guard.py docs, README): writes by other programs or languages
+  (`python -c`), `cd` then a relative path, names built from variables set elsewhere.
+- More forms of changing agentwatch's controls now ask: a leading `$XDG_CACHE_HOME`,
+  `$XDG_CONFIG_HOME`, `$LOCALAPPDATA`, `$APPDATA`, `$CLAUDE_PLUGIN_DATA` or `$HOME` (also
+  `${X}`, `%X%`, `$env:X`) is read from the hook's own environment; a recursive delete or a
+  move of any dir above a protected one (`rm -rf ~/.cache`, `rm -rf ~/.config`); a glob that
+  could match one (`rm ~/.cache/agentwatch/c*/budget`, `rm -rf ~/.cache/*`); `find DIR -delete`
+  or `-exec` of a writer; Windows `del`, `erase`, `rd /s`, `Remove-Item`, `Set-Content`,
+  `Add-Content`, `Out-File`, `Copy-Item`, `Move-Item` and friends, also with unquoted
+  backslash paths; and commands run through `chronic`, `poetry|hatch|pdm|uv run`, `watch`,
+  `parallel` and `find -exec`. `agentwatch budget|notify|hook ... --help` no longer asks.
+  Operands that cannot name a protected path are not read, so `rm` with 10k operands is
+  back to ~0.05 s.
+- The agent could also hide any finding (`monitor_tamper` too) by writing agentwatch's
+  suppression files. The guard now asks (same fixed reason, which now names finding
+  suppressions) on a write to or delete of `<config>/agentwatch/ignore.toml`
+  (`$XDG_CONFIG_HOME`, `~/.config`, `%APPDATA%`) or `<project>/.agentwatch/ignore.toml`, by
+  Bash or a file tool, and on deleting or copying onto `.agentwatch` or
+  `~/.config/agentwatch`. Reading them stays allowed. Such a write is a `monitor_tamper`
+  finding too.
+- A Grep in content mode with a glob of a dot and only wildcards (`.*`, `.?*`, `.[!.]*`)
+  was allowed while `.e?v` asked; it names every dotfile (.env, .netrc, ...) and now asks.
 - `watch` / `watch-all` detail and Selected strip: the blended score's row and the detail
   title say `overall` (were `health`), and for a log with no agent actions they show `-`
   while the Efficiency and Context Health bars stay at "waiting for data" instead of 100%

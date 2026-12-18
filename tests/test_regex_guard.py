@@ -15,7 +15,10 @@ guard decides exactly as develop did.
   heredocs, $( ), backticks, $'...', printf formats, long words, Unicode case
   partners), on both engines. Both clocks are raised so time never decides;
   no difference is allowed, and above all no command develop asked about is
-  allowed.
+  allowed. One exception, added on purpose (the self-tamper fix): a command
+  that names agentwatch or agentguard and now asks with "guard_off" or
+  "controls" (agentwatch's own controls and state files, _control /
+  is_state_path) where develop allowed it.
 
 AGENTWATCH_SLOW_TESTS=1 runs the differential on 4x the fuzzed commands.
 """
@@ -134,7 +137,10 @@ def test_every_guard_pattern_is_frozen():
     held = {n for n, v in vars(guard).items()
             if isinstance(v, (re.Pattern, _regex.LinearPattern))}
     held |= {f"_ESCAPE[{k}]" for k in guard._ESCAPE}
-    assert held == set(frozen.GUARD_PATTERNS)
+    assert held == set(frozen.GUARD_PATTERNS) | set(frozen.GUARD_ADDED)
+    for name, (pat, flags) in frozen.GUARD_ADDED.items():  # not develop's: held as written
+        new = guard_attr(guard, name)
+        assert (new.pattern, new.flags & ~re.UNICODE) == (pat, flags), name
     for name, (pat, flags) in frozen.GUARD_PATTERNS.items():
         new = guard_attr(guard, name)
         same = (new.pattern, new.flags & ~re.UNICODE) == (pat, flags)
@@ -365,9 +371,12 @@ def test_decisions_match_develop(engine, no_clock):
                 filler * 8 + "agentwatch " + "z" * 600 + " guard off " + "y" * 3000:
                 guard.REASONS["guard_off"]}
     assert set(expected) <= set(commands)
+    controls = (guard.REASONS["guard_off"], guard.REASONS["controls"])
     for cmd in commands:
         old, new = develop.check_command(cmd), guard.check_command(cmd)
         asked += old is not None
+        if old is None and new in controls and guard._AW_RAW.search(cmd):
+            continue  # an agentwatch control change: asks since the self-tamper fix
         if old != new and not (old is None and new == expected.get(cmd)):
             diffs.append((cmd[:100], old, new))
             if old is not None and new is None:

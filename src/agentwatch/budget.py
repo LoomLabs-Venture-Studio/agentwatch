@@ -297,8 +297,7 @@ def pre_tool_use(settings_text: str, payload: dict, session_id: str) -> str | No
         if settings["action"] == "deny":
             return _decision("deny", (
                 f"agentwatch blocked this call: {what} (cap {money(cap)}, an estimate at "
-                "list price). Stop and tell the user; they can raise the cap with "
-                "`agentwatch budget set` or remove it with `agentwatch budget off`."))
+                "list price). Stop and ask the user to raise or remove the cap."))
         step = int((spent / cap - 1) / STEP)
         old = acked.get(name)
         if (isinstance(old, list) and len(old) == 2 and old[0] == scope

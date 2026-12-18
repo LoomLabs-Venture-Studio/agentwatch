@@ -97,6 +97,16 @@ in Claude Code once a day (where `sh` is available: macOS, Linux, Git Bash on
 Windows). `agentwatch guard status` shows whether the plugin
 looks installed.
 
+The guard also asks before the agent changes agentwatch's own controls:
+`agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
+run through Bash, or a write to or delete of agentwatch's settings and state
+files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
+plugin's data dir) or its suppression files (`~/.config/agentwatch/ignore.toml`,
+`<project>/.agentwatch/ignore.toml`). Run those commands yourself, in a terminal. The guard is a
+seatbelt, not a sandbox: an agent that wants to get around it can (a
+`python -c` write, a program name built at run time). Use Claude Code
+permissions or a sandbox to contain an agent.
+
 `agentwatch notify on` adds an alert (desktop, plus a Slack-style webhook with
 `--webhook URL`) when a session needs your permission or input, or has
 finished; `agentwatch notify off` turns it off.
@@ -164,7 +174,7 @@ from checks for leaked keys, prompt injection, dangerous commands and data
 sent somewhere unexpected. Only a high or critical finding can make a session
 compromised; low and medium findings alone stop at at risk. Destructive or
 access findings (`rm -rf`, `sudo`, `chmod`, credential file reads, `curl ... |
-sh`) alone also stop at at risk; compromised needs a leak, injection or exfiltration finding of
+sh`, the agent running `agentwatch budget off`) alone also stop at at risk; compromised needs a leak, injection or exfiltration finding of
 medium or above too. Reverse shells, listeners, log wiping and disabling
 security can still make a session compromised on their own. All checks are plain rules, not AI: free to run and the
 same answer every time.

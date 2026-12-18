@@ -150,7 +150,11 @@ def test_deny_mode_blocks_every_call(tmp_path):
         out = _out(_pre(tool_id))
         assert out["permissionDecision"] == "deny"
         assert "about $6.00 (cap $5.00" in out["permissionDecisionReason"]
-        assert "agentwatch budget set" in out["permissionDecisionReason"]
+        # Addressed to the user, fixed text: it never tells the agent how to lift
+        # the cap (the guard asks before `budget set|off`).
+        assert out["permissionDecisionReason"].endswith(
+            "Stop and ask the user to raise or remove the cap.")
+        assert "agentwatch budget" not in out["permissionDecisionReason"]
 
 
 def test_80_percent_advisory_once_per_cap(tmp_path):
