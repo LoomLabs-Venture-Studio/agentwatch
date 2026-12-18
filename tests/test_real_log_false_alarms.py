@@ -66,6 +66,7 @@ _VALUES = [
     # QA #317 round 2: a literal fed to a prompt, and a value glued with `.`.
     'read -rsp "Password: " PW <<< "x9f!Qz7#kk"; echo ok',
     'echo "password=".x9fQz7kk9"" > f',
+    'password = "{x9fQz7kk9}"',
 ]
 
 

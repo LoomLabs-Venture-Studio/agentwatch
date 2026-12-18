@@ -1290,7 +1290,8 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>")
 # lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
 # reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
 # (only a bare `${NAME}` is), and `$(echo ...)` / `$(printf ...)`, which
-# print a literal (_PRINTS).
+# print a literal (_PRINTS), and `{...}` holding a digit (`{x9fQz7kk9}`; a
+# format field is a name: `{password}`, `{db.password}`).
 _PASSWORD_REFERENCE_RE = compile_linear(
     r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}|\{[\w.\[\]-]*\}"
     r"|%\([\w.-]+\)[a-z]"
@@ -1322,6 +1323,8 @@ def _reference(value: str) -> bool:
     if value.startswith("$("):
         words = value[2:].split(None, 1)
         return not (words and words[0].rstrip(")") in _PRINTS)
+    if value[0] == "{" and value[1] != "{" and any(c.isdigit() for c in value):
+        return False  # `{x9fQz7kk9}`: a placeholder names a field, not a digit string
     return True
 
 
