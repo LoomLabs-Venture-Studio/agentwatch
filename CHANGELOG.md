@@ -160,8 +160,10 @@ numbers refer to the GitHub repository.
   keywords); every curl / wget may only take listed options (no `-K`, `-x`, `-d`, `-i`,
   `--url`, ...) and name only loopback URLs (no `@`, no second URL inside); every `curl` /
   `wget` / `nc` word in the text must be one of those calls; and no earlier action in the
-  session may have written a `.curlrc` / `.wgetrc` or the hosts file or set up a forward
-  (`ssh -L/-R/-D`, `*Forward`, socat, nc, `port-forward`, ...). Anything else keeps the
+  session may have written a `.curlrc` / `.wgetrc`, the hosts file or a file under `.ssh`,
+  run `ssh` at all (its config can forward), published a container port (`docker run -p`)
+  or set up a forwarder (socat, nc, `port-forward`, ...). A relay the agent wrote itself
+  and started earlier (`node relay.js &`) is not seen. Anything else keeps the
   finding (`npm run dev & sleep 2; curl localhost` and `sleep 5; cat log; curl localhost`
   still fire). `repeated_beacon` skips loopback hosts only in a session with no such
   forward or config.

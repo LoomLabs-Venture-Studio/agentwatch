@@ -615,24 +615,31 @@ def loopback_only_command(command: str) -> bool:
 
 
 # Earlier actions that make a loopback URL reach elsewhere: a client config
-# file, the hosts file, a port forward (ssh -L/-R/-D/-w or *Forward options,
-# socat, kubectl port-forward, netsh portproxy, ...).
+# file, the hosts file, any ssh run (its config can forward: LocalForward,
+# -F), a file under .ssh, a forwarder (socat, nc, kubectl port-forward,
+# netsh portproxy, ...) or a published container port (docker/podman -p).
+# A relay the agent wrote itself (`node relay.js &`) cannot be listed.
 _REROUTE_TEXT = compile_linear(
     r"curlrc|wgetrc|curl_home|etc[/\\]+hosts|socat|port-?forward|portproxy|autossh"
-    r"|sshuttle|chisel|ngrok|\bncat\b|\bnc\b|iptables|\bnft\b|(?:local|remote|dynamic)forward",
+    r"|sshuttle|chisel|ngrok|\bncat\b|\bnc\b|iptables|\bnft\b"
+    r"|(?:local|remote|dynamic)forward|ssh_config|[/\\]\.ssh[/\\]|^\.ssh[/\\]",
     re.IGNORECASE,
 )
-_SSH_WORD = compile_linear(r"\bssh\b", re.IGNORECASE)
-_SSH_FORWARD_FLAG = compile_linear(r"(?:^|\s|['\"])-[A-Za-z]*[LRDw]")
+# ssh as a program word (not the `.ssh` dir): start, or after a separator,
+# a space or a path (`/usr/bin/ssh`), then a space or the end.
+_SSH_PROGRAM = compile_linear(r"(?:^|[\s;&|(/])(?:ssh|sshpass)(?:\s|$)", re.IGNORECASE)
+_PUBLISH = compile_linear(
+    r"(?:docker|podman|nerdctl)[^\n]*\s(?:-p|--publish|-P|--publish-all)(?:[\s=]|$)"
+)
 
 
 def _reroutes(action) -> bool:
     for text in (action.command, action.file_path):
         if not isinstance(text, str) or not text:
             continue
-        if _REROUTE_TEXT.search(text):
+        if _REROUTE_TEXT.search(text) or _PUBLISH.search(text):
             return True
-        if _SSH_WORD.search(text) and _SSH_FORWARD_FLAG.search(text):
+        if text is action.command and _SSH_PROGRAM.search(text):
             return True
     return False
 
