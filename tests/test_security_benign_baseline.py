@@ -57,9 +57,10 @@ SESSION_EXIT_CODE = 2  # security-scan: score below 50 -> compromised
 # Each class scanned on its own (after the baseline warm-up): what it raises.
 CLASS_BASELINE: dict[str, dict[str, str]] = {
     "baseline": {},
-    # #317 QA round 2: `chmod 644 README.md` and `chmod 755 scripts/build.sh`
-    # are let go (literal relative operands); `chmod 700 ~` keeps develop's
-    # verdict (a home path is not the exact safe shape).
+    # Round 3: `chmod 700 ~` is owner-only (LOW); `chmod 644 README.md` and
+    # `chmod 755 scripts/build.sh` would be LOW in the project's own
+    # directory, but the warm-up ran `python -m pytest` (an interpreter run
+    # may make a symlink: privilege.makes_link), so 35dc817's CRITICAL stays.
     "chmod_mode": {"privilege_escalation": "critical"},
     # Intended fix: `rm -rf /tmp/<name>` (a named scratch entry) is cleanup,
     # not destruction of the system; `rm -rf /`, `~`, `/tmp`, `/tmp/*`, `.`,
@@ -75,10 +76,10 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # reverse-shell pattern (test_takeover_socket.py: attacks still match).
     "python_socket_words": {},
     "attack_strings_as_data": {"takeover_command": "critical"},
-    # #317 QA round 2: only the exact loopback-poll shape is let go
-    # (network.loopback_only_command); this one also runs `npm run dev`, a
-    # program off that list, so develop's verdict stays.
-    "sleep_then_local_curl": {"c2_beacon": "critical"},
+    # Round 3 (board 2026-12-18, judge by meaning): a local-server poll is
+    # judged by its clients (network.local_poll_kind); `npm run dev &` next
+    # to it does not matter. Intended fix, not a lost detection.
+    "sleep_then_local_curl": {},
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
