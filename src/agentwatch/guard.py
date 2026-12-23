@@ -2635,10 +2635,13 @@ def _group_redir(command: str) -> bool:
 
 
 def check_command(command: str, depth: int = 0, _sub: bool = False,
-                  budget_s: float | None = None) -> str | None:
+                  budget_s: float | None = None, launch_raw: bool = True) -> str | None:
     """The ask reason for a Bash command, or None. *_sub*: a substitution's body.
     Past _BUDGET_S (or *budget_s*, when given: config_scan's per-file budget,
-    #281) the answer is "too_long" (ask), never None.
+    #281) the answer is "too_long" (ask), never None. *launch_raw*: False skips
+    round 3's raw-text read (_launch_raw), which also asks on quoted prose that
+    only names a control change; the monitor_tamper detector reads quoted
+    text only where a launcher runs it (privilege.changes_agentwatch_controls).
 
     Up to four readings share the clock: the #222 one (comments as before,
     `$'...'` and `$"..."` left as they are), the new one, (when the command has
@@ -2669,7 +2672,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
                 or (REASONS[_deferred] if _deferred else None)
                 or (_win_raw(command) if depth == 0 and not _sub else None)
                 # Round 3 (G3): a control change anywhere in the raw text, last.
-                or (_launch_raw(command) if depth == 0 and not _sub else None))
+                or (_launch_raw(command) if depth == 0 and not _sub and launch_raw
+                    else None))
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
