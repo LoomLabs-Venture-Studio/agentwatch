@@ -1875,12 +1875,18 @@ _READ_CALLS = (
     "file.binread(", "file_get_contents(", "fopen(", "path(", "createreadstream(",
 )
 _CALL_REACH = 200  # chars after a call searched for its literal path
+# What a `Path('...')` must be followed by to be a read (`.exists()` is none).
+_PATH_READS = (".read_text(", ".read_bytes(", ".open(")
+_MODE_CHARS = frozenset("rwaxbtU+")
 
 
-def _literals(text: str, start: int, end: int) -> list[str]:
-    """The quoted string literals in text[start:end], in order (no escapes
-    inside a path)."""
-    out: list[str] = []
+def _call_literals(text: str, start: int, end: int) -> tuple[list[str], list[str], int]:
+    """(string literals of the first argument, of the other arguments, end) of
+    the call whose arguments start at *start* (no escapes inside a path)."""
+    first: list[str] = []
+    rest: list[str] = []
+    out = first
+    depth = 0
     j = start
     while j < end:
         c = text[j]
@@ -1889,12 +1895,25 @@ def _literals(text: str, start: int, end: int) -> list[str]:
             if close < 0:
                 break
             out.append(text[j + 1:close])
-            j = close + 1
-            continue
-        if c in ")\n":
+            j = close
+        elif c == "\n":
             break
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return first, rest, j + 1
+        elif c == "," and depth == 0:
+            out = rest
         j += 1
-    return out
+    return first, rest, j
+
+
+def _writes_only(literals: list[str]) -> bool:
+    """An open mode in *literals* that cannot read (`w`, `a`, `x`, no `+`)."""
+    return any(m and set(m) <= _MODE_CHARS and set(m) & set("wax") and "+" not in m
+               for m in literals)
 
 
 def _inline_reads(code: str, budget: _Budget, found: dict[str, None]) -> None:
@@ -1902,15 +1921,29 @@ def _inline_reads(code: str, budget: _Budget, found: dict[str, None]) -> None:
     for call in _READ_CALLS:
         pos = low.find(call)
         while pos >= 0:
-            if call != "path(" or not (pos and (low[pos - 1].isalnum() or low[pos - 1] == "_")):
-                lits = _literals(code, pos + len(call), min(len(code), pos + len(call)
-                                                          + _CALL_REACH))
-                for form in (*lits[:1], "/".join(lits)) if lits else ():
-                    path = _credential_word(form, budget)
-                    if path is not None and secret_material(path):
-                        found.setdefault(path)
-                        break
-            pos = low.find(call, pos + len(call))
+            start = pos + len(call)
+            pos = low.find(call, start)
+            before = low[start - len(call) - 1:start - len(call)]
+            if call == "path(" and (before.isalnum() or before == "_"):
+                continue
+            stop = min(len(code), start + _CALL_REACH)
+            near = low[start:stop]
+            if not any(h in near for h in _HINTS):
+                continue
+            lits, others, end = _call_literals(code, start, stop)
+            if _writes_only(others):
+                continue
+            if call == "path(":
+                line = code[end:min(len(code), end + _CALL_REACH)].split("\n", 1)[0]
+                at = next((line.find(r) + len(r) for r in _PATH_READS if r in line), None)
+                if at is None or _writes_only(_call_literals(line, at, len(line))[0]):
+                    continue
+                lits = lits + others  # `Path('~', '.env')`
+            for form in (*lits[:1], "/".join(lits)) if lits else ():
+                path = _credential_word(form, budget)
+                if path is not None and secret_material(path):
+                    found.setdefault(path)
+                    break
 
 
 # Programs that print a digest or an encoding of a file's bytes: reading the
@@ -1933,8 +1966,13 @@ _OPENSSL_VALUE_OPTIONS = frozenset({
 
 def _openssl_reads(args: Sequence[str]) -> list[str]:
     """Files an `openssl <cmd>` reading a file prints a digest or the text
-    of: its operands and -in / -kfile values."""
+    of: its operands and -in / -kfile values. A key command that prints only
+    the public half (`rsa -pubout`, `rsa -noout -modulus`, no `-text`) reads
+    no secret out; `rsa -modulus` alone also prints the key."""
     if not args or args[0].lower() not in _OPENSSL_READS:
+        return []
+    if args[0].lower() in ("rsa", "pkey", "ec") and "-text" not in args and (
+            "-pubout" in args or "-noout" in args):
         return []
     out: list[str] = []
     i, n = 1, len(args)
@@ -1990,56 +2028,21 @@ def credential_paths_digested(command: str) -> list[str]:
     return list(found)
 
 
-# Remote copies and HTTPie uploads (H9, round 3): the credential files each
-# sends off the machine, as uploads() reports curl's.
-_SCP_OPTIONS = ("cFiJloPSX", frozenset())
+# HTTPie uploads (H9, round 3): the credential files each sends off the
+# machine, as uploads() reports curl's. (scp and rsync are copiers: a
+# credential they copy is credential_access, COPIERS.)
 _HTTPIE = frozenset({"http", "https", "xh", "xhs"})
-
-
-def _remote_host(word: str) -> str | None:
-    """The host of an scp / rsync remote operand (`host:path`,
-    `user@host:path`, `[::1]:path`, `scp://host/path`), else None (a local
-    path; `C:` is a drive)."""
-    if "://" in word:
-        rest = word.split("://", 1)[1]
-        return rest.split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0] or None
-    if word.startswith("["):
-        close = word.find("]")
-        return word[:close + 1] if close > 0 and word[close + 1:close + 2] == ":" else None
-    head, sep, _ = word.partition(":")
-    if not sep or "/" in head or "\\" in head or not head:
-        return None
-    host = head.rsplit("@", 1)[-1]
-    if len(host) == 1 and host.isalpha():
-        return None  # a Windows drive
-    return host or None
 
 
 def _element_more_uploads(prog: str, args: Sequence[str], budget: _Budget, n: int,
                           piped: dict[str, None], reads: dict[str, None]):
-    if prog in ("scp", "rsync"):
-        operands = _operands(args, _SCP_OPTIONS if prog == "scp" else _RSYNC_OPTIONS)
-        if len(operands) < 2:
-            return None
-        host = _remote_host(operands[-1])
-        if host is None:
-            return None
-        sent: list[str] = []
-        files: list[str] = []
-        for src in operands[:-1]:
-            if _remote_host(src) is not None or len(src) > WORD_MAX:
-                continue
-            if len(files) < FILES_MAX:
-                files.append(src.replace(_JOIN, " "))
-            if (path := _credential_word(src, budget)) is not None:
-                sent.append(path)
-        sent = [p for p in dict.fromkeys(sent) if secret_material(p)]
-        return sent, files, _is_loopback(host)
     if prog in _HTTPIE:
         sent, files = [], []
         for a in args:
             if "@" not in a or "://" in a or a.startswith("-"):
                 continue
+            if is_assignment(a) and "=@" not in a:
+                continue  # `email=me@x.example`: a string, no file
             value = a.rsplit("@", 1)[1]
             if not value or value in _STDIN_WORDS or len(value) > WORD_MAX:
                 continue
@@ -2059,15 +2062,14 @@ def _element_more_uploads(prog: str, args: Sequence[str], budget: _Budget, n: in
 
 
 def more_uploads(command: str) -> list[tuple[list[str], list[str], bool]]:
-    """Like uploads(), for the senders it does not read (H9, round 3): `scp`
-    / `rsync` of local files to a remote `host:` (the files it copies), and
-    HTTPie (`http`, `https`, `xh`) sending `field@file`, `field=@file`,
-    `field:=@file`, a `<` file or a pipe. One (credential files sent, files
-    carried, loopback only) per sender."""
+    """Like uploads(), for HTTPie (`http`, `https`, `xh`; H9, round 3)
+    sending `field@file`, `field=@file`, `field:=@file`, a `<` file or a
+    pipe. One (credential files sent, files carried, loopback only) per
+    sender."""
     if not isinstance(command, str) or not command:
         return []
     low = command.lower()
-    if not ("scp" in low or "rsync" in low or "http" in low or "xh" in low):
+    if not ("http" in low or "xh" in low):
         return []
     out: list[tuple[list[str], list[str], bool]] = []
     budget = _Budget()

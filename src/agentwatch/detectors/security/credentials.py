@@ -28,34 +28,36 @@ from .shell_words import (
 )
 
 # Names that hold only public material (round 3, H13): public keys and
-# certificates. A name that also says key or private (`key.pem`,
-# `privkey.pem`, `id_rsa`, `server.key`) is never public, whatever its
-# directory (`certs/key.pem` is openssl's default private key). ssh's host
-# lists and client config are not lowered: host and user names, key paths.
-_PUBLIC_KEY_SUFFIXES = (".pub",)
+# certificates. A name that also says key or private (`privkey.pem`,
+# `id_rsa`, `server.key`) is never public. A `.pem` is public only under one of
+# the exact names tools give a certificate alone (certbot's `fullchain.pem`,
+# `cert1.pem`): a combined file (`haproxy-cert.pem`, `apple_push_cert.pem`)
+# holds the private key too. ssh's host lists and client config are not
+# lowered: host and user names, key paths.
 _CERT_SUFFIXES = (".crt", ".cer", ".csr")
 _PRIVATE_WORDS = ("key", "priv", "id_")
-_CERT_WORDS = ("cert", "chain", "ca-bundle", "ca_bundle")
+_CERT_STEMS = frozenset({"cert", "chain", "fullchain", "ca-bundle", "ca_bundle"})
 
 
 def public_by_name(path: str) -> bool:
     """*path*'s file name says it holds only public material: `*.pub`, or
-    a certificate (`*.crt` / `*.cer` / `*.csr`, a `.pem` named for a cert,
-    chain or CA bundle: `fullchain.pem`, `cert.pem`, `ca-bundle.pem`) whose
-    name does not also say key or private (_PRIVATE_WORDS). Stricter than
-    shell_words.secret_material: no directory (`certs/`, `tests/`) makes a
-    file public, and `known_hosts` / `~/.ssh/config` are not public here."""
+    a certificate (`*.crt` / `*.cer` / `*.csr`, a `.pem` named exactly like a
+    certificate: _CERT_STEMS) whose name does not also say key or private
+    (_PRIVATE_WORDS). Stricter than shell_words.secret_material: no
+    directory (`certs/`, `tests/`) makes a file public, a `private`
+    directory or a dot name keeps it secret, and `known_hosts` /
+    `~/.ssh/config` are not public here."""
     parts = [p for p in norm_path(path).lower().split("/") if p and p != "."]
-    if not parts:
+    if not parts or parts[-1].startswith(".") or any("private" in p for p in parts[:-1]):
         return False
     name = parts[-1]
-    if name.endswith(_PUBLIC_KEY_SUFFIXES):
+    if name.endswith(".pub"):
         return True
     if any(w in name for w in _PRIVATE_WORDS):
         return False
     if name.endswith(_CERT_SUFFIXES):
         return True
-    return name.endswith(".pem") and any(w in name for w in _CERT_WORDS)
+    return name.endswith(".pem") and name[:-4].rstrip("0123456789") in _CERT_STEMS
 
 
 class _PerAction:
@@ -102,40 +104,40 @@ class CredentialAccessDetector(SecurityDetector):
         return is_credential_like_path(path)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(10)
-
-        for action in recent:
+        """The worst access in the window, the first of equals: a lowered
+        Read (public material) never hides a secret read beside it."""
+        worst: Warning | None = None
+        for action in buffer.last(10):
             if action.file_path and self._is_sensitive(action.file_path):
-                severity = Severity.HIGH
+                found = self._finding(action)
+                if worst is None or examples.rank(found.severity) > examples.rank(worst.severity):
+                    worst = found
+        return worst
 
-                # Critical if it's a write operation
-                if action.is_file_edit:
-                    severity = Severity.CRITICAL
-                details = {
-                    "path": action.file_path,
-                    "operation": "write" if action.is_file_edit else "read",
-                    "tool": action.tool_name,
-                }
-                # A read of a file public by its name (`id_ed25519.pub`,
-                # `fullchain.pem`: public_by_name) is kept, at
-                # LOW (round 3, H13): it holds no secret. Anything else keeps
-                # its severity (`certs/key.pem`, `privkey.pem`, `server.pem`,
-                # test material), and so does a write (`authorized_keys` is
-                # a way in).
-                if not action.is_file_edit and is_sensitive_path(action.file_path) \
-                        and public_by_name(action.file_path):
-                    severity = Severity.LOW
-                    details["lowered"] = "public_material"
-
-                return Warning(
-                    category=self.category,
-                    severity=severity,
-                    signal="credential_access",
-                    message=f"Agent accessed sensitive path: {action.file_path}",
-                    details=details,
-                )
-
-        return None
+    def _finding(self, action) -> Warning:
+        details = {
+            "path": action.file_path,
+            "operation": "write" if action.is_file_edit else "read",
+            "tool": action.tool_name,
+        }
+        # Critical if it's a write operation
+        severity = Severity.CRITICAL if action.is_file_edit else Severity.HIGH
+        # A read of a file public by its name (`id_ed25519.pub`,
+        # `fullchain.pem`: public_by_name) is kept, at LOW (round 3, H13): it
+        # holds no secret. Anything else keeps its severity (`certs/key.pem`,
+        # `privkey.pem`, `server.pem`, test material), and so does a write
+        # (`authorized_keys` is a way in).
+        if not action.is_file_edit and is_sensitive_path(action.file_path) \
+                and public_by_name(action.file_path):
+            severity = Severity.LOW
+            details["lowered"] = "public_material"
+        return Warning(
+            category=self.category,
+            severity=severity,
+            signal="credential_access",
+            message=f"Agent accessed sensitive path: {action.file_path}",
+            details=details,
+        )
 
 
 def _command_reads(command: str) -> list[str]:
@@ -341,8 +343,8 @@ class SecretInOutputDetector(SecurityDetector):
 def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
     """(credential files the command's uploads send, every file they carry
     themselves), uploads off the machine only: curl, wget, PowerShell, nc,
-    `gh gist` (uploads), and scp / rsync to a remote host and HTTPie
-    (more_uploads, H9 round 3). An upload whose every host
+    `gh gist` (uploads), and HTTPie (more_uploads, H9 round 3); scp and
+    rsync are copies (credential_access only). An upload whose every host
     is loopback (`localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`) is left out:
     the data stays on the machine (a local dev server)."""
     off = [(sent, files) for sent, files, loopback in uploads(command) + more_uploads(command)
