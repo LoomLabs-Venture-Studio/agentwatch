@@ -294,19 +294,76 @@ _p(r"\bbearer\s+['\"]?(?P<secret>[a-z0-9_\-.=~+/]{20,})", "bearer_header")
 #   or a path (PWD=/home/...).
 # Its masked form never shows a tail (_NO_TAIL_LABELS).
 _KV_VALUE_CHAR = r"[^\s'\"`]"
+# The value rule above, as look-aheads in front of _SECRET_VALUE. The ones
+# that scan the value are bounded: unbounded, every key in a long run
+# ("token:token:...") scanned to its end (quadratic).
+def _kv_value_check(ch: str, lead: str = "") -> str:
+    """The value rule as look-aheads, *ch* one value char (or escape pair),
+    *lead* more starts that are never a value."""
+    return (
+        rf"(?![*<{{%/]{lead}|changeme\b|[\w.]*[(\[]|{ch}{{0,64}}?\*{{3}})"
+        rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{ch}))"
+        rf"(?={ch}{{8}})"
+        rf"(?={ch}{{0,64}}?[!@#^&*+=?~]"
+        rf"|(?={ch}{{0,64}}?\d)(?={ch}{{0,64}}?[a-z]))"
+    )
+
+
+_KV_VALUE_CHECK = _kv_value_check(_KV_VALUE_CHAR)
+_KV_SEP = r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
 _p(
     r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
     r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?"
-    r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
-    # The look-aheads that scan the value are bounded: unbounded, every key in
-    # a long run ("token:token:...") scanned to its end (quadratic).
-    rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{_KV_VALUE_CHAR}{{0,64}}?\*{{3}})"
-    rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{_KV_VALUE_CHAR}))"
-    rf"(?={_KV_VALUE_CHAR}{{8}})"
-    rf"(?={_KV_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~]"
-    rf"|(?={_KV_VALUE_CHAR}{{0,64}}?\d)(?={_KV_VALUE_CHAR}{{0,64}}?[a-z]))"
-    + _SECRET_VALUE,
+    + _KV_SEP + _KV_VALUE_CHECK + _SECRET_VALUE,
     "key_value_secret",
+)
+# Keys the rule above misses (#261), same value rule and label, and nothing
+# else (the rule is kept narrow on purpose: wider key rules flagged test
+# output and escaped source strings):
+# - an env-style name whose last "_" word is PASS, PWD, PASSWD or PASSWORD
+#   (DB_PASS, REDIS_PWD, APP_DB_PASSWORD; the rule above already has the
+#   PWD/PASSWD/PASSWORD ones);
+# - a documented password env var the name rule misses:
+#   MYSQLPASSWORD (Railway's MySQL variables), PGPASSWORD (libpq
+#   "Environment Variables"), SSHPASS (sshpass(1) -e), MYSQL_PWD (MySQL
+#   "Environment Variables"), REDISCLI_AUTH (redis-cli docs), SQLCMDPASSWORD
+#   (Microsoft sqlcmd docs), BORG_PASSPHRASE (Borg "Environment Variables").
+# The name starts at the text start or after a char that is neither a name
+# char nor a backslash, so "\nDB_PASS" (an escape) and "xDB_PASS" are not
+# keys; one start per name keeps the scan linear. Bare PASS/pass, glued
+# names (xpassword, GITHUBTOKEN) and "-" separators are out.
+#
+# A value here never holds a backslash: it ends at the first one, so an
+# escaped line break of any kind ("\n", "\\n", "\u000a", "\x0a") never joins
+# the next line to it. A home path (OLDPWD=~/x) is never a value. The first
+# two look-aheads are implied by the value rule and change no verdict; they
+# come first so a long "a_pass:a_pass:..." run fails each key after one scan.
+_LINE_VALUE_CHAR = r"[^\s'\"`\\]"
+_KV_LINE_CHECK = (
+    rf"(?={_LINE_VALUE_CHAR}{{8}})(?={_LINE_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~\d])"
+    + _kv_value_check(_LINE_VALUE_CHAR, r"|~[/\\]")
+)
+_SECRET_LINE_VALUE = (
+    r"(?P<secret>[^\s'\"`$…\[\\](?:[^\s'\"`:\\]|:(?=[^\s'\"`\\]))*+)"
+)
+_KNOWN_PASSWORD_ENV = (
+    "MYSQLPASSWORD", "PGPASSWORD", "SSHPASS", "MYSQL_PWD", "REDISCLI_AUTH",
+    "SQLCMDPASSWORD", "BORG_PASSPHRASE",
+)
+_p(
+    r"(?<![a-z0-9_\\])(?:(?:[a-z0-9]++_)++(?:password|passwd|pass|pwd)"
+    rf"|(?-i:{'|'.join(_KNOWN_PASSWORD_ENV)}))"
+    + _KV_SEP + _KV_LINE_CHECK + _SECRET_LINE_VALUE,
+    "key_value_secret",
+)
+# --password VALUE / --passwd VALUE (the "=" form is above). The value is
+# judged like a bare key=value one, since "--password TEXT" (help output)
+# and prose ("pass --password when asked") would otherwise be secrets; never
+# a next flag (--password --verbose). --password-file / --password-stdin
+# have no space after the word.
+_p(
+    r"--passw(?:or)?d[^\S\n]++['\"]?(?!-)" + _KV_LINE_CHECK + _SECRET_LINE_VALUE,
+    "cli_password_flag",
 )
 # Labels whose masked value never reveals its last chars, however long: a
 # password-like value has no "which key to rotate" hint worth leaking. Every
@@ -1915,6 +1972,12 @@ def _pattern_for_secret_type(secret_type: str) -> PatternLike | None:
     return None
 
 
+def _patterns_for_secret_type(secret_type: str) -> list[PatternLike]:
+    """Every compiled regex with this label (key_value_secret and
+    cli_password_flag have more than one)."""
+    return [pattern for pattern, label in _SECRET_PATTERNS if label == secret_type]
+
+
 def _build_active_session_map() -> dict[str, int]:
     """Return {log_filename: pid} for currently running agents."""
     from agentwatch.discovery import find_running_agents
@@ -1933,8 +1996,8 @@ def _check_source_file(
 
     Returns (found, line_number) — line_number is 1-indexed if found.
     """
-    pattern = _pattern_for_secret_type(secret_type)
-    if pattern is None:
+    patterns = _patterns_for_secret_type(secret_type)
+    if not patterns:
         return False, None
 
     try:
@@ -1946,20 +2009,17 @@ def _check_source_file(
         return False, None
 
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if pattern.search(line):
+        if any(pattern.search(line) for pattern in patterns):
             return True, lineno
     return False, None
 
 
 def _check_env_vars(secret_type: str) -> list[str]:
     """Return names of env vars whose values match the secret pattern."""
-    pattern = _pattern_for_secret_type(secret_type)
-    if pattern is None:
-        return []
-
+    patterns = _patterns_for_secret_type(secret_type)
     matches: list[str] = []
     for var_name, var_value in os.environ.items():
-        if pattern.search(var_value):
+        if any(pattern.search(var_value) for pattern in patterns):
             matches.append(var_name)
     return matches
 
