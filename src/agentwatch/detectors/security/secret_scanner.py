@@ -1293,8 +1293,8 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>")
 # reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
 # (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
 # a `$(...)` printing a literal (_substitution_reference), and `{...}`
-# holding a digit (`{x9fQz7kk9}`) or not shown to be a format field
-# (_format_field).
+# holding a digit (`{x9fQz7kk9}`; a format field is a name: `{password}`,
+# `{db.password}`).
 _PASSWORD_REFERENCE_RE = compile_linear(
     r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=])?\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}"
     r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
@@ -1311,14 +1311,6 @@ _PRINTS_STDIN = frozenset({
     "basenc", "xxd",
 })
 _COMMAND_END_RE = compile_linear(r"[|;&\n]")
-# A format field (`{name}`, `{db.password}`) is a reference only next to a
-# format call, an f-string or a `%(` template, on its line or in its text.
-_FORMAT_USE_RE = compile_linear(r"\.format\(|%\(|(?:^|[^A-Za-z0-9_])[fF][rR]?['\"]")
-# How much of a text is searched for a format use (bounded work), and how far
-# from the value its own line is read.
-_FORMAT_SCAN_MAX = 4 * 1024 * 1024
-_FORMAT_LINE_REACH = 160
-
 
 def _password_quote(m: MatchLike) -> int:
     """Index of the quote that opens a password_assignment match's value:
@@ -1375,54 +1367,9 @@ def _substitution_reference(inner: str) -> bool:
     return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
 
 
-def _format_field(value: str, text: str, at: int) -> bool:
-    """*value* (`{name}`) is a format field: a short identifier, and *text*
-    (up to _FORMAT_SCAN_MAX, else the value's own line) uses `.format(`, an
-    f-string or a `%(` template. Plain string checks; the whole-text answer
-    is kept per text."""
-    name = value[1:-1]
-    if not text or not name or len(name) > 21 or not name.isascii() \
-            or not (name[0].isalpha() or name[0] == "_") \
-            or not name.replace("_", "a").replace(".", "a").isalnum():
-        return False
-    if _uses_format(text):
-        return True
-    if len(text) <= _FORMAT_SCAN_MAX:
-        return False  # its line is in the text just searched
-    lo = max(0, at - _FORMAT_LINE_REACH)
-    start = text.rfind("\n", lo, at) + 1 or lo
-    end = text.find("\n", at, at + _FORMAT_LINE_REACH)
-    return _format_use(text[start:min(len(text), at + _FORMAT_LINE_REACH) if end < 0 else end])
-
-
-def _format_use(text: str) -> bool:
-    """*text* uses `.format(`, a `%(` template or an f-string (substring
-    checks first; the regex only when a quote follows an `f`)."""
-    if ".format(" in text or "%(" in text:
-        return True
-    return any(q in text for q in ("f'", 'f"', "F'", 'F"')) \
-        and _FORMAT_USE_RE.search(text) is not None
-
-
-# The last text searched whole for a format use and the answer, one tuple
-# read once (scans run on threads): each password match of a text asks.
-_FORMAT_SEEN: tuple = (None, False)
-
-
-def _uses_format(text: str) -> bool:
-    global _FORMAT_SEEN
-    seen = _FORMAT_SEEN
-    if seen[0] is text:
-        return seen[1]
-    answer = len(text) <= _FORMAT_SCAN_MAX and _format_use(text)
-    _FORMAT_SEEN = (text, answer)
-    return answer
-
-
-def _reference(value: str, text: str = "", at: int = 0) -> bool:
+def _reference(value: str) -> bool:
     """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE,
-    narrowed as described there). *text* and *at* (the value's offset in
-    it) give a `{name}` field its context."""
+    narrowed as described there)."""
     if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
             value):
         return False
@@ -1431,7 +1378,6 @@ def _reference(value: str, text: str = "", at: int = 0) -> bool:
     if value[0] == "{" and value[1] != "{":
         if any(c.isdigit() for c in value):
             return False  # `{x9fQz7kk9}`: a field names a thing, not a digit string (#317)
-        return _format_field(value, text, at)
     return True
 
 
@@ -1502,7 +1448,7 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     text = m.string
     quote = _password_quote(m)
     value = text[quote + 1 : m.end() - 1]
-    if "\n" in value or "\r" in value or _reference(value, text, quote + 1):
+    if "\n" in value or "\r" in value or _reference(value):
         return False
     first = value[0]
     if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:

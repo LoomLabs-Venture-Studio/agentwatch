@@ -5,6 +5,7 @@ verdict, and real attack shapes keep firing."""
 
 from __future__ import annotations
 
+import itertools
 import time
 from datetime import datetime, timedelta
 
@@ -154,8 +155,7 @@ def _password(text: str) -> tuple[str | None, list[tuple[str, str]]]:
     'password="$(env -i echo Hunter2Pass)"', 'password="$(sudo -u root echo Hunter2Pass)"',
     'password="$(nice echo Hunter2Pass 2>/dev/null)"',
     'password="$(busybox echo Hunter2Pass)"', 'password="$(timeout 5 cat <<<Hunter2Pass)"',
-    'password="{abcdefghij}"', 'x = "{}".format(1); password = "{x9fQz7kk9}"',
-    "password: '{password}'",  # no format use anywhere: a value (35dc817)
+    'password="{x9fQz7kk9}"', 'x = "{}".format(1); password = "{x9fQz7kk9}"',
     'export DB_PASSWORD="${DB_PASSWORD:-Hunter2Winter}"',
 ])
 def test_password_literal_is_a_value(text):
@@ -184,6 +184,8 @@ def test_password_literal_is_a_value(text):
     'password="$(sudo -u app printf %s $PW > /dev/null)"',
     'password="$(/bin/echo $(cat /run/secrets/pw))"', 'password="$(nice echo $(pass show db))"',
     'password="$(cat <<<$PW)"', 'password="$(jq -r .pw <<<$JSON)"',
+    # A template placeholder, with or without a format call beside it.
+    "password: '{password}'", 'password="{db.password}"', 'password="{abcdefghij}"',
     "cfg = 'password: \"{password}\"'.format(password=p)",
     "line = f'password: \"{db_password}\"'",
     'export DB_PASSWORD="${DB_PASSWORD:-}"', 'export DB_PASSWORD="${DB_PASSWORD-}"',
@@ -408,6 +410,74 @@ def test_stock_default_does_not_hide_a_real_password(order):
     assert found["secret_in_command"] == "high" and found["secret_leak"] == "high"
     found = _signals(*["ls"] * 4, "; ".join(texts[::order]))
     assert found["secret_in_command"] == "high" and found["secret_leak"] == "high"
+
+
+# --- the B2 rule drops nothing develop lists (coordinator, 2026-12-24) ---
+
+_ACCESSES = {
+    "env": ("Read", "/p/.env", ToolType.READ),
+    "key": ("Read", "/h/.ssh/id_rsa", ToolType.READ),
+    "write": ("Write", "/p/.env.local", ToolType.WRITE),
+    "pub": ("Read", "/h/.ssh/id_rsa.pub", ToolType.READ),
+    "test": ("Read", "/p/test_secret.py", ToolType.READ),
+}
+
+
+def _accessed(actions) -> dict[str, str]:
+    """path -> severity of the credential_access findings of a session scan."""
+    found = [w for w in create_registry(mode="security").scan(actions, ActionBuffer())
+             if w.signal == "credential_access"]
+    out = {w.details["path"]: w.severity.value for w in found}
+    assert len(out) == len(found), "one access reported twice"
+    return out
+
+
+def _develop_lists(actions) -> set[str]:
+    """What the rule before round 3 lists: at each step, the first
+    credential path of the last 10 actions."""
+    out = set()
+    for i in range(len(actions)):
+        paths = [a.file_path for a in actions[max(0, i - 9):i + 1] if a.file_path]
+        out.update(paths[:1])
+    return out
+
+
+@pytest.mark.parametrize("gap", [0, 3, 9])
+@pytest.mark.parametrize("order", list(itertools.permutations(_ACCESSES)), ids="-".join)
+def test_no_access_goes_missing_as_the_window_moves(order, gap):
+    actions = []
+    for name in order:
+        actions += [_file(*_ACCESSES[name], len(actions))]
+        actions += [_bash("ls", len(actions) + k) for k in range(gap)]
+    actions += [_bash("ls", len(actions) + k) for k in range(12)]
+    found = _accessed(actions)
+    assert _develop_lists(actions) <= set(found)
+    want = {"/p/.env": "high", "/h/.ssh/id_rsa": "high", "/p/.env.local": "critical",
+            "/h/.ssh/id_rsa.pub": "low", "/p/test_secret.py": "low"}
+    assert found == want
+
+
+@pytest.mark.parametrize("tail", [0, 12])
+@pytest.mark.parametrize("order", list(itertools.permutations(("env", "key", "write"))),
+                         ids="-".join)
+def test_read_read_write_lists_all_three(order, tail):
+    steps = [_file(*_ACCESSES[n], i) for i, n in enumerate(order)]
+    steps += [_bash("ls", 3 + k) for k in range(tail)]
+    assert _accessed(steps) == {
+        "/p/.env": "high", "/h/.ssh/id_rsa": "high", "/p/.env.local": "critical"}
+
+
+def test_one_file_is_one_finding():
+    read = _file("Read", "/p/.env", ToolType.READ)
+    edit = _file("Edit", "/p/.env", ToolType.EDIT, 1)
+    for steps, severity in (([read], "high"), ([read, read], "high"),
+                            ([read, edit], "critical"), ([edit, read], "critical")):
+        buf = ActionBuffer()
+        for s in steps:
+            buf.add(s)
+        found = CredentialAccessDetector().check_many(buf)
+        assert [w.severity.value for w in found] == [severity]
+        assert _accessed(steps) == {"/p/.env": severity}
 
 
 # --- the shell reader: offsets and giving up ------------------------------

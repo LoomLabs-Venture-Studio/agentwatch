@@ -104,16 +104,25 @@ class CredentialAccessDetector(SecurityDetector):
         and this detector match the same POSIX and Windows forms (#268)."""
         return is_credential_like_path(path)
 
-    def check(self, buffer: ActionBuffer) -> Warning | None:
-        """The worst access in the window, the first of equals: a lowered
-        Read (public or test material) never hides a secret read beside it."""
-        worst: Warning | None = None
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per file accessed in the window, its worst access: no
+        access hides another, whatever their order, and none is lost as the
+        window moves on (the path is in the dedup key)."""
+        worst: dict[str, Warning] = {}
         for action in buffer.last(10):
-            if action.file_path and self._is_sensitive(action.file_path):
-                found = self._finding(action)
-                if worst is None or examples.rank(found.severity) > examples.rank(worst.severity):
-                    worst = found
-        return worst
+            path = action.file_path
+            if not path or not self._is_sensitive(path):
+                continue
+            found = self._finding(action)
+            kept = worst.get(path)
+            if kept is None or examples.rank(found.severity) > examples.rank(kept.severity):
+                worst[path] = found
+        return list(worst.values())
+
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        """The worst of them, the first of equals."""
+        return max(self.check_many(buffer), key=lambda w: examples.rank(w.severity),
+                   default=None)
 
     def _finding(self, action) -> Warning:
         details = {
