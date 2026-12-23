@@ -148,11 +148,11 @@ def _password(text: str) -> tuple[str | None, list[tuple[str, str]]]:
     'password="$(cat <<<SuperSecret1)"',
     'password="$(base64 -d <<<U3VwZXJTZWM=)"',
     'password="$(echo Hunter2Pass | rev)"',
-    # Not a program that fetches a password: its argument may be the value.
+    'password="$(echo Hunter2Pass)"', 'password="$(printf %s Hunter2Pass)"',
+    # Behind a wrapper.
     'password="$(nice echo Hunter2Pass)"', 'password="$(timeout 5 echo Hunter2Pass)"',
     'password="$(env -i echo Hunter2Pass)"', 'password="$(sudo -u root echo Hunter2Pass)"',
-    'password="$(busybox echo Hunter2Pass)"', 'password="$(figlet Hunter2Pass)"',
-    'password="$(ssh host echo Hunter2Pass)"', 'password="$(openssl passwd Hunter2Pass)"',
+    'password="$(busybox echo Hunter2Pass)"', 'password="$(timeout 5 cat <<<Hunter2Pass)"',
     'password="{abcdefghij}"', 'x = "{}".format(1); password = "{x9fQz7kk9}"',
     "password: '{password}'",  # no format use anywhere: a value (35dc817)
     'export DB_PASSWORD="${DB_PASSWORD:-Hunter2Winter}"',
@@ -172,6 +172,14 @@ def test_password_literal_is_a_value(text):
     'password="$(sudo -u app cat /run/secrets/db)"', 'password="$(openssl rand -hex 32)"',
     'password="$(terraform output -raw db_password)"', 'password="$(./get-secret.sh db)"',
     'password="$(kubectl get secret db -o json | jq -r .data.pw | base64 -d)"',
+    # Unknown programs are references, as before round 3.
+    'password="$(date +%s)"', 'password="$(node gen.js --len 12)"',
+    'password="$(make -s print-pw)"', 'password="$(sed -n 1p /run/secrets/x)"',
+    'password="$(psql -At -c pw)"', 'password="$(figlet Hunter2Pass)"',
+    'password="$(ssh host echo Hunter2Pass)"',
+    # A wrapped or here-string print of a variable holds no literal.
+    'password="$(command echo $PW)"', 'password="$(nice printf %s $PW)"',
+    'password="$(cat <<<$PW)"', 'password="$(jq -r .pw <<<$JSON)"',
     "cfg = 'password: \"{password}\"'.format(password=p)",
     "line = f'password: \"{db_password}\"'",
     'export DB_PASSWORD="${DB_PASSWORD:-}"', 'export DB_PASSWORD="${DB_PASSWORD-}"',

@@ -189,11 +189,11 @@ numbers refer to the GitHub repository.
   `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
   foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
   -S -O -o -F -J`, run in the background or with a `$` before its command still is.
-- Password values (round 3): `$(...)` is a reference only when its program fetches or
-  generates the password (`$(cat file)`, `pass`, `op read`, `vault`, `aws`, `kubectl ... |
-  base64 -d`, `openssl rand`, a script named `get-secret`), also behind `sudo -u x`, `timeout 5`
-  or `env -i`; any other program with an argument (`echo x`, `nice echo x`, `figlet x`) may
-  print a literal. A letters-only `{name}` is a format field only next to `.format(`, an
+- Password values (round 3): `$(...)` is a value only when its first command prints a
+  literal: `echo` or `printf`, now also as `/bin/echo` or behind `nice`, `timeout`, `env`,
+  `sudo`, `command` or `busybox`, or a program that prints its stdin given a literal
+  here-string (`cat <<<x`, `base64 -d <<<x`). Any other program stays a reference (`date +%s`,
+  `node gen.js`, `ssh host echo x`). A `{name}` is a format field only next to `.format(`, an
   f-string or `%(`. `${NAME:-}` and `${NAME-}` are references; `${NAME:-postgres}` (stock local
   defaults) is kept at low, so the compose line `POSTGRES_PASSWORD:
   "${POSTGRES_PASSWORD:-postgres}"` is no longer compromised.

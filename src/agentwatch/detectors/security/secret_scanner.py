@@ -1292,7 +1292,7 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>")
 # lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
 # reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
 # (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
-# a `$(...)` holding a literal (_substitution_reference), and `{...}`
+# a `$(...)` printing a literal (_substitution_reference), and `{...}`
 # holding a digit (`{x9fQz7kk9}`) or not shown to be a format field
 # (_format_field).
 _PASSWORD_REFERENCE_RE = compile_linear(
@@ -1300,26 +1300,17 @@ _PASSWORD_REFERENCE_RE = compile_linear(
     r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
 )
 _REFERENCE_CHARS = frozenset("${%")
-# `$(...)` (R4, round 3) is a reference only when its program fetches the
-# password: these, a program whose own name says so (_GETTER_WORDS:
-# `./get-secret.sh`), or one given no argument. Anything else may print a
-# literal argument, which is the password (`echo x`, `nice echo x`, `figlet x`).
-_FETCHERS = frozenset({
-    "op", "vault", "aws", "gcloud", "az", "kubectl", "oc", "helm", "bw", "rbw", "security",
-    "secret-tool", "keyring", "doppler", "chamber", "sops", "gpg", "gpg2", "age", "consul",
-    "etcdctl", "terraform", "tofu", "pulumi", "heroku", "fly", "flyctl", "gh", "glab", "git",
-    "docker", "podman", "ssh", "infisical", "akeyless", "ansible-vault", "printenv",
-    # Generators: a new password, not one written here.
-    "openssl", "pwgen", "uuidgen", "apg", "mktemp",
+# `$(...)` (R4, round 3) is a value only when its first command prints a
+# literal: echo / printf, also behind a wrapper (`command echo x`, `timeout 5
+# echo x`, `/bin/echo x`, `busybox echo x`), or a program that prints its
+# stdin given a literal here-string (`cat <<<x`, `base64 -d <<<x`). Any other
+# program (`date +%s`, `node gen.js`, `psql ...`) is a reference.
+_PRINTS = frozenset({"echo", "printf"})
+_PRINTS_STDIN = frozenset({
+    "cat", "tac", "head", "tail", "rev", "tr", "cut", "sed", "awk", "base64", "base32",
+    "basenc", "xxd",
 })
-_GETTER_WORDS = ("get", "fetch", "secret", "pass", "cred", "token", "pwd", "generate")
-# Programs that read files named by their operands: a path operand (`$(cat
-# /run/secrets/pw)`, `$(head -1 ~/.pgpass)`) is a reference; the greps' first
-# operand is a pattern.
-_FILE_READERS = {"cat": 1, "head": 1, "tail": 1, "base64": 1, "base32": 1, "basenc": 1,
-                 "grep": 2, "jq": 2, "yq": 2}
-# After a pipe these pass on what they read.
-_PASS_ON = frozenset({"cut", "tr", "head", "tail", "grep", "jq", "yq", "base64", "awk", "xargs"})
+_COMMAND_END_RE = compile_linear(r"[|;&\n]")
 # A format field (`{name}`, `{db.password}`) is a reference only next to a
 # format call, an f-string or a `%(` template, on its line or in its text.
 _FORMAT_USE_RE = compile_linear(r"\.format\(|%\(|(?:^|[^A-Za-z0-9_])[fF][rR]?['\"]")
@@ -1343,48 +1334,33 @@ def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     return (m for m, value in _password_scan(pattern, text) if value)
 
 
-def _fetches(command: str, piped: bool) -> bool:
-    """One command only fetches a password (see _FETCHERS)."""
-    from .shell_words import interpreter, program_index
+def _literal_word(word: str) -> bool:
+    """*word* is text written here: not an option, a variable or a printf
+    format (`%s`)."""
+    return not word.startswith("-") and not any(c in word for c in "$%`") \
+        and any(c.isalnum() for c in word)
 
-    words = command.split()
+
+def _substitution_reference(inner: str) -> bool:
+    """The command of a `$(...)` password value does not print a literal (see
+    _PRINTS)."""
+    from .shell_words import program_index
+
+    end = _COMMAND_END_RE.search(inner)
+    first, here, after = (inner[:end.start()] if end else inner).partition("<<<")
+    words, rest = first.split(), after.split()
+    if words and words[0] in _PRINTS:
+        return False
+    words += rest[1:]
     k = program_index(words)
     if k is not None and words[k].rsplit("/", 1)[-1] == "busybox":
         k = k + 1 if k + 1 < len(words) else None
     if k is None:
-        return False
-    program = words[k].rsplit("/", 1)[-1].lower()
-    operands = [w for w in words[k + 1:] if not w.startswith("-") and ">" not in w]
-    if piped:
-        return program in _PASS_ON and (program != "xargs" or not operands)
-    if any(w.rsplit("/", 1)[-1] in ("echo", "printf") for w in operands):
-        return False  # `ssh host echo x`, `docker run i echo x`
-    if program == "openssl":
-        return operands[:1] == ["rand"]  # `openssl passwd x` holds one
-    if program in ("curl", "wget"):  # not with a user:password of its own
-        return not any(w.startswith(("-u", "--user")) for w in words)
-    if interpreter(program):  # `python3 gen.py`
-        return len(operands) == 1
-    if program in _FILE_READERS:
-        return len(operands) >= _FILE_READERS[program]
-    return program in _FETCHERS or any(g in program for g in _GETTER_WORDS) or len(words) == 1
-
-
-def _substitution_reference(inner: str) -> bool:
-    """The command of a `$(...)` password value only fetches the password
-    (`cat file`, `pass show x`, `op read ...`, `vault kv get ... | jq -r .pw`,
-    `$(<file)`): a pipeline that starts with a fetching program (_fetches)
-    and only passes the text on. A here-string, a quote or a second
-    statement is not one."""
-    text = inner.strip()
-    if text.endswith("|| true"):
-        text = text[:-7].rstrip()
-    if not text or any(c in text for c in "'\"`\\;&\n") or "<<" in text:
-        return False
-    if text.startswith("<"):
-        return bool(text[1:].strip())  # `$(<file)`: bash reads the file
-    first, *rest = text.split("|")
-    return _fetches(first, False) and "<" not in first and all(_fetches(e, True) for e in rest)
+        return True
+    program = words[k].rsplit("/", 1)[-1]
+    if program in _PRINTS:
+        return not any(_literal_word(w) for w in words[k + 1:])
+    return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
 
 
 def _format_field(value: str, text: str, at: int) -> bool:
