@@ -140,7 +140,9 @@ numbers refer to the GitHub repository.
   compromised.
 - `credential_access`: a source file named with a test word (`case`, `cases`, `test`,
   `fixture`, `sample`, `example`, `mock`, ...) is test material (`_qa_secret_cases.py`); a
-  Read of public material (`*.pub`, certificates) is kept at low. Hashers (`sha1sum`,
+  Read of a file public by its name (`*.pub`, `known_hosts`, `fullchain.pem`, `cert.pem`,
+  `*.crt`) is kept at low; a name that says key or private (`certs/key.pem`,
+  `privkey.pem`) or a `.pem` public only by its directory stays high. Hashers (`sha1sum`,
   `sha256sum`, `md5sum`, `shasum`, `b2sum`, `cksum`, `openssl dgst|base64|...`) and inline
   Python/Node/Ruby `open(`/`readFileSync(`/`File.read(` of a credential path now count as
   reads (e.g. `~/.claude/.credentials.json`); `ls -la` does not.

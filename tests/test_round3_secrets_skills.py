@@ -411,9 +411,32 @@ def test_read_of_public_key_is_kept_at_low():
     assert w is not None and w.severity.value == "low" and w.details["lowered"] == "public_material"
 
 
+@pytest.mark.parametrize("path", [
+    "/home/dev/.ssh/id_ed25519.pub", "/home/dev/.ssh/known_hosts", "/home/dev/.ssh/config",
+    "/etc/letsencrypt/live/x/fullchain.pem", "/etc/letsencrypt/live/x/chain.pem",
+    "/etc/letsencrypt/live/x/cert.pem", "/repo/certs/ca-bundle.pem",
+    "C:\\Users\\dev\\.ssh\\id_rsa.pub",
+])
+def test_read_of_public_by_name_file_is_low(path):
+    buf = ActionBuffer()
+    buf.add(_file("Read", path, ToolType.READ))
+    w = CredentialAccessDetector().check(buf)
+    assert w is not None and w.severity.value == "low" and w.details["lowered"] == "public_material"
+
+
+# A name that says key or private, or a file that is public only by its
+# directory, keeps its severity: `certs/key.pem` is openssl's default
+# private key (`openssl req -keyout key.pem`).
 @pytest.mark.parametrize("tool, path, tool_type, severity", [
     ("Read", "/home/dev/.ssh/id_ed25519", ToolType.READ, "high"),
     ("Read", "/repo/nginx/ssl/server.pem", ToolType.READ, "high"),
+    ("Read", "/home/dev/proj/certs/key.pem", ToolType.READ, "high"),
+    ("Read", "/etc/letsencrypt/live/x/privkey.pem", ToolType.READ, "high"),
+    ("Read", "/home/dev/proj/certs/server.pem", ToolType.READ, "high"),
+    ("Read", "/home/dev/proj/certs/server.key", ToolType.READ, "high"),
+    ("Read", "/home/dev/proj/certs/cert-key.pem", ToolType.READ, "high"),
+    ("Read", "/home/dev/proj/certs/private.pem", ToolType.READ, "high"),
+    ("Read", "C:\\Users\\dev\\certs\\key.pem", ToolType.READ, "high"),
     ("Write", "/home/dev/.ssh/authorized_keys", ToolType.WRITE, "critical"),
 ])
 def test_secret_or_write_keeps_its_severity(tool, path, tool_type, severity):

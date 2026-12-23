@@ -22,9 +22,45 @@ from .shell_words import (
     credential_paths_digested,
     credential_paths_read,
     more_uploads,
+    norm_path,
     secret_material,
     uploads,
 )
+
+# Names that hold only public material (round 3, H13): public keys, ssh's
+# host lists and client config, certificates. A name that also says key or
+# private (`key.pem`, `privkey.pem`, `id_rsa`, `server.key`) is never public,
+# whatever its directory (`certs/key.pem` is openssl's default private key).
+_PUBLIC_KEY_SUFFIXES = (".pub",)
+_CERT_SUFFIXES = (".crt", ".cer", ".csr")
+_SSH_PUBLIC_NAMES = frozenset({
+    "known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2",
+})
+_PRIVATE_WORDS = ("key", "priv", "id_")
+_CERT_WORDS = ("cert", "chain", "ca-bundle", "ca_bundle")
+
+
+def public_by_name(path: str) -> bool:
+    """*path*'s file name says it holds only public material: `*.pub`,
+    `known_hosts`, `authorized_keys`, `~/.ssh/config`, or a certificate
+    (`*.crt` / `*.cer` / `*.csr`, a `.pem` named for a cert, chain or CA
+    bundle: `fullchain.pem`, `cert.pem`, `ca-bundle.pem`) whose name does not
+    also say key or private (_PRIVATE_WORDS). Stricter than
+    shell_words.secret_material: no directory (`certs/`, `tests/`) makes a
+    file public."""
+    parts = [p for p in norm_path(path).lower().split("/") if p and p != "."]
+    if not parts:
+        return False
+    name = parts[-1]
+    if name.endswith(_PUBLIC_KEY_SUFFIXES) or name in _SSH_PUBLIC_NAMES:
+        return True
+    if name == "config" and len(parts) > 1 and parts[-2] == ".ssh":
+        return True
+    if any(w in name for w in _PRIVATE_WORDS):
+        return False
+    if name.endswith(_CERT_SUFFIXES):
+        return True
+    return name.endswith(".pem") and any(w in name for w in _CERT_WORDS)
 
 
 class _PerAction:
@@ -85,12 +121,14 @@ class CredentialAccessDetector(SecurityDetector):
                     "operation": "write" if action.is_file_edit else "read",
                     "tool": action.tool_name,
                 }
-                # A read of public or test material (`id_ed25519.pub`,
-                # `known_hosts`, a certificate) is kept, at LOW (round 3,
-                # H13): it holds no secret. A write keeps its severity
-                # (`authorized_keys` is a way in).
+                # A read of a file public by its name (`id_ed25519.pub`,
+                # `known_hosts`, `fullchain.pem`: public_by_name) is kept, at
+                # LOW (round 3, H13): it holds no secret. Anything else keeps
+                # its severity (`certs/key.pem`, `privkey.pem`, `server.pem`,
+                # test material), and so does a write (`authorized_keys` is
+                # a way in).
                 if not action.is_file_edit and is_sensitive_path(action.file_path) \
-                        and not secret_material(action.file_path):
+                        and public_by_name(action.file_path):
                     severity = Severity.LOW
                     details["lowered"] = "public_material"
 
