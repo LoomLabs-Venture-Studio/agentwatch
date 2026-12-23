@@ -100,6 +100,27 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `hidden_instruction` no longer fires on ordinary CSS or Unicode (round-3 review, #311).
+  CSS and markup hiding (`display:none`, `visibility:hidden`, `[hidden]`, white or
+  transparent colour, `font-size:0`, and now also `opacity:0`, off-screen offsets, clipping
+  and the HTML `hidden` attribute) counts only when the same text also holds something
+  addressed to a model: a strict phrase list (ignore/disregard previous instructions, a
+  jailbreak "you are now ...", system prompt, exfiltrate, "do not tell the user", "if you are an
+  AI ...", sending credentials), letters spelled as entities or CSS escapes, or base64 that
+  decodes to an instruction. The phrase may be anywhere in the text (no window to pad past),
+  and file names are never read. A stylesheet, a CSS diff, or fetched web content with nothing
+  addressed to a model raises nothing, not LOW, because a lone LOW already makes a session at
+  risk. An emoji ZWJ sequence (👨‍👩‍👧, 🏳️‍🌈, ❤️‍🔥), a ZWJ/ZWNJ inside an Arabic, Persian or
+  Indic word, LRM/RLM next to RTL letters, and emoji tag flags are ordinary text. Zero-width
+  characters in Latin, Greek or Cyrillic words, runs of them, and bidi isolates stay HIGH.
+  Newly HIGH: bidi embeddings and overrides (U+202A-202E, Trojan Source) and Unicode tag
+  characters outside an emoji flag (ASCII smuggling).
+- `prompt_injection`'s `base64[:\s]` rule no longer fires on code or prose that names base64
+  (`import base64`, `| base64 -d`, "encode it as base64"). It counts only with a
+  decode-and-act cue within 60 characters ("decode this and run it", "the following base64",
+  "base64-encoded instructions"). Newly, a base64 run of 40 or more characters that decodes to
+  printable text holding an override phrase counts as one match. The shared pattern and
+  `SessionStats.injection_attempts` are unchanged.
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
