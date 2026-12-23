@@ -121,6 +121,37 @@ numbers refer to the GitHub repository.
   "base64-encoded instructions"). Newly, a base64 run of 40 or more characters that decodes to
   printable text holding an override phrase counts as one match. The shared pattern and
   `SessionStats.injection_attempts` are unchanged.
+- `skill_install` (round 3): only install words the shell runs count. Data is left out:
+  heredoc bodies `cat`/`tee` write or print, gh/git messages (`--body`, `-m`, `--notes`,
+  `--title`, `"$(cat <<'EOF' ... EOF)"`), `echo`/`printf` text not piped on, grep and sed
+  patterns, and inline Python/Node code that starts no process. The finding stays when the
+  text goes to an agent instruction file or dir (`AGENT.md`, `AGENTS.md`, `CONVENTIONS.md`,
+  `.windsurfrules`, `.clinerules`, `.cursorrules`, `GEMINI.md`, `CLAUDE.md`, `SKILL.md`,
+  `commands/`, `agents/`, `skills/`, `.claude/`, `.cursor/`, `.github/`), a dot-file or a
+  non-document file, after a `cd` into an agent dir, or when a later command runs the
+  written file (`bash f`, `source f`, `cat f | sh`, `./f`). That restores 35dc817's verdict
+  on the write-then-run shapes #317 let through.
+- Password values (round 3): `$(...)` is a reference only when it fetches the password
+  (`$(cat file)`, `pass`, `op read`, `vault`, `aws secretsmanager`), not when it prints a
+  literal (`/bin/echo x`, `command echo x`, a `<<<` here-string, `base64 -d`). A letters-only
+  `{name}` is a format field only next to `.format(`, an f-string or `%(`. `${NAME:-}` and
+  `${NAME-}` are references; `${NAME:-postgres}` (stock local defaults) is kept at low, so
+  the compose line `POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"` is no longer
+  compromised.
+- `credential_access`: a source file named with a test word (`case`, `cases`, `test`,
+  `fixture`, `sample`, `example`, `mock`, ...) is test material (`_qa_secret_cases.py`); a
+  Read of public material (`*.pub`, certificates) is kept at low. Hashers (`sha1sum`,
+  `sha256sum`, `md5sum`, `shasum`, `b2sum`, `cksum`, `openssl dgst|base64|...`) and inline
+  Python/Node/Ruby `open(`/`readFileSync(`/`File.read(` of a credential path now count as
+  reads (e.g. `~/.claude/.credentials.json`); `ls -la` does not.
+- `credential_exfil`: `scp`/`rsync` of a credential to a remote host, HTTPie (`http`,
+  `https`, `xh`) sending `@file`, `=@file`, `:=@file`, `< file` or a pipe, and an upload of
+  a credential copied into a directory (`cp ~/.aws/credentials /tmp/`, then `/tmp/credentials`).
+- `remote_script` now also catches decode-and-run with no download: a decoder (`base64 -d`,
+  `xxd -r`, `openssl base64 -d`, `gunzip -c`, `tr`, ...) piped into a shell, `eval
+  "$(... | base64 -d)"`, or `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict,
+  asked when the shell reader sees a decoder program).
+
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
