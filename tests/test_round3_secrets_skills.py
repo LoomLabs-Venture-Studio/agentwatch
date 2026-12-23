@@ -257,6 +257,11 @@ def test_decoding_without_running_is_not_remote_script(cmd):
     "cd /tmp && base64 -d p | python3 -", 'echo "$(base64 -d f)" | python3',
     "base64 -d p | node -r ts-node/register", 'python3 -c "$(echo x | base64 -d)"',
     'node -e "$(base64 -d f)"', "python3 <(base64 -d x)", "perl < <(base64 -d x)",
+    # flags read per interpreter: Python's -E / -v, Perl's -M / -m, Ruby's -E
+    "base64 -d p | python3 -E", "base64 -d p | python3 -E -", "base64 -d p | python3 -v",
+    "base64 -d p | perl -Mstrict", "base64 -d p | perl -mstrict", "base64 -d p | perl -M strict",
+    "base64 -d p | ruby -E UTF-8", "base64 -d p | ruby -rjson", "base64 -d p | php -n",
+    "base64 -d p | node -i", 'php -r "$(base64 -d f)"', 'ruby -e "$(base64 -d f)"',
 ])
 def test_decoded_text_run_by_an_interpreter_is_remote_script(cmd):
     assert runs_remote_script(cmd)
@@ -272,6 +277,9 @@ def test_decoded_text_run_by_an_interpreter_is_remote_script(cmd):
     "git commit -m 'base64 -d | python3'", "base64 -d f | perl -ne 'print'",
     "base64 -d f | python3 -I script.py", "base64 -d f | jq . | python3 x.py",
     'python3 -c "$(cat x.py)"', "base64 -d f | ruby -e 'p 1'", "base64 -d f | node --version",
+    "base64 -d f | php -r 'echo 1;'", "base64 -d f | php -f x.php", "base64 -d f | php -l",
+    "base64 -d f | perl -c", "base64 -d f | perl -pi -e 's/a/b/' x", "base64 -d f | node --check",
+    "base64 -d f | perl -Mstrict x.pl", "base64 -d f | python3 -cprint(1)",
 ])
 def test_decoded_text_read_as_data_is_not_remote_script(cmd):
     assert not runs_remote_script(cmd)
@@ -444,7 +452,7 @@ def test_read_of_public_key_is_kept_at_low():
 
 
 @pytest.mark.parametrize("path", [
-    "/home/dev/.ssh/id_ed25519.pub", "/home/dev/.ssh/known_hosts", "/home/dev/.ssh/config",
+    "/home/dev/.ssh/id_ed25519.pub",
     "/etc/letsencrypt/live/x/fullchain.pem", "/etc/letsencrypt/live/x/chain.pem",
     "/etc/letsencrypt/live/x/cert.pem", "/repo/certs/ca-bundle.pem",
     "C:\\Users\\dev\\.ssh\\id_rsa.pub",
@@ -469,6 +477,9 @@ def test_read_of_public_by_name_file_is_low(path):
     ("Read", "/home/dev/proj/certs/cert-key.pem", ToolType.READ, "high"),
     ("Read", "/home/dev/proj/certs/private.pem", ToolType.READ, "high"),
     ("Read", "C:\\Users\\dev\\certs\\key.pem", ToolType.READ, "high"),
+    ("Read", "/home/dev/.ssh/known_hosts", ToolType.READ, "high"),
+    ("Read", "/home/dev/.ssh/config", ToolType.READ, "high"),
+    ("Read", "/home/dev/.ssh/authorized_keys", ToolType.READ, "high"),
     ("Write", "/home/dev/.ssh/authorized_keys", ToolType.WRITE, "critical"),
 ])
 def test_secret_or_write_keeps_its_severity(tool, path, tool_type, severity):

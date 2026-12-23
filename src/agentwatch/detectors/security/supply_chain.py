@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from bisect import bisect_left, bisect_right
+from typing import NamedTuple
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
@@ -686,20 +687,61 @@ def _runs_decoder(command: str) -> bool:
 # base64 -d)"`, `node <(base64 -d x)`) counts too. `bun` / `deno` never read
 # a program from stdin with no operand.
 _NO_STDIN_PROGRAM = frozenset({"bun", "deno"})
-# Options that take the next word as their value, or attached (`-Xdev`):
-# Python's (`python3 -X dev -`), the others' (`node -r ts-node/register`,
-# `ruby -I lib`). Python's `-I` is a flag.
-_PY_VALUE_OPTIONS = ("-W", "-X")
-_INTERP_VALUE_OPTIONS = ("-r", "-I")
-_INTERP_LONG_VALUE_OPTIONS = frozenset({
-    "--require", "--import", "--loader", "--experimental-loader",
-})
-# Options after which the program does not come from stdin: an inline
-# program, a module, help or version.
-_INTERP_NOT_STDIN = frozenset({
-    "-c", "-e", "-E", "--eval", "-p", "--print", "-m", "-h", "--help", "-v", "-V", "--version",
-})
-_INLINE_PROGRAM_OPTIONS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print"})
+
+
+class _Options(NamedTuple):
+    """One interpreter family's options, by meaning: *inline* takes the
+    program as its value (`python3 -c`, `perl -e`, `php -r`); *stop* means
+    the program does not come from stdin (a module, a script option, help,
+    version, a syntax check); *value* takes the rest of its word or else
+    the next word (`python3 -X dev`, `perl -Mstrict`, `ruby -I lib`);
+    *rest* takes only the rest of its word (`perl -i.bak`). Letters of
+    one word are bundled (`perl -lne`) when *bundles*; else each word is
+    one option (node). Long options (`--x`) by word."""
+
+    inline: str
+    stop: str
+    value: str
+    rest: str = ""
+    bundles: bool = True
+    long_inline: frozenset = frozenset()
+    long_stop: frozenset = frozenset({"--help", "--version"})
+    long_value: frozenset = frozenset()
+
+
+_PYTHON_OPTIONS = _Options(inline="c", stop="mhV?", value="WX",
+                           long_value=frozenset({"--check-hash-based-pycs"}))
+_NODE_OPTIONS = _Options(
+    inline="ep", stop="chv", value="r", bundles=False,
+    long_inline=frozenset({"--eval", "--print"}),
+    long_stop=frozenset({"--check", "--help", "--version", "--test", "--run"}),
+    long_value=frozenset({
+        "--require", "--import", "--loader", "--experimental-loader", "--input-type",
+    }),
+)
+_BUN_OPTIONS = _Options(inline="ep", stop="hv", value="r", bundles=False,
+                        long_inline=frozenset({"--eval", "--print"}))
+_FAMILY_OPTIONS = {
+    "perl": _Options(inline="eE", stop="vVhc", value="MmI", rest="ixdDFC"),
+    "ruby": _Options(inline="e", stop="vhcy", value="rIEC", rest="xKFWT"),
+    "php": _Options(inline="r", stop="fvhlimswRFBESt", value="cdz"),
+    "node": _NODE_OPTIONS, "nodejs": _NODE_OPTIONS, "bun": _BUN_OPTIONS,
+    "deno": _Options(inline="", stop="hV", value="", bundles=False),
+}
+
+
+def _options(program: str) -> _Options:
+    return _FAMILY_OPTIONS.get(program, _PYTHON_OPTIONS)
+
+
+def _inline_decodes(rest: list, j: int) -> bool:
+    """The inline program at *rest*[*j*] (an empty quoted part skipped) is a
+    substitution that runs a decoder."""
+    from .shell_words import _EMPTY
+
+    while j < len(rest) and rest[j] == _EMPTY:
+        j += 1
+    return j < len(rest) and isinstance(rest[j], list) and _items_decode(rest[j])
 
 
 def _items_decode(items: list) -> bool:
@@ -732,7 +774,7 @@ def _interpreter_runs(element: list, piped_decoded: bool) -> bool:
     in its pipeline (*piped_decoded*) with no script operand or `-`, or an
     inline program / script operand / stdin that is a substitution running
     a decoder."""
-    from .shell_words import _EMPTY, _program, interpreter, program_index
+    from .shell_words import _program, interpreter, program_index
 
     at = [k for k, w in enumerate(element) if isinstance(w, str)]
     words = [element[k] for k in at]
@@ -742,6 +784,7 @@ def _interpreter_runs(element: list, piped_decoded: bool) -> bool:
     prog = _program(words[k])
     if not interpreter(prog):
         return False
+    opts = _options(prog)
     rest = element[at[k] + 1:]
     i, n = 0, len(rest)
     while i < n:
@@ -763,30 +806,34 @@ def _interpreter_runs(element: list, piped_decoded: bool) -> bool:
             if j < n and isinstance(rest[j], list):
                 return _items_decode(rest[j])
             return j < n and _program(rest[j]) in _DECODERS
-        if w in _INLINE_PROGRAM_OPTIONS:
-            j = i + 1
-            while j < n and rest[j] == _EMPTY:
-                j += 1
-            return j < n and isinstance(rest[j], list) and _items_decode(rest[j])
         if w == "-":
             return piped_decoded and "<" not in rest[i + 1:]
         if w == "--":
             i += 1
             continue
+        if w.startswith("--"):
+            name = w.split("=", 1)[0]
+            if name in opts.long_inline:
+                return "=" not in w and _inline_decodes(rest, i + 1)
+            if name in opts.long_stop:
+                return False
+            i += 2 if name in opts.long_value and "=" not in w else 1
+            continue
         if w.startswith("-") and len(w) > 1:
-            if w in _INTERP_NOT_STDIN or w.startswith("-m"):
-                return False
-            valued = _PY_VALUE_OPTIONS if prog.startswith(("python", "pypy")) \
-                else _INTERP_VALUE_OPTIONS
-            if w in valued or w in _INTERP_LONG_VALUE_OPTIONS:
-                i += 2
-                continue
-            if w[:2] in valued or w.startswith("--"):
-                i += 1
-                continue
-            if any(c in w[1:] for c in "ceE"):  # `-pe`, `-le`, `-cCODE`
-                return False
-            i += 1
+            letters = w[1:] if opts.bundles else (w[1:] if len(w) == 2 else "")
+            step = 1
+            for at_letter, ch in enumerate(letters):
+                attached = letters[at_letter + 1:]
+                if ch in opts.inline:
+                    return not attached and _inline_decodes(rest, i + 1)
+                if ch in opts.stop:
+                    return False
+                if ch in opts.value:
+                    step = 1 if attached else 2
+                    break
+                if ch in opts.rest:
+                    break
+            i += step
             continue
         return False  # a script file
     return piped_decoded and prog not in _NO_STDIN_PROGRAM
