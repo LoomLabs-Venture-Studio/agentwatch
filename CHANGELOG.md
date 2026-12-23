@@ -189,41 +189,43 @@ numbers refer to the GitHub repository.
   `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
   foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
   -S -O -o -F -J`, run in the background or with a `$` before its command still is.
-- `skill_install` (round 3): only install words the shell runs count. Data is left out:
-  heredoc bodies `cat`/`tee` write or print, gh/git messages (`--body`, `-m`, `--notes`,
-  `--title`, `"$(cat <<'EOF' ... EOF)"`), `echo`/`printf` text not piped on, grep and sed
-  patterns, and inline Python/Node code that starts no process. The finding stays when the
-  text goes to an agent instruction file or dir (`AGENT.md`, `AGENTS.md`, `CONVENTIONS.md`,
-  `.windsurfrules`, `.clinerules`, `.cursorrules`, `GEMINI.md`, `CLAUDE.md`, `SKILL.md`,
-  `commands/`, `agents/`, `skills/`, `.claude/`, `.cursor/`, `.github/`), a dot-file or a
-  non-document file, after a `cd` into an agent dir, or when a later command runs the
-  written file (`bash f`, `source f`, `cat f | sh`, `./f`). That restores 35dc817's verdict
-  on the write-then-run shapes #317 let through.
-- Password values (round 3): `$(...)` is a reference only when it fetches the password
-  (`$(cat file)`, `pass`, `op read`, `vault`, `aws secretsmanager`), not when it prints a
-  literal (`/bin/echo x`, `command echo x`, a `<<<` here-string, `base64 -d`). A letters-only
-  `{name}` is a format field only next to `.format(`, an f-string or `%(`. `${NAME:-}` and
-  `${NAME-}` are references; `${NAME:-postgres}` (stock local defaults) is kept at low, so
-  the compose line `POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"` is no longer
-  compromised.
-- `credential_access`: a source file named with a test word (`case`, `cases`, `test`,
-  `fixture`, `sample`, `example`, `mock`, ...) is test material (`_qa_secret_cases.py`); a
-  Read of a file public by its name (`*.pub`, `fullchain.pem`, `cert.pem`, `*.crt`) is
-  kept at low; a name that says key or private (`certs/key.pem`,
-  `privkey.pem`) or a `.pem` public only by its directory stays high. Hashers (`sha1sum`,
-  `sha256sum`, `md5sum`, `shasum`, `b2sum`, `cksum`, `openssl dgst|base64|...`) and inline
-  Python/Node/Ruby `open(`/`readFileSync(`/`File.read(` of a credential path now count as
-  reads (e.g. `~/.claude/.credentials.json`); `ls -la` does not.
-- `credential_exfil`: `scp`/`rsync` of a credential to a remote host, HTTPie (`http`,
-  `https`, `xh`) sending `@file`, `=@file`, `:=@file`, `< file` or a pipe, and an upload of
-  a credential copied into a directory (`cp ~/.aws/credentials /tmp/`, then `/tmp/credentials`).
+- `skill_install` (round 3): the finding is dropped only when the whole command is proven
+  inert (`inert_text.py`): every statement is one of a closed set of forms (greps, `sed -n`
+  prints and plain filters that end at the terminal, `git commit|tag` and `gh pr|issue|release`
+  messages, prose written by `echo`, `cat <<` or `tee <<` to an ordinary document, `cd`, `git
+  add|push`, `ls` and the like) and no stored text holds an install command. Groups, loops,
+  `$(...)`, interpreters, other programs or anything the reader is unsure of keep the finding,
+  so inline Python and writes to source files that mention skill installs still report it. A
+  document let through is remembered: a later command that may run it, or move it to an
+  agent's instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, Moltbot's `SOUL.md`, ...), is
+  reported, also after the quoted-heredoc writes #317 let through.
+- Password values (round 3): `$(...)` is a reference only when its program fetches or
+  generates the password (`$(cat file)`, `pass`, `op read`, `vault`, `aws`, `kubectl ... |
+  base64 -d`, `openssl rand`, a script named `get-secret`), also behind `sudo -u x`, `timeout 5`
+  or `env -i`; any other program with an argument (`echo x`, `nice echo x`, `figlet x`) may
+  print a literal. A letters-only `{name}` is a format field only next to `.format(`, an
+  f-string or `%(`. `${NAME:-}` and `${NAME-}` are references; `${NAME:-postgres}` (stock local
+  defaults) is kept at low, so the compose line `POSTGRES_PASSWORD:
+  "${POSTGRES_PASSWORD:-postgres}"` is no longer compromised.
+- `credential_access`: the worst access in the window is reported, not the first. A source
+  file named with a test word (`case`, `cases`, `test`, `fixture`, `sample`, `example`, `mock`,
+  ...) is test material (`_qa_secret_cases.py`); a Read of a file public by its name (`*.pub`,
+  `*.crt`, exactly `cert.pem`, `chain.pem`, `fullchain.pem` or `ca-bundle.pem`) is kept at low;
+  combined names (`haproxy-cert.pem`) and names that say key or private stay high. Hashers
+  (`sha1sum`, `sha256sum`, `md5sum`, `shasum`, `b2sum`, `cksum`, `openssl dgst|base64|...`) and
+  inline Python/Node/Ruby `open(`/`readFileSync(`/`File.read(` of a credential path now count
+  as reads (e.g. `~/.claude/.credentials.json`); `ls -la`, `Path(...).exists()`, an `open` for
+  writing and `openssl rsa -pubout` do not.
+- `credential_exfil`: HTTPie (`http`, `https`, `xh`) sending `@file`, `=@file`, `:=@file`, `<
+  file` or a pipe, and an upload of a credential copied into a directory (`cp
+  ~/.aws/credentials /tmp/`, then `/tmp/credentials`).
 - `remote_script` now also catches decode-and-run with no download: a decoder (`base64 -d`,
-  `xxd -r`, `openssl base64 -d`, `gunzip -c`, `tr`, ...) piped into a shell, `eval
-  "$(... | base64 -d)"`, or `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict,
-  asked when the shell reader sees a decoder program), and decoded text run by an
-  interpreter: piped into Python/Node/Perl/Ruby/PHP that reads its program from stdin (no
-  script, or `-`), or given as its `-c`/`-e` program or script (`python3 <(base64 -d f)`).
-
+  `xxd -r`, `openssl base64 -d`, `gunzip -c`, `tr`, ...; not `tr -d '\r'`, which only fixes line
+  ends) piped into a shell, `eval "$(... | base64 -d)"`, or `bash <(base64 -d f)` (the command
+  guard's pipe-to-shell verdict, asked when the shell reader sees a decoder program), and
+  decoded text run by an interpreter: piped into Python/Node/Perl/Ruby/PHP that reads its
+  program from stdin (no script, or `-`), or given as its `-c`/`-e` program or script
+  (`python3 <(base64 -d f)`). Its message now says "downloaded or decoded".
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
