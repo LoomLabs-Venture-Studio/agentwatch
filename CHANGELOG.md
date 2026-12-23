@@ -145,8 +145,10 @@ numbers refer to the GitHub repository.
   Quoted text counts only when something in the command runs it (a shell, `eval`, or a
   launcher such as `systemd-run`, `tmux`, `screen`, `at`, `ssh`, `crontab`), and then
   not when it only goes to `echo`, `printf`, `git commit -m` and the like: `echo 'Run
-  agentwatch budget off ...' >> docs/usage.md` is not a finding. The command guard
-  still asks on such text (a fail-safe over-ask).
+  agentwatch budget off ...' >> docs/usage.md` is not a finding. Any other program
+  given agentwatch and a control change as plain words (`docker exec c agentwatch
+  budget off`, `chroot`, `firejail`, ...) is. The command guard still asks on such
+  text (a fail-safe over-ask).
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose

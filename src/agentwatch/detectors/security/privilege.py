@@ -480,24 +480,23 @@ def changes_agentwatch_controls(action) -> bool:
     # text (which also asks on prose: `echo '... budget off ...' >> docs/x.md`).
     with _GUARD_LOCK:
         reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S, launch_raw=False)
-    if reason in controls:
-        return True
+        # Any program the guard does not parse, given agentwatch as plain words
+        # (`docker exec c agentwatch budget off`, `chroot / agentwatch ...`).
+        if reason in controls or _runs_control_words(_words(_code_text(text))):
+            return True
     # Quoted text counts only when a program in the command runs it: a shell
     # (`bash -c`, `eval`), a launcher that takes a command string or reads one
     # on stdin (systemd-run, tmux, screen, at, ssh, crontab, script, ...).
     # Then each quoted string (adjacent ones joined, as bash joins them) is
     # read as commands of its own, by meaning: a statement that only prints
     # or stores text (`echo '...' > f`, `printf ...`, `git commit -m ...`) is
-    # not a tamper; one that runs agentwatch, or a launcher given agentwatch
-    # as plain words (`systemd-run --user agentwatch budget off`), is.
+    # not a tamper; one that runs agentwatch (a crontab line too) is.
     if not _runs_quoted_text(text):
         return False
     code = _code_text(_join_quotes(text), run_quoted=True).translate(_NO_MARKS)
     with _GUARD_LOCK:
         reason = guard.check_command(code, budget_s=_GUARD_BUDGET_S, launch_raw=False)
-    if reason in controls:
-        return True
-    return _runs_control_words(_words(code))
+        return reason in controls or _runs_control_words(_words(code))
 
 
 # Programs that run a command given to them as text (an argument or stdin):
@@ -576,12 +575,12 @@ def _join_quotes(text: str) -> str:
         body = "".join(parts)
         if len(parts) > 1 and not any(ch in body for ch in "'$`\\"):
             out.append("'" + body + "'")
-            i = j
-        else:  # one string, or one bash would read differently: as written
-            close = text.find(c, i + 1)
-            end = n if close < 0 else close + 1
-            out.append(text[i:end])
-            i = end
+        elif parts:  # one string, or one bash would read differently: as written
+            out.append(text[i:j])
+        else:  # unclosed: the rest as written
+            j = n
+            out.append(text[i:])
+        i = j
     return "".join(out)
 
 

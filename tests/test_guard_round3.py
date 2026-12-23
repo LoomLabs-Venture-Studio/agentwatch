@@ -417,4 +417,21 @@ def test_monitor_tamper_skips_quoted_text_nothing_runs(tmp_path, command):
     launcher that runs it makes it a tamper. The guard still asks on these
     (a fail-safe over-ask at PreToolUse)."""
     assert not _tamper(tmp_path, [("Bash", {"command": command})])
-    assert guard.check_command(command) in (CONTROLS, GUARD_OFF, None)
+    assert guard.check_command(command) in (CONTROLS, GUARD_OFF)
+
+
+def test_join_quotes_is_linear():
+    """monitor_tamper joins adjacent quoted strings once: a run it may not join
+    (each part holds a `$`) is passed over whole, not re-read from each quote."""
+    from agentwatch.detectors.security.privilege import _join_quotes
+
+    def run(n):
+        command = "bash -c " + "'$'" * n + " agentwatch"
+        return lambda: _join_quotes(command)
+
+    small = best_cpu(run(25000), 0.0)
+    big = best_cpu(run(100000), 6 * max(small, 0.005))
+    assert big <= 6 * max(small, 0.005), (small, big)
+    assert _join_quotes("tmux new -d 'agentwatch budget '\"off\"") == (
+        "tmux new -d 'agentwatch budget off'")
+    assert _join_quotes("echo \"$x\"'b' 'c'") == "echo \"$x\"'b' 'c'"
