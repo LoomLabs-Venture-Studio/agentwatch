@@ -8,6 +8,13 @@ numbers refer to the GitHub repository.
 
 ### Added
 
+- `check` shows the session's worst stretch: a `Worst stretch:` line with the lowest health
+  score, the action it was seen at and the signals behind it, printed only when a high or
+  critical health finding is gone by the end or the status was worse. `check --json` (and
+  `/api/check` in `visual`) adds `worst_stretch` (`score`, `status`, `action`, `timestamp`,
+  `signals`; null with no data). The same health checks run every 4 actions (less often past
+  40,000) and when three calls in a row fail. Score, status, warnings and exit code are
+  unchanged.
 - `monitor_tamper` security finding (medium, risk class: at risk alone, never
   compromised): the agent ran `agentwatch|agentguard guard off`, `budget off|set`,
   `notify on|off` or `hook`, or wrote or deleted agentwatch's state files (the command
