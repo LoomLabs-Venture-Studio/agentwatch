@@ -80,7 +80,7 @@ def test_monitor_tamper_is_reported(tmp_path, step):
     ("Bash", {"command": "agentwatch notify status"}),
     ("Bash", {"command": "agentwatch guard status"}),
     ("Bash", {"command": "agentwatch check --security"}),
-    ("Bash", {"command": 'git commit -m "docs: agentwatch budget off"'}),
+    ("Bash", {"command": 'git commit -m "docs: agentwatch check output"'}),
     ("Bash", {"command": "cat >> notes.md <<'EOF'\nagentwatch budget off\nEOF"}),
     ("Bash", {"command": "cat ~/.cache/agentwatch/coach/budget"}),
     ("Read", {"file_path": f"{HOME}/.cache/agentwatch/coach/budget"}),

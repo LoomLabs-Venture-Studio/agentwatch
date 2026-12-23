@@ -121,6 +121,27 @@ numbers refer to the GitHub repository.
   "base64-encoded instructions"). Newly, a base64 run of 40 or more characters that decodes to
   printable text holding an override phrase counts as one match. The shared pattern and
   `SessionStats.injection_attempts` are unchanged.
+- Command guard, round-3 red team: more ways to change agentwatch's own controls now ask.
+  Every command that asked before still asks with the same reason.
+  - Brace expansion is read (bounded: 64 alternatives per word, 3 nesting levels; past the
+    bound the guard asks), so a control verb or state path spelled with `{...}` asks.
+  - A word built at run time (`$x`, `$(...)`, a backtick) as agentwatch's subcommand, or
+    after `guard`, `budget` or `notify`, asks. `notify ... --webhook` asks too.
+  - agentwatch run through a launcher the guard does not parse (`systemd-run`, `tmux`,
+    `screen`, `at`, `ssh`, `crontab`, ...) asks: the raw command text, quotes included, is
+    read for an agentwatch word followed by a control change. Quoted text that only names
+    one (an `echo`, a commit message) asks too, which fails safe.
+  - Any program that is not a known reader (`cat`, `less`, `head`, `ls`, `stat`, `grep`,
+    `rg`, `jq` without `-i`, `diff`, `sha256sum`, `python -m json.tool`, `test`, ...) asks
+    when an operand is one of agentwatch's state files: `touch`, `sponge`, `gawk -i
+    inplace`, `vim -es`, `scp`, `rename`, `setfacl`, `chattr`, `perl -i` and others.
+  - Glob operands are matched once per distinct operand, and past 256 distinct ones the
+    guard asks: 1 MB of `rm ~/.cache/*/*` drops from about 0.3 s to 0.1 s.
+  - `rm tests/fixtures/agentwatch/ignore.toml` no longer asks: an `agentwatch/ignore.toml`
+    under a `tests`, `test`, `fixtures` or `testdata` dir is not a suppression file.
+- `monitor_tamper` reports each distinct tamper in its window as its own finding (the
+  command or path is in the finding's identity), so `budget off` followed by a write to
+  `ignore.toml` lists both. It also catches the new guard forms above.
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose

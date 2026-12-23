@@ -281,6 +281,11 @@ GUARD_ADDED = {
     # `re`, GUARD_EXEMPT).
     '_CONTROL_RAW': ('budget\\s+(?:off|set)\\b|notify\\s+o(?:n|ff)\\b'
                      '|agentwatch[/\\\\]+(?:coach\\b|ignore\\.toml)', 2),
+    # Round 3: a brace sequence expression's body (G1) and a program name the
+    # state-operand check reads (G4); both fullmatch only.
+    '_BRACE_SEQ': ('(-?[0-9]{1,6}|[A-Za-z])\\.\\.(-?[0-9]{1,6}|[A-Za-z])'
+                   '(?:\\.\\.(-?[0-9]{1,6}))?', 0),
+    '_PROG_NAME': ('\\w[\\w.+-]*', 0),
 }
 
 # Sprint 49 Wave B2: every regex the ledger compiles or calls inline, as on
