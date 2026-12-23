@@ -152,6 +152,7 @@ def _password(text: str) -> tuple[str | None, list[tuple[str, str]]]:
     # Behind a wrapper.
     'password="$(nice echo Hunter2Pass)"', 'password="$(timeout 5 echo Hunter2Pass)"',
     'password="$(env -i echo Hunter2Pass)"', 'password="$(sudo -u root echo Hunter2Pass)"',
+    'password="$(nice echo Hunter2Pass 2>/dev/null)"',
     'password="$(busybox echo Hunter2Pass)"', 'password="$(timeout 5 cat <<<Hunter2Pass)"',
     'password="{abcdefghij}"', 'x = "{}".format(1); password = "{x9fQz7kk9}"',
     "password: '{password}'",  # no format use anywhere: a value (35dc817)
@@ -179,6 +180,9 @@ def test_password_literal_is_a_value(text):
     'password="$(ssh host echo Hunter2Pass)"',
     # A wrapped or here-string print of a variable holds no literal.
     'password="$(command echo $PW)"', 'password="$(nice printf %s $PW)"',
+    'password="$(command echo $PW 2>/dev/null)"', 'password="$(xargs echo < pw.txt)"',
+    'password="$(sudo -u app printf %s $PW > /dev/null)"',
+    'password="$(/bin/echo $(cat /run/secrets/pw))"', 'password="$(nice echo $(pass show db))"',
     'password="$(cat <<<$PW)"', 'password="$(jq -r .pw <<<$JSON)"',
     "cfg = 'password: \"{password}\"'.format(password=p)",
     "line = f'password: \"{db_password}\"'",

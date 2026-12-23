@@ -191,7 +191,7 @@ numbers refer to the GitHub repository.
   -S -O -o -F -J`, run in the background or with a `$` before its command still is.
 - Password values (round 3): `$(...)` is a value only when its first command prints a
   literal: `echo` or `printf`, now also as `/bin/echo` or behind `nice`, `timeout`, `env`,
-  `sudo`, `command` or `busybox`, or a program that prints its stdin given a literal
+  `sudo`, `command`, `busybox` or a similar wrapper, or a program that prints its stdin given a literal
   here-string (`cat <<<x`, `base64 -d <<<x`). Any other program stays a reference (`date +%s`,
   `node gen.js`, `ssh host echo x`). A `{name}` is a format field only next to `.format(`, an
   f-string or `%(`. `${NAME:-}` and `${NAME-}` are references; `${NAME:-postgres}` (stock local

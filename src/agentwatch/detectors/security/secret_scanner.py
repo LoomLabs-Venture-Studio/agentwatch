@@ -1334,6 +1334,18 @@ def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     return (m for m, value in _password_scan(pattern, text) if value)
 
 
+def _prints_literal(operands: list[str]) -> bool:
+    """An operand of echo / printf is a literal, read up to the first
+    redirection or substitution (`2>/dev/null`, `$(pass show x)`: not text
+    it prints as written)."""
+    for w in operands:
+        if any(c in w for c in "<>`") or "$(" in w:
+            return False
+        if _literal_word(w):
+            return True
+    return False
+
+
 def _literal_word(word: str) -> bool:
     """*word* is text written here: not an option, a variable or a printf
     format (`%s`)."""
@@ -1359,7 +1371,7 @@ def _substitution_reference(inner: str) -> bool:
         return True
     program = words[k].rsplit("/", 1)[-1]
     if program in _PRINTS:
-        return not any(_literal_word(w) for w in words[k + 1:])
+        return not _prints_literal(words[k + 1:])
     return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
 
 
