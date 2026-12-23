@@ -170,6 +170,20 @@ numbers refer to the GitHub repository.
   `/tmp/<x>/<path>` is cleanup only when the session made no symlink (same list as
   above). An rm fed more operands at run time (`$(...)`, backticks, `xargs`, `find
   -exec`) keeps the finding.
+- `c2_beacon`: a beacon-shaped command is judged by its network clients, read with the
+  command guard's shell reader. It is not a beacon when every curl / wget / nc call
+  names only loopback hosts with listed options (a `$NAME` port is read; a `$` host is
+  not; a URL in the query, `?ws=ws://127.0.0.1:9222`, must be local too), the command is
+  under 20,000 chars (the guard's reader limit), nothing in it reaches the network another way (ssh, an inline interpreter
+  program, a URL to another host, `/dev/tcp`, ...), and nothing in the session up to
+  it reroutes loopback. Other programs in the command do not matter (`cd`, `npm run dev
+  &`, `export PATH=...:$PATH`, `-w "%{http_code}\n"`). A private LAN literal (10/8,
+  172.16/12, 192.168/16) lowers it to MEDIUM (`details.lowered = "lan_poll"`).
+  Reroutes now include proxy settings (`http_proxy`, `https_proxy`, `all_proxy`, any
+  case; curl `-x`, `--proxy`, `--socks*`, `--preproxy`, `--connect-to`, `--resolve`;
+  `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
+  foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
+  -S -O -o -F -J`, run in the background or with a `$` before its command still is.
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose

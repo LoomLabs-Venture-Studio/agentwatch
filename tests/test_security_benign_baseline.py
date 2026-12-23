@@ -76,10 +76,10 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # reverse-shell pattern (test_takeover_socket.py: attacks still match).
     "python_socket_words": {},
     "attack_strings_as_data": {"takeover_command": "critical"},
-    # #317 QA round 2: only the exact loopback-poll shape is let go
-    # (network.loopback_only_command); this one also runs `npm run dev`, a
-    # program off that list, so develop's verdict stays.
-    "sleep_then_local_curl": {"c2_beacon": "critical"},
+    # Round 3 (board 2026-12-18, judge by meaning): a local-server poll is
+    # judged by its clients (network.local_poll_kind); `npm run dev &` next
+    # to it does not matter. Intended fix, not a lost detection.
+    "sleep_then_local_curl": {},
     "cron_curl_in_text": {"c2_beacon": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
