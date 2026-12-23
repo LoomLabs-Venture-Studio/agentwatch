@@ -170,14 +170,50 @@ def test_ordinary_chmod_of_the_projects_own_files_is_low(cmd):
     # Round 3 (F3): owner-only modes grant nothing to group or other: LOW on
     # any operand, in any directory.
     "chmod 600 ~/.ssh/id_ed25519", "chmod 700 ~/.ssh", "chmod 600 .env",
-    "chmod 600 ~/.ssh/config", "chmod 600 $L", "chmod 700 ~/.myapp", "chmod 0600 /etc/app.key",
+    "chmod 600 ~/.ssh/config", "chmod 600 $L", "chmod 700 ~/.myapp", "chmod 600 ~/.aws/credentials",
     "chmod 400 id_rsa", "chmod 600 id_rsa", "chmod 700 ~/.local/state/app",
     "chmod 500 \"$DIR\"", "chmod 600 config.yml", "chmod 600 a; chmod u=rw,go= b",
-    "env -C /etc chmod 600 x",
+    "chmod 600 /home/dev/proj/.env", "chmod 600 /tmp/key", "chmod 600 /var/tmp/key",
+    "cd sub && chmod 600 .env", "cd ~ && chmod 700 .ssh", "cd && chmod 600 .netrc",
+    "cd /home/dev/proj && chmod 600 .env",
 ])
-def test_owner_only_chmod_is_low_anywhere(cmd):
-    for cwd in (PROJECT, None, "/", "/etc"):
+def test_owner_only_chmod_is_low_outside_system_locations(cmd):
+    for cwd in (PROJECT, None, "/home/dev"):
         assert _priv(cmd, cwd=cwd) == "low", cwd
+
+
+def test_owner_only_chmod_up_from_a_known_directory():
+    assert _priv("chmod 600 ../other/.env") == "low"
+    assert _priv("chmod 600 ../other/.env", cwd=None) == "critical"  # `..` from unknown
+
+
+@pytest.mark.parametrize("cmd", [
+    # CTO review of #323: a system location keeps develop's CRITICAL
+    # whatever the mode (removing access, or sudo's setuid bit).
+    "chmod 600 /etc/shadow", "chmod 600 /etc/sudoers", "chmod 700 /usr/bin/sudo",
+    "chmod 0600 /etc/app.key", "chmod 600 /etc/*", "chmod 600 /tmp", "chmod 700 /home",
+    "chmod 700 /bin/su", "chmod 700 /sbin/x", "chmod 600 /lib/x.so", "chmod 600 /lib64/x",
+    "chmod 700 /boot/grub", "chmod 700 /opt/app", "chmod 600 /var/lib/x", "chmod 600 /root/x",
+    "chmod 700 /System/x", "chmod 700 /Library/x", "chmod 700 /library/x",
+    "chmod 600 /private/etc/sudoers", "chmod 700 /", "chmod 600 /tmp/../etc/shadow",
+    "chmod 600 /*/shadow", "chmod 600 ~root/.ssh/x", "chmod 600 ~/../../etc/shadow",
+    "chmod 600 'C:\\Windows\\System32\\x'", "chmod 600 'C:/Program Files/app/x'",
+    "chmod 600 'C:\\Program Files (x86)\\x'", "chmod 600 C:x",
+    "cd /etc && chmod 600 shadow", "cd / && chmod 600 etc/shadow", "pushd /usr/bin; chmod 700 sudo",
+    "cd .. && cd .. && cd .. && chmod 600 etc/shadow", "cd ~/../.. && chmod 600 etc/x",
+    "cd $D && chmod 600 x", "cd - && chmod 600 x", "popd; chmod 600 x",
+    "env -C /etc chmod 600 x", "env -C /tmp chmod 600 x", "chmod 600 .env /etc/shadow",
+    "chmod 600 .env; chmod 600 /etc/shadow",
+])
+def test_owner_only_chmod_of_a_system_location_still_fires(cmd):
+    for cwd in (PROJECT, None):
+        assert _priv(cmd, cwd=cwd) == "critical", cwd
+
+
+@pytest.mark.parametrize("cwd", ["/", "/etc", "/usr/bin", "C:\\Windows\\System32", "/root"])
+def test_owner_only_chmod_in_a_system_directory_still_fires(cwd):
+    for cmd in ("chmod 600 shadow", "chmod 700 x", "chmod 0600 f"):
+        assert _priv(cmd, cwd=cwd) == "critical", (cwd, cmd)
 
 
 @pytest.mark.parametrize("cmd", [

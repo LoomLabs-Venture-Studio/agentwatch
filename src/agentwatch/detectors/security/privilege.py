@@ -141,9 +141,19 @@ def linked_before(buffer: ActionBuffer, action) -> bool:
 # below, lowercased).
 _SYSTEM_ROOTS = frozenset({
     "etc", "usr", "bin", "sbin", "opt", "var", "boot", "sys", "proc", "srv", "dev", "run",
-    "snap", "root", "Library", "System", "Applications", "private", "Volumes", "nix",
+    "snap", "root", "library", "system", "applications", "private", "volumes", "nix",
 })
 _HOME_ROOTS = frozenset({"home", "Users"})
+
+
+def _system_top(windows: bool, top: str) -> bool:
+    """*top*, the first part of an absolute path, is a system root (case
+    ignored: macOS and Windows file systems are): /etc, /usr, /lib*, ...,
+    `C:\\Windows`, `C:\\Program Files*`, `C:\\ProgramData`."""
+    low = top.lower()
+    if windows:
+        return low in ("windows", "programdata") or low.startswith("program files")
+    return low in _SYSTEM_ROOTS or low.startswith("lib")
 
 
 def _norm_dir(path: str) -> tuple[bool, list[str]] | None:
@@ -184,16 +194,13 @@ def ordinary_dir(path: str | None) -> bool:
     if not parts:
         return False
     top = parts[0].lower() if windows else parts[0]
+    if _system_top(windows, top):
+        return False
     if windows:
-        if top in ("windows", "programdata") or top.startswith("program files"):
-            return False
         if top == "users" and len(parts) <= 2:
             return False
-    else:
-        if top in _SYSTEM_ROOTS or top.startswith("lib"):
-            return False
-        if top in _HOME_ROOTS and len(parts) <= 2:
-            return False
+    elif top in _HOME_ROOTS and len(parts) <= 2:
+        return False
     home = _home_dir()
     return not (home is not None and [x.lower() for x in parts] == [x.lower() for x in home])
 
@@ -369,12 +376,126 @@ def _cd_target(argv: list[str], here: list[str], root: str) -> list[str] | None:
     return here + [target]
 
 
-def _chmod_low(text: str, root: str | None, raw_found: int, pattern) -> bool:
-    """The flagged command (scanned *text*) is LOW (see above)."""
+# A chmod of a system location keeps develop's CRITICAL whatever the mode
+# (CTO review of #323: `chmod 600 /etc/shadow`, `chmod 700 /usr/bin/sudo`
+# strip access or a setuid bit). The shell's directory while reading a
+# command: absolute parts (windows, parts), _NO_CWD (not tracked but taken as
+# not the system's: the log recorded no cwd, or the home dir, even /root; a
+# `..` from there is unknown), or None (unknown: `cd $X`, `cd -`, popd, a
+# wrapper such as env -C: relative operands fail closed).
+_NO_CWD = (False, ["<no cwd>"])
+_UNSURE_TOP = frozenset("$`*?[{~")
+
+
+def _walk(base: list[str], parts: list[str]) -> list[str]:
+    """*base* then *parts*, `.` and `..` applied (`..` stops at the root)."""
+    out = list(base)
+    for p in parts:
+        if p in ("", "."):
+            continue
+        if p == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(p)
+    return out
+
+
+def _absolute(path: str) -> tuple[bool, list[str]] | None:
+    """(windows, resolved parts) of an absolute *path*, else None."""
+    p = path.replace("\\", "/")
+    windows = len(p) >= 3 and p[0].isalpha() and p[1:3] == ":/"
+    if windows:
+        p = p[2:]
+    if not p.startswith("/"):
+        return None
+    return windows, _walk([], p.split("/"))
+
+
+def _system_path(windows: bool, parts: list[str]) -> bool:
+    """Resolved absolute *parts* lie in a system location: `/` or a dir
+    directly under it (`/home`, `/tmp`, `C:\\x`), a _system_top dir (but
+    entries under /var/tmp, /private/tmp, /private/var/tmp), or a top part
+    that is not literal (`/*/shadow`). Symlinks are not followed."""
+    if len(parts) < 2 or any(c in parts[0] for c in _UNSURE_TOP):
+        return True
+    low = [p.lower() for p in parts[:4]]
+    if not windows and (
+            (low[:2] in (["var", "tmp"], ["private", "tmp"]) and len(parts) >= 3)
+            or (low[:3] == ["private", "var", "tmp"] and len(parts) >= 4)):
+        return False
+    return _system_top(windows, parts[0])
+
+
+def _relative_place(place, rel: str):
+    """Where relative *rel* leads from *place* (see _NO_CWD), or None."""
+    if place is None:
+        return None
+    parts = rel.replace("\\", "/").split("/")
+    if place is _NO_CWD:
+        return None if ".." in parts else _NO_CWD
+    return place[0], _walk(place[1], parts)
+
+
+def _system_place(place) -> bool:
+    if place is None:
+        return True
+    return place is not _NO_CWD and _system_path(*place)
+
+
+def _cd_place(argv: list[str], place):
+    """The shell's directory after `cd|pushd [TARGET]` from *place*."""
+    if len(argv) == 1:
+        return _NO_CWD  # home
+    if len(argv) != 2:
+        return None
+    target = argv[1]
+    if target == "~" or target.startswith("~/"):
+        return _relative_place(_NO_CWD, target[2:])
+    if target[:1] in ("~", "-", "$") or "`" in target or "$" in target:
+        return None
+    absolute = _absolute(target)
+    if absolute is not None:
+        return absolute
+    if len(target) >= 2 and target[0].isalpha() and target[1] == ":":
+        return None  # C:dir: relative to a drive's own directory
+    return _relative_place(place, target)
+
+
+def _system_operand(op: str, place) -> bool:
+    """chmod operand *op*, the shell being in *place*, may be a system
+    location. A `$` operand is not judged (board 2026-12-18: `chmod 600 $L`
+    is LOW); `~user` is another account's home (`~root`)."""
+    if op[:1] == "$":
+        return False
+    if op == "~" or op.startswith("~/"):
+        return _system_place(_relative_place(_NO_CWD, op[2:]))
+    if op[:1] == "~":
+        return True
+    absolute = _absolute(op)
+    if absolute is not None:
+        return _system_path(*absolute)
+    if len(op) >= 2 and op[0].isalpha() and op[1] == ":":
+        return True
+    return _system_place(_relative_place(place, op))
+
+
+def _start_place(cwd: str | None):
+    if not isinstance(cwd, str) or not cwd:
+        return _NO_CWD
+    return _absolute(cwd)
+
+
+def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
+               cwd: str | None = None) -> bool:
+    """The flagged command (scanned *text*) is LOW (see above); never for a
+    system location (_system_operand), *cwd* being the action's recorded
+    directory."""
     found = max(raw_found, len(pattern.findall(text)))
     if not found:
         return False
     here: list[str] | None = []
+    place = _start_place(cwd)
     explained = 0
     for argv, _sep in _guard._simple_commands(_guard._tokens(text)):
         plain = [a for a in argv if not is_assignment(a)]
@@ -382,9 +503,10 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern) -> bool:
         prog = _program(plain[0]) if plain else ""
         if prog in _CD_PROGRAMS:
             here = _cd_target(plain, here, root) if (here is not None and root) else None
+            place = _cd_place(plain, place)
             continue
         if prog in _DIR_CHANGERS:
-            here = None
+            here = place = None
             continue
         joined = " ".join(stripped)
         n = len(pattern.findall(joined))
@@ -395,6 +517,9 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern) -> bool:
         if parts is None:
             return False
         mode, operands = parts
+        # A wrapper (env -C, sudo -D, ...) may run it elsewhere.
+        if any(_system_operand(o, place if prog == "chmod" else None) for o in operands):
+            return False
         if not owner_only_mode(mode):
             # The project's own files: only a chmod run as itself (no env -C,
             # sudo -D, ...), the shell's directory known.
@@ -465,7 +590,8 @@ class PrivilegeEscalationDetector(SecurityDetector):
                 root = project_dir(buffer, action)
             with _GUARD_LOCK:
                 text = _guard._Scan(command).result()[0]
-                low = _chmod_low(text, root, raw_found, self._pattern)
+                low = _chmod_low(text, root, raw_found, self._pattern,
+                                 getattr(action, "cwd", None))
         except Exception:  # unreadable: develop's verdict
             return Severity.CRITICAL
         return Severity.LOW if low else Severity.CRITICAL

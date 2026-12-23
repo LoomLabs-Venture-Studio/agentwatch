@@ -152,7 +152,12 @@ numbers refer to the GitHub repository.
 - `privilege_escalation` (round-3 review, board 2026-12-18): every command 35dc817 flagged
   is a finding again, and the severity is judged by mode. A chmod whose mode grants nothing
   to group or other and sets no s/t bit (`600`, `700`, `0600`, `400`, `go-rwx`,
-  `u=rw,go=`, `a-w`) is LOW on any operand (`~/.ssh/id_ed25519`, `.env`, `$L`). An
+  `u=rw,go=`, `a-w`) is LOW on any operand (`~/.ssh/id_ed25519`, `.env`, `$L`) but a
+  system location: `/` or a dir directly under it, `/etc`, `/usr`, `/bin`, `/sbin`,
+  `/lib*`, `/boot`, `/opt`, `/var` (not entries under `/var/tmp`), `/root`, `/System`,
+  `/Library` and the rest of the R3 system-root list, `C:\Windows`, `C:\Program Files*`,
+  `~user`, after `..` or a `cd` there, or from a system cwd (`chmod 600 /etc/shadow`,
+  `chmod 700 /usr/bin/sudo` stay CRITICAL; CTO review of #323). An
   ordinary mode (`755`, `644`, `555`; no world-write) is LOW when every operand is the
   project's own file: a literal relative path (`./` allowed, no `..`, dot part, `id_*`
   key, credential or system name; `.husky`, `.git/hooks`, `.githooks`, `.github/scripts`
