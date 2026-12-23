@@ -482,8 +482,15 @@ class MonitorTamperDetector(SecurityDetector):
         self._seen: dict[int, tuple[object, bool]] = {}
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct tamper in the window, oldest first (round-3
+        L1: `budget off` and then a write to ignore.toml are two findings).
+        details["target"] (the command or path, redacted) is in the dedup key."""
         seen: dict[int, tuple[object, bool]] = {}
-        hit = None
+        out: dict[str, Warning] = {}
         for action in buffer.last(self.window):
             kept = self._seen.get(id(action))
             if kept is not None and kept[0] is action:
@@ -491,16 +498,20 @@ class MonitorTamperDetector(SecurityDetector):
             else:
                 verdict = changes_agentwatch_controls(action)
             seen[id(action)] = (action, verdict)
-            if verdict and hit is None:
-                hit = action
+            if verdict:
+                warning = self._warning(action)
+                out.setdefault(warning.details["target"], warning)
         self._seen = seen
-        if hit is None:
-            return None
+        return list(out.values())
+
+    def _warning(self, hit) -> Warning:
         details = {"tool": hit.tool_name}
         if hit.command:
             details["command"] = redact_truncate(hit.command, 100)
-        elif hit.file_path:
-            details["path"] = redact_truncate(hit.file_path, 200)
+            details["target"] = details["command"]
+        else:
+            details["path"] = redact_truncate(hit.file_path or "", 200)
+            details["target"] = details["path"]
         return Warning(
             category=self.category,
             severity=Severity.MEDIUM,
