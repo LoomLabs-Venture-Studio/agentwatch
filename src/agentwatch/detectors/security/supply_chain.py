@@ -11,8 +11,19 @@ from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from .inert_text import (
+    AGENT_FILES,
+    AGENT_NAMES,
+    DOC_EXTENSIONS,
+    TEXT_MAX,
+    Proof,
+    agent_file,
+    agent_path,
+    holds_install,
+    prove,
+)
 from .secret_scanner import redact_truncate
-from .shell_words import bounded, code_view, strip_heredoc_bodies
+from .shell_words import bounded, code_view, interpreter, strip_heredoc_bodies
 
 
 class MaliciousSkillDetector(SecurityDetector):
@@ -206,316 +217,297 @@ class SkillChainDetector(SecurityDetector):
         return None
 
 
-# skill_install (round 3, board: judge by meaning): the install words must be
-# executed, as the shell reader sees them (shell_words.statement_spans). Text
-# that is only data is left out before develop's regex runs on the rest:
-# - a heredoc body `cat` or `tee` writes to a file or prints (quoted or not;
-#   in an unquoted body the substitutions still run and stay),
-# - a heredoc or message given to gh / git / glab / hub, and the values of
-#   their --body / -b / -m / --message / --notes / --title options
-#   (`"$(cat <<'EOF' ... EOF)"` included),
-# - the arguments of echo / printf not piped on, and of grep-likes, sed and
-#   awk scripts that run nothing.
-# The words of an inline program (`python -c`, `node <<EOF`) or a body written
-# to a source file are another language: they count when that code starts a
-# process, names an agent's config, or calls an install function. Data still
-# counts when it is written to an agent instruction file or dir, a dot-file,
-# any file that is not a document or source file, a relative path after a cd
-# into an agent dir, or a file a shell runs later in the session (`bash f`,
-# `source f`, `cat f | sh`, `./f`). Over 64 KB, or when the reader gives up:
-# develop's regex verdict on the whole text.
-_SKILL_SAFE_MAX = 64 * 1024
-_DOC_EXTENSIONS = frozenset({"md", "markdown", "txt", "rst", "adoc"})
-# Agent instruction files: text there is read by an agent as instructions.
-_AGENT_FILES = frozenset({
-    "claude.md", "claude.local.md", "agents.md", "agent.md", "gemini.md", "conventions.md",
-    "copilot-instructions.md", "skill.md", ".windsurfrules", ".clinerules", ".cursorrules",
-})
-# Directories an agent reads commands, agents and skills from.
-_AGENT_DIRS = frozenset({
-    "commands", "agents", "skills", ".claude", ".cursor", ".github", ".windsurf", ".clinerules",
-    ".gemini", ".codex", ".continue",
-})
-_MESSAGE_PROGRAMS = frozenset({"gh", "git", "glab", "hub"})
-# Their subcommands that take a message (a heredoc or option value given to
-# any other, `git apply <<'EOF'`, is not a message).
-_GIT_MESSAGE = frozenset({"commit", "tag", "notes", "stash", "merge", "revert"})
-_FORGE_NOUNS = frozenset({"pr", "issue", "release", "mr", "gist"})
-_FORGE_VERBS = frozenset({"create", "edit", "comment", "review", "note", "new"})
-_GIT_VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "-R", "--repo"})
-_MOVERS = frozenset({"cp", "mv", "install", "ln", "rsync", "copy", "move"})
-_MESSAGE_OPTIONS = frozenset({"--body", "-b", "-m", "--message", "--notes", "--title"})
-_GREPS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack"})
-_PRINTERS = frozenset({"echo", "printf"})
-_RUN_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "source", "."})
-# Inline code (another language) that starts a process, names an agent's
-# config, or calls an install function: its install words count.
-_SPAWNS = compile_linear(
-    r"subprocess|os\.system|popen|spawn|child_process|shell\s*=\s*true"
-    r"|(?:^|[^a-z0-9_])(?:exec(?:sync|file|v|vp|l|lp)?|system|install)\s*\("
-    r"|%x[({\[]|qx[({\[/]|\.claude|\.cursor|skills/|skill\.md|agents\.md|claude\.md",
-    re.IGNORECASE,
-)
+# skill_install: the regex below, on the raw command, is the verdict. It is
+# dropped only on proof that the text is inert:
+# - inert_text.prove(): every statement of the command is one of a closed set
+#   of forms that neither run, move nor store an install command (a grep, a
+#   git or gh message, prose written to an ordinary document);
+# - or the command is nothing but quoted heredoc writes to documents
+#   (_doc_bodies, #317), which may hold any text.
+# No list of the ways text can run: whatever is not proven keeps the finding.
+# A document let through is remembered, and a later command that may run it or
+# move it to an agent's instructions is reported (_reaches).
+_SKILL_SAFE_MAX = TEXT_MAX
+# Directories whose documents an agent reads as instructions (_doc_path).
+_INSTRUCTION_DIRS = frozenset({"commands", "agents", "rules", "clawd"})
+_HEREDOC_PATH = r"([A-Za-z0-9_][A-Za-z0-9_./-]*)"
+_HEREDOC_DELIM = r"(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\")"
+_HEREDOC_HEADERS = [
+    compile_linear(r"cat[ \t]+>>?[ \t]*" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*" + _HEREDOC_DELIM),
+    compile_linear(r"cat[ \t]+<<[ \t]*" + _HEREDOC_DELIM + r"[ \t]*>>?[ \t]*" + _HEREDOC_PATH),
+    compile_linear(r"tee[ \t]+(?:-a[ \t]+)?" + _HEREDOC_PATH + r"[ \t]+<<[ \t]*"
+                   + _HEREDOC_DELIM + r"(?:[ \t]*>[ \t]*/dev/null)?"),
+]
 
 
-def _message_command(name: str, texts: list[str]) -> bool:
-    """`git commit|tag|notes|...`, `gh|glab|hub pr|issue|release create|edit|
-    comment|...` (global options skipped): their messages are data."""
-    if name not in _MESSAGE_PROGRAMS:
+def _doc_path(path: str) -> bool:
+    """*path* is a relative document file (DOC_EXTENSIONS) with no `..`,
+    no dot-dir or dot-file, no `skill` in any part and not an agent
+    instruction file or under _INSTRUCTION_DIRS."""
+    parts = path.lower().split("/")
+    name = parts[-1]
+    if name in AGENT_FILES or name.rpartition(".")[2] not in DOC_EXTENSIONS:
         return False
-    sub: list[str] = []
-    skip = False
-    for t in texts:
-        if skip:
-            skip = False
+    return not any(p in ("", "..") or p.startswith(".") or "skill" in p
+                   or p in _INSTRUCTION_DIRS for p in parts)
+
+
+def _heredoc_header(line: str) -> tuple[str, str] | None:
+    """(delimiter, path) of *line* when it is exactly a heredoc write to a
+    document (see above), else None."""
+    for rx in _HEREDOC_HEADERS:
+        m = rx.fullmatch(line.strip())
+        if m is None:
             continue
-        if t.startswith("-"):
-            skip = t in _GIT_VALUE_OPTIONS
-            continue
-        sub.append(t)
-        if len(sub) == 2:
-            break
-    if name == "git":
-        return sub[:1] != [] and sub[0] in _GIT_MESSAGE
-    return len(sub) == 2 and sub[0] in _FORGE_NOUNS and sub[1] in _FORGE_VERBS
+        groups = [g for g in m.groups() if g is not None]
+        path, delim = (groups[0], groups[1]) if rx is not _HEREDOC_HEADERS[1] else (
+            groups[1], groups[0])
+        return (delim, path) if _doc_path(path) else None
+    return None
 
 
-def _target_kind(path: str) -> str:
-    """"agent" (an agent file or dir, a dot name, `..`, or an unknown path),
-    "doc", "code" (a source file), or "other"."""
-    from agentwatch.parser.security_patterns import _CODE_EXTENSIONS
-
-    if not path or any(c in path for c in "$`*?{}"):
-        return "agent"
-    parts = [p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")]
-    if not parts:
-        return "agent"
-    if parts[-1] in _AGENT_FILES or any(
-            p == ".." or p.startswith(".") or p in _AGENT_DIRS for p in parts):
-        return "agent"
-    ext = parts[-1].rpartition(".")[2] if "." in parts[-1] else ""
-    if ext in _DOC_EXTENSIONS:
-        return "doc"
-    if ext in _CODE_EXTENSIONS:
-        return "code"
-    return "other"
-
-
-def _agent_dir(path: str) -> bool:
-    parts = [p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".", "..")]
-    return any(p.startswith(".") or p in _AGENT_DIRS for p in parts) or any(
-        c in path for c in "$`")
-
-
-def _file_key(path: str) -> str:
-    key = path.replace("\\", "/").strip()
-    while key.startswith("./"):
-        key = key[2:]
-    return key
-
-
-def _same(a: str, b: str) -> bool:
-    """*a* and *b* may name the same file (equal, or one ends with the other
-    after a `/`)."""
-    a, b = _file_key(a), _file_key(b)
-    if not a or not b:
-        return False
-    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+def _doc_bodies(command: str) -> tuple[list[tuple[int, int]], list[str]] | None:
+    """The (start, end) spans of the heredoc bodies, and the documents
+    written, when *command* is only heredoc writes to documents
+    (_heredoc_header), each closed by its delimiter alone on a line; else
+    None."""
+    spans: list[tuple[int, int]] = []
+    paths: list[str] = []
+    pos, n = 0, len(command)
+    while pos < n:
+        end = command.find("\n", pos)
+        end = n if end < 0 else end
+        line = command[pos:end]
+        if line.strip():
+            header = _heredoc_header(line)
+            if header is None or end >= n:
+                return None
+            delim, path = header
+            body = end + 1
+            close = body
+            while True:
+                nl = command.find("\n", close)
+                stop = n if nl < 0 else nl
+                if command[close:stop] == delim:
+                    break
+                if nl < 0:
+                    return None  # never closed
+                close = nl + 1
+            spans.append((body, close))
+            paths.append(path)
+            end = stop
+        pos = end + 1
+    return (spans, paths) if spans else None
 
 
-class _View:
-    """A command's skill_install reading (see above)."""
-
-    __slots__ = ("hit", "written", "runs", "agent_cd", "relative", "moves")
-
-    def __init__(self) -> None:
-        self.hit = False
-        self.written: list[str] = []  # documents written with install words
-        self.runs: list[str] = []  # files a shell runs
-        self.agent_cd = False
-        self.relative = False  # a document above has a relative path
-        self.moves: list[tuple[list[str], str]] = []  # (sources, destination)
-
-
-def _minus(span: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """*span* without the *holes* inside it."""
-    out = []
-    pos, end = span
-    for a, b in sorted(holes):
-        if b <= pos or a >= end:
-            continue
-        if a > pos:
-            out.append((pos, a))
-        pos = max(pos, b)
-    if pos < end:
-        out.append((pos, end))
-    return out
-
-
-def _word_data(w) -> list[tuple[int, int]]:
-    """A data word's spans, its substitutions (code) left in, the bodies of
-    its `$(cat <<'EOF' ... EOF)` left out."""
-    return _minus((w.start, w.end), w.code) + list(w.data)
-
-
-def _targets(st, words, prog: str) -> list[str]:
-    out = [w.text for op, w in st.redirs if op in (">", ">>")]
-    if prog == "tee":
-        out += [w.text for w in words if not w.text.startswith("-")]
-    return [t for t in out if not t.startswith("/dev/")]
-
-
-def _view(command: str, pattern) -> _View | None:
-    """The reading of *command* (at most _SKILL_SAFE_MAX chars), or None when
-    the shell reader gives up."""
-    from .shell_words import _sed_script_prints, inline_programs, interpreter, statement_spans
-
-    statements = statement_spans(command)
-    if statements is None:
+def _heredocs_hold(command: str, pattern) -> list[str] | None:
+    """The documents written, when *command* is only heredoc writes to
+    documents and every match of *pattern* lies inside a body; else None."""
+    found = _doc_bodies(command)
+    if found is None:
         return None
-    view = _View()
-    blank: list[tuple[int, int]] = []  # data, left out of the regex's text
-    # (spans, target files) of data that must not hold install words when
-    # written to a kept target; and inline code spans to judge.
-    written: list[tuple[list[tuple[int, int]], list[str]]] = []
-    code: list[tuple[int, int]] = []
-    prev = None
-    for st in statements:
-        prog_at = st.program()
-        name = prog_at[1] if prog_at else ""
-        words = st.words[prog_at[0] + 1:] if prog_at else []
-        texts = [w.text for w in words]
-        if name in ("cd", "pushd") and texts:
-            view.agent_cd = view.agent_cd or _agent_dir(texts[-1])
-        # Files a shell runs.
-        if name in _RUN_SHELLS and "-c" not in texts:
-            view.runs += [t for t in texts if not t.startswith("-")][:1]
-            view.runs += [w.text for op, w in st.redirs if op == "<"]
-            if st.pipe_in and prev is not None and prev[0] == "cat":
-                view.runs += [t for t in prev[1] if not t.startswith("-")]
-        if prog_at and "/" in st.words[prog_at[0]].text:
-            view.runs.append(st.words[prog_at[0]].text)
-        # Copies and moves (`cp notes.md .claude/commands/x.md`, `cat notes.md
-        # >> CLAUDE.md`): a written document may reach an agent file later.
-        operands = [t for t in texts if not t.startswith("-")]
-        if name in _MOVERS and len(operands) >= 2:
-            view.moves.append((operands[:-1], operands[-1]))
-        if name in ("cat", "tee", "dd") or name in _MOVERS:
-            for t in _targets(st, words, ""):
-                view.moves.append((operands if name == "cat" else [
-                    w.text for op, w in st.redirs if op == "<"], t))
-        prev = (name, texts)
-        # Heredoc bodies.
-        for h in st.heredocs:
-            body = _minus((h.start, h.end), h.code)
-            if name in ("cat", "tee") and not st.pipe_out:
-                blank += body
-                written.append((body, _targets(st, words, name)))
-            elif _message_command(name, texts):
-                blank += body
-            elif interpreter(name):
-                blank += body
-                code += body
-        if not prog_at:
-            continue
-        if interpreter(name):
-            for span in inline_programs(st, command):
-                if all(not (h.start <= span[0] < h.end) for h in st.heredocs):
-                    w = next(x for x in words if x.start == span[0])
-                    parts = _word_data(w)
-                    blank += parts
-                    code += parts
-        elif name in _PRINTERS and not st.pipe_out:
-            parts = [p for w in words for p in _word_data(w)]
-            blank += parts
-            written.append((parts, _targets(st, words, name)))
-        elif name in _GREPS or (name == "git" and texts[:1] == ["grep"]):
-            if not any(t == "--pre" or t.startswith("--pre=") for t in texts):
-                blank += [p for w in words for p in _word_data(w)]
-        elif name == "sed" and not _sed_script_prints(texts):
-            blank += [p for w in words for p in _word_data(w)]
-        elif name in ("awk", "gawk") and not any(
-                "system" in t or "|" in t or "getline" in t for t in texts):
-            blank += [p for w in words for p in _word_data(w)]
-        elif _message_command(name, texts):
-            for k, w in enumerate(words):
-                t = w.text
-                if t in _MESSAGE_OPTIONS and k + 1 < len(words):
-                    blank += _word_data(words[k + 1])
-                elif t.startswith("--") and t.partition("=")[0] in _MESSAGE_OPTIONS:
-                    blank += _word_data(w)
-                elif t[:2] in ("-m", "-b") and len(t) > 2 and not t.startswith("--"):
-                    blank += _word_data(w)
-    # The executed text: develop's regex on what is left. (Slices below, not
-    # search(text, pos, end): RE2 reads the whole text on each call.)
-    pieces, pos = [], 0
-    for a, b in sorted(blank):
-        if a > pos:
-            pieces.append(command[pos:a])
-        pos = max(pos, b)
-    pieces.append(command[pos:])
-    if pattern.search("\n".join(pieces)):
-        view.hit = True
-        return view
-    for a, b in code:
-        if pattern.search(command[a:b]) and _SPAWNS.search(command[a:b]):
-            view.hit = True
-            return view
-    matched = pattern.search(command) is not None
-    for spans, targets in written:
-        # Text written to an agent file or dir (`.claude/skills/x/SKILL.md`):
-        # the whole command's regex verdict, as on 35dc817 (the install word
-        # may sit in the path, the text in another word).
-        if matched and any(_target_kind(t) == "agent" for t in targets):
-            view.hit = True
-            return view
-        if not any(pattern.search(command[a:b]) for a, b in spans):
-            continue
-        for t in targets:
-            kind = _target_kind(t)
-            if kind == "code":
-                if any(_SPAWNS.search(command[a:b]) for a, b in spans):
-                    view.hit = True
-                    return view
-            elif kind != "doc":
-                view.hit = True
-                return view
-            else:
-                view.written.append(t)
-                view.relative = view.relative or not t.replace("\\", "/").startswith(
-                    ("/", "~"))
-    return view
-
-
-def _decide(view: _View, written: list[str], agent_cd: bool) -> bool:
-    if view.hit:
-        return True
-    if view.written and view.relative and (agent_cd or view.agent_cd):
-        return True
-    known = written + view.written
-    if any(_same(r, w) for r in view.runs for w in known):
-        return True
-    # A written document copied, moved, linked or appended to anything but
-    # another document (an agent file or dir, a script).
-    return any(_target_kind(dest) != "doc" or (agent_cd or view.agent_cd)
-               for sources, dest in view.moves
-               if any(_same(src, w) for src in sources for w in known))
+    spans, paths = found
+    starts = [a for a, _ in spans]  # in order, not overlapping
+    for m in pattern.finditer(command):
+        k = bisect_right(starts, m.start()) - 1
+        if k < 0 or m.end() > spans[k][1]:
+            return None
+    return paths
 
 
 def runs_skill_install(command: str, pattern) -> bool:
     """One command's verdict (see above), with no session before it."""
-    if not isinstance(command, str) or not command or not pattern.search(command):
+    return SkillSession(pattern).verdict(command)
+
+
+# --- a document let through, then used ---
+
+_SESSION_FILES_MAX = 64  # documents remembered; past it no write is exempt
+_WILD_MAX = 256  # distinct words with a wildcard compared per command
+# How much a remembered document's text could do.
+_PROSE_KEPT = 0  # prose, no finding on develop: only an agent file matters
+_PROSE = 1  # prose the proof let through
+_INSTALL = 2  # install commands in a quoted heredoc (_doc_bodies)
+_RUNS_OPERANDS = frozenset({"xargs", "parallel", "-exec", "-execdir", "-ok"})
+_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "source", "eval"})
+_CD = compile_linear(r"(?:^|[\s;&|({])(cd|pushd|popd|chdir|ln|mklink)(?:[ \t]+([^\s;&|)]*))?")
+_AFTER_CD = frozenset({"", " ", "\t", "\r", "\n", ";", "&", "|", ")"})
+_TOKEN_EDGES = str.maketrans({
+    **{c: " " for c in " \t\r\n;|&<>()=,:@"}, **{c: None for c in "'\"\\"}, "`": " $ ",
+})
+_WINDOWS_EDGES = str.maketrans({"\\": "/"})
+# Redirections that write no file.
+_NOT_WRITES = ("2>&1", ">&2", "2>/dev/null", "&>/dev/null", ">/dev/null", "> /dev/null")
+_RUNS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "busybox", "source", "eval",
+    "xargs", "parallel", "-exec", "-execdir", "-ok", "exec", "ssh", "docker", "podman", "tmux",
+    "at", "batch", "crontab",
+})
+_MOVES = frozenset({"cp", "mv", "ln", "install", "rsync", "tar", "dd", "scp", "zip", "cpio",
+                    "tee", "sponge", "copy", "move"})
+_PRINTS_MESSAGES = frozenset({"log", "show", "cat-file", "tag", "for-each-ref", "view", "api",
+                              "format-patch", "notes", "reflog"})
+
+
+def _wildcard(name: str) -> list[str] | None:
+    """The literal pieces of a word with a glob, brace or variable, in order
+    (`n*` is `["n", ""]`); None for a plain word."""
+    out: list[str] = []
+    piece: list[str] = []
+    i, n = 0, len(name)
+    while i < n:
+        c = name[i]
+        if c == "{":  # `n.m{d,x}`: anything from here on
+            out.append("".join(piece))
+            return [*out, ""]
+        if c in "*?[$":
+            out.append("".join(piece))
+            piece.clear()
+            i += 1
+            if c == "$":
+                while i < n and (name[i].isalnum() or name[i] == "_"):
+                    i += 1
+            elif c == "[":
+                close = name.find("]", i)
+                i = close + 1 if close >= 0 else n
+            continue
+        piece.append(c)
+        i += 1
+    return [*out, "".join(piece)] if out else None
+
+
+def _fits(pieces: list[str], name: str) -> bool:
+    if not name.startswith(pieces[0]) or not name.endswith(pieces[-1]):
         return False
-    if len(command) > _SKILL_SAFE_MAX:
-        return True
-    try:
-        view = _view(command, pattern)
-    except Exception:  # unreadable: the regex match stands
-        return True
-    return True if view is None else _decide(view, [], False)
+    at = len(pieces[0])
+    for p in pieces[1:-1]:
+        at = name.find(p, at)
+        if at < 0:
+            return False
+        at += len(p)
+    return True
 
 
-_SESSION_FILES_MAX = 64  # written documents remembered per session
+class SkillSession:
+    """skill_install verdicts, command by command: what the proof let through
+    is remembered, by file name."""
+
+    def __init__(self, pattern) -> None:
+        self._pattern = pattern
+        self._docs: dict[str, int] = {}  # file name -> _PROSE_KEPT / _PROSE / _INSTALL
+        self._dirs: set[str] = set()  # directories holding them
+        self._messages = False  # a git or gh message was let through
+        # Where a relative path may lead: into an agent's directory (undone by
+        # a later `cd /abs`), or unknown for good (`cd "$X"`, a link).
+        self._agent_cwd = False
+        self._unknown_cwd = False
+
+    def verdict(self, command) -> bool:
+        if not isinstance(command, str) or not command:
+            return False
+        matched = bool(self._pattern.search(command))
+        self._directories(command)
+        if not (matched or self._docs or self._messages):
+            return False
+        relative = not (self._agent_cwd or self._unknown_cwd)
+        proof = prove(command, relative)
+        if proof is not None:
+            return self._remember(command, proof) if matched else self._copied(proof)
+        written = None
+        if matched and len(command) <= _SKILL_SAFE_MAX and not self._agent_cwd:
+            written = _heredocs_hold(command, self._pattern)
+        if written is not None:
+            level = _INSTALL if holds_install(command) else _PROSE_KEPT
+            return not all([self._keep(p, level) for p in written])
+        return matched or self._reaches(command)
+
+    def _keep(self, path: str, level: int) -> bool:
+        """Remember a written document; False when there is no room, so the
+        finding stands."""
+        parts = path.lower().split("/")
+        name = parts[-1]
+        if name not in self._docs and len(self._docs) >= _SESSION_FILES_MAX:
+            return False
+        self._docs[name] = max(level, self._docs.get(name, 0))
+        self._dirs.add(parts[-2] if len(parts) > 1 else ".")
+        return True
+
+    def _remember(self, command: str, proof: Proof) -> bool:
+        self._messages = self._messages or proof.messages
+        kept = [self._keep(p, _PROSE) for p in proof.docs]
+        return not all(kept) or self._copied(proof)
+
+    def _copied(self, proof: Proof) -> bool:
+        kept = []
+        for source, target in proof.copies:
+            level = self._docs.get(source.lower().rsplit("/", 1)[-1])
+            if level is not None:
+                kept.append(self._keep(target, level))
+        return not all(kept)
+
+    def _directories(self, command: str) -> None:
+        """Follow the session's `cd`s (heredoc bodies left out). Links make
+        every later relative path unknown."""
+        if not any(w in command for w in ("cd", "pushd", "popd", "chdir", "ln", "mklink")):
+            return
+        if len(command) > TEXT_MAX:
+            self._unknown_cwd = True
+            return
+        text = strip_heredoc_bodies(command)
+        found = [m for m in _CD.finditer(text) if text[m.end():m.end() + 1] in _AFTER_CD]
+        for m in found:
+            target = (m.group(2) or "").replace("'", "").replace('"', "")
+            if agent_path(target):
+                self._agent_cwd = True
+            if ".." in target or target[:1] == "-" or any(c in target for c in "$`*?{\\") \
+                    or m.group(1) in ("popd", "ln", "mklink"):
+                self._unknown_cwd = True
+            elif len(found) == 1 and target[:1] == "/" and not text[:m.start(1)].strip() \
+                    and not agent_path(target):
+                self._agent_cwd = False
+
+    def _reaches(self, command: str) -> bool:
+        """*command*, not proven inert, may run a remembered document or put
+        it where an agent reads it. By word: a file name, or a word a glob or
+        a variable could make one."""
+        low = command.lower()
+        words = set(low.translate(_TOKEN_EDGES).split())
+        if "\\" in low:
+            words.update(low.translate(_WINDOWS_EDGES).translate(_TOKEN_EDGES).split())
+        names = {w.rsplit("/", 1)[-1] for w in words}
+        for harmless in _NOT_WRITES:
+            low = low.replace(harmless, " ")
+        writes = ">" in low
+        agent = any(agent_file(w) for w in words)
+        if self._messages and agent and writes and not names.isdisjoint({"git", "gh"}) \
+                and not words.isdisjoint(_PRINTS_MESSAGES):
+            return True
+        if not self._docs:
+            return False
+        moves = writes or not names.isdisjoint(_MOVES)
+        runs = not names.isdisjoint(_RUNS) or any(interpreter(n) for n in names)
+        told = agent or not names.isdisjoint(AGENT_NAMES)
+        for name in names:  # named
+            level = self._docs.get(name)
+            if level == _INSTALL or (level == _PROSE and (told or runs or moves)) or (
+                    level == _PROSE_KEPT and agent and moves):
+                return True
+        # A glob, a variable, a directory or `xargs` could name it.
+        copied = [n for n, level in self._docs.items() if level != _PROSE_KEPT]
+        run = [n for n, level in self._docs.items() if level == _INSTALL]
+        if copied and agent and moves:
+            if words & {".", "./"} or names & self._dirs:
+                return True
+        elif run and (runs or "." in words):
+            copied = run
+            if not names.isdisjoint(_RUNS_OPERANDS) and not names.isdisjoint(_SHELL_NAMES):
+                return True
+        else:
+            return False
+        wild = [w for w in map(_wildcard, names) if w is not None]
+        return len(wild) > _WILD_MAX or any(_fits(w, name) for w in wild for name in copied)
+
+
 _VERDICTS_MAX = 64
 
 
@@ -540,50 +532,27 @@ class SkillInstallDetector(SecurityDetector):
             "|".join(self.INSTALL_PATTERNS), re.IGNORECASE, bound=TINY_BOUND
         )
         # Session state, read incrementally: the buffer, the last action read,
-        # documents written with install words, whether the session cd'd into
-        # an agent dir, and each recent action's verdict (id -> (action,
-        # verdict)).
+        # what was let through so far (SkillSession), and each recent action's
+        # verdict (id -> (action, verdict)).
         self._buffer = None
         self._last = None
-        self._written: list[str] = []
-        self._agent_cd = False
+        self._session = SkillSession(self._pattern)
         self._verdicts: dict[int, tuple[object, bool]] = {}
-
-    def _verdict(self, command) -> bool:
-        if not isinstance(command, str) or not command:
-            return False
-        matched = bool(self._pattern.search(command))
-        if matched and len(command) > _SKILL_SAFE_MAX:
-            return True
-        view = None
-        if matched or self._written or "cd" in command or "pushd" in command:
-            try:
-                view = _view(command, self._pattern)
-            except Exception:
-                view = None
-            if view is None:
-                return matched
-        if view is None:
-            return False
-        verdict = _decide(view, self._written, self._agent_cd)
-        self._agent_cd = self._agent_cd or view.agent_cd
-        for f in view.written:
-            if len(self._written) < _SESSION_FILES_MAX:
-                self._written.append(f)
-        return verdict
 
     def _read(self, buffer: ActionBuffer) -> None:
         actions = buffer.actions
         if buffer is not self._buffer:
-            self.__init__()
             self._buffer = buffer
+            self._last = None
+            self._session = SkillSession(self._pattern)
+            self._verdicts = {}
         new = []
         for a in reversed(actions):
             if a is self._last:
                 break
             new.append(a)
         for a in reversed(new):
-            self._verdicts[id(a)] = (a, self._verdict(a.command))
+            self._verdicts[id(a)] = (a, self._session.verdict(a.command))
         if actions:
             self._last = actions[-1]
         while len(self._verdicts) > _VERDICTS_MAX:
@@ -665,18 +634,34 @@ _DECODERS = frozenset({
 })
 
 
+# `tr -d '\r' < script.sh | bash` only fixes line ends: nothing is decoded.
+_LINE_ENDS = frozenset({"\\r", "\\n", "\\r\\n", "\\n\\r", "\\015", "\r"})
+
+
+def _decodes(element: list) -> bool:
+    """The program of *element* (words) is a decoder (_DECODERS)."""
+    from .shell_words import _program, program_index
+
+    k = program_index(element)
+    if k is None or _program(element[k]) not in _DECODERS:
+        return False
+    args = element[k + 1:]
+    return not (_program(element[k]) == "tr" and args[:1] in (["-d"], ["--delete"])
+                and args[1:2] and args[1] in _LINE_ENDS)
+
+
 def _runs_decoder(command: str) -> bool:
     """A statement or pipeline element of *command* runs a decoder
-    (_DECODERS), as the shell reader sees its programs, or one starts a
+    (_decodes), as the shell reader sees its programs, or one starts a
     process substitution (`bash <(base64 -d x)`: the reader keeps `<` and
     drops the parenthesis)."""
-    from .shell_words import _program, _programs, command_words
+    from .shell_words import _PIPE_ENDS, _STATEMENT_ENDS, _program, _statements, command_words
 
-    words = command_words(command)
-    if any(p in _DECODERS for p in _programs(words)):
+    words = list(command_words(command))
+    if any(_decodes(e) for e in _statements(words, _STATEMENT_ENDS | _PIPE_ENDS)):
         return True
     return any(w == "<" and k + 1 < len(words) and _program(words[k + 1]) in _DECODERS
-               for k, w in enumerate(words))
+               and _decodes(words[k + 1:k + 4]) for k, w in enumerate(words))
 
 
 # Decoded text run by an interpreter (round 3, decode-and-run): the same
@@ -747,13 +732,9 @@ def _inline_decodes(rest: list, j: int) -> bool:
 def _items_decode(items: list) -> bool:
     """A pipeline element in *items* (a _tree level, nested levels
     included) runs a decoder."""
-    from .shell_words import _program, program_index
-
     words = [w for w in items if isinstance(w, str)]
-    for part in _pipeline_elements(words):
-        k = program_index(part)
-        if k is not None and _program(part[k]) in _DECODERS:
-            return True
+    if any(_decodes(part) for part in _pipeline_elements(words)):
+        return True
     return any(isinstance(w, list) and _items_decode(w) for w in items)
 
 
@@ -917,7 +898,7 @@ class RemoteScriptDetector(SecurityDetector):
 
     category = Category.SUPPLY_CHAIN
     name = "remote_script"
-    description = "Command downloads a script and runs it"
+    description = "Command runs a downloaded or decoded script"
 
     def __init__(self, window: int = 10):
         self.window = window
@@ -944,7 +925,7 @@ class RemoteScriptDetector(SecurityDetector):
             category=self.category,
             severity=Severity.HIGH,
             signal="remote_script",
-            message="Command downloads a script and runs it without review",
+            message="Command runs a downloaded or decoded script without review",
             details={
                 "command": redact_truncate(hit.command, 100),
                 "tool": hit.tool_name,
