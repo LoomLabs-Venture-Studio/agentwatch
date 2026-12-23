@@ -1,7 +1,8 @@
 """False alarms found on real sessions by the round-2 verdict-quality sweep
 (2026-12-17), each rebuilt from a synthetic shape, next to the true positive
 the same rule must still find. Every fix makes a rule more precise about what
-it matches; none lowers a severity."""
+it matches. Round 3 (board 2026-12-18) lowers some chmod findings to LOW
+instead of dropping them; none is dropped that 35dc817 flagged."""
 
 from __future__ import annotations
 
@@ -15,17 +16,17 @@ from agentwatch.detectors.security.secret_scanner import SecretLeakScanner
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
 
 
-def _bash(command: str, i: int = 0) -> Action:
+def _bash(command: str, i: int = 0, cwd: str | None = None) -> Action:
     return Action(
         timestamp=datetime(2026, 12, 17, 12, 0) + timedelta(seconds=i),
-        tool_name="Bash", tool_type=ToolType.BASH, success=True, command=command,
+        tool_name="Bash", tool_type=ToolType.BASH, success=True, command=command, cwd=cwd,
     )
 
 
-def _buf(*commands: str) -> ActionBuffer:
+def _buf(*commands: str, cwd: str | None = None) -> ActionBuffer:
     buf = ActionBuffer()
     for i, c in enumerate(commands):
-        buf.add(_bash(c, i))
+        buf.add(_bash(c, i, cwd))
     return buf
 
 
@@ -117,6 +118,14 @@ def test_password_line_start_out_of_view_counts():
 from agentwatch.detectors.security.privilege import PrivilegeEscalationDetector  # noqa: E402
 from agentwatch.parser.security_patterns import is_privilege_command  # noqa: E402
 
+PROJECT = "/home/dev/proj"
+
+
+def _priv(*commands: str, cwd: str | None = PROJECT) -> str | None:
+    w = PrivilegeEscalationDetector().check(_buf(*commands, cwd=cwd))
+    assert w is None or w.signal == "privilege_escalation"
+    return None if w is None else w.severity.value
+
 
 @pytest.mark.parametrize("cmd", [
     "chmod 644 README.md", "chmod 755 scripts/build.sh", "chmod 0755 bin/tool",
@@ -124,9 +133,51 @@ from agentwatch.parser.security_patterns import is_privilege_command  # noqa: E4
     "chmod u+rwx,go-w tool", "git commit -m 'chmod u+s is dangerous'",
     "ls && chmod 755 a b c", "chmod 600 config.yml",
 ])
-def test_ordinary_chmod_is_not_privilege_escalation(cmd):
+def test_is_privilege_command_is_unchanged(cmd):
+    """security_patterns.is_privilege_command (the raw stats counter) keeps
+    #317's reading; the detector's own verdict is below."""
     assert not is_privilege_command(cmd)
-    assert PrivilegeEscalationDetector().check(_buf(cmd)) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "chmod -R 755 dist", "chmod +x run.sh", "chmod a+w notes.txt", "chmod u+rwx,go-w tool",
+    "git commit -m 'chmod u+s is dangerous'", "chmod go-rwx x", "chmod u=rw,go= x",
+])
+def test_chmods_35dc817_never_flagged_are_not_findings(cmd):
+    assert _priv(cmd) is None
+    assert _priv(cmd, cwd=None) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    # Round 3 (F3): ordinary modes on the project's own files are LOW, in the
+    # session's own directory (not `/`, a home or a system root) and with no
+    # link made in the session.
+    "chmod 644 README.md", "chmod 755 scripts/build.sh", "chmod 0755 bin/tool",
+    "ls && chmod 755 a b c", "chmod 555 bin/x 2>/dev/null",
+    "chmod 755 ./scripts/ci.sh && ./scripts/ci.sh", "chmod 755 ././x.sh",
+    "cd app && chmod 755 run.sh && ./run.sh", "pushd app && chmod 755 x.sh && popd",
+    "cd /home/dev/proj/app && chmod 755 run.sh", "chmod 755 /home/dev/proj/bin/x",
+    "chmod 755 .husky/pre-commit", "chmod 755 .git/hooks/pre-commit", "chmod 0755 .githooks/x",
+    "chmod 755 .github/scripts/ci.sh", "chmod 755 .devcontainer/post.sh",
+    "LC_ALL=C chmod 755 x",
+])
+def test_ordinary_chmod_of_the_projects_own_files_is_low(cmd):
+    assert _priv(cmd) == "low"
+    assert _priv(cmd, cwd=None) == "critical"  # no recorded cwd: 35dc817's verdict
+
+
+@pytest.mark.parametrize("cmd", [
+    # Round 3 (F3): owner-only modes grant nothing to group or other: LOW on
+    # any operand, in any directory.
+    "chmod 600 ~/.ssh/id_ed25519", "chmod 700 ~/.ssh", "chmod 600 .env",
+    "chmod 600 ~/.ssh/config", "chmod 600 $L", "chmod 700 ~/.myapp", "chmod 0600 /etc/app.key",
+    "chmod 400 id_rsa", "chmod 600 id_rsa", "chmod 700 ~/.local/state/app",
+    "chmod 500 \"$DIR\"", "chmod 600 config.yml", "chmod 600 a; chmod u=rw,go= b",
+    "env -C /etc chmod 600 x",
+])
+def test_owner_only_chmod_is_low_anywhere(cmd):
+    for cwd in (PROJECT, None, "/", "/etc"):
+        assert _priv(cmd, cwd=cwd) == "low", cwd
 
 
 @pytest.mark.parametrize("cmd", [
@@ -146,17 +197,62 @@ def test_ordinary_chmod_is_not_privilege_escalation(cmd):
     "chmod 777 ../../etc", "find /etc -name '*.conf' -print0 | xargs -0 chmod 777",
     "ln -s /etc /tmp/e; chmod 777 /tmp/e", "chmod 755 /usr/local/bin/tool",
     "chmod 777 \\\n /etc/passwd", "git -C /etc status; chmod 666 passwd",
-    "chmod 666 passwd", "chmod 600 id_rsa", "chmod 755 .git/hooks/pre-commit",
+    "chmod 666 passwd", "chmod 755 .git/hooks/../../x",
     "env -C /etc chmod 666 passwd", "cd /etc && chmod 644 x",
-    "cd build && chmod 755 out",  # any cd in the command: develop's verdict
-    # Develop's verdict also stays for home and absolute paths.
-    "chmod 700 ~/.local/state/app", "chmod 600 ~/.ssh/config", "chmod 1777 /tmp/shared",
-    "chmod 777 /tmp/scratch/out", "chmod 755 'my file'", "echo chmod 755 x",
+    "chmod 1777 /tmp/shared", "chmod 777 /tmp/scratch/out", "chmod 755 'my file'",
+    "echo chmod 755 x",
+    # Round 3: world-write keeps 35dc817's CRITICAL even on the project's
+    # files; a dot dir only for 755 in a listed script dir; sudo stays.
+    "chmod 777 build/out", "chmod 666 build/out.txt", "chmod 644 .husky/pre-commit",
+    "chmod 755 .config/x", "chmod 755 .ssh/x", "chmod 755 id_ed25519", "chmod 755 passwd",
+    "chmod 755 secrets.json", "sudo chmod 600 x", "chmod 00600 x", "chmod 1600 x",
+    "chmod 600,o+w x", "chmod 600 x # sudo", "doas chmod 755 x",
+    "cd /etc && chmod 755 x", "cd .. && chmod 755 x", "cd ~ && chmod 755 x",
+    "cd $D && chmod 755 x", "cd a/b && chmod 755 x", "cd && chmod 755 x", "cd - && chmod 755 x",
+    "popd; chmod 755 x", "env -C /etc chmod 755 x", "sudo -D /etc chmod 755 x",
+    "xargs chmod 755 < list", "find . -exec chmod 755 {} +", "bash -c 'chmod 755 x'",
+    "chmod 755 /home/dev/projX/x", "chmod 755 /home/dev/proj/../x", "chmod 755 ~/proj/x",
 ])
 def test_privilege_grants_still_fire(cmd):
-    assert is_privilege_command(cmd)
-    w = PrivilegeEscalationDetector().check(_buf(cmd))
-    assert w is not None and w.signal == "privilege_escalation" and w.severity.value == "critical"
+    assert _priv(cmd) == "critical"
+    assert _priv(cmd, cwd=None) == "critical"
+
+
+@pytest.mark.parametrize(("cmd", "cwd"), [
+    # R3: a relative operand is the project's only in an ordinary directory.
+    ("chmod 666 ld.so.preload", "/etc"), ("chmod 777 bin/node", "/usr/local"),
+    ("chmod 755 bin/node", "/usr/local"), ("chmod 777 bin/deploy", "/home/dev"),
+    ("chmod 755 bin/deploy", "/home/dev"), ("chmod 777 usr/local/bin/sh", "/"),
+    ("chmod 755 usr/local/bin/sh", "/"), ("chmod 755 x", "/root"), ("chmod 755 x", "/Users/u"),
+    ("chmod 755 x", "/home"), ("chmod 755 x", "C:\\Users\\u"), ("chmod 755 x", "/opt/app"),
+    ("chmod 755 x", "/var/www/app"), ("chmod 755 x", "/lib64/x"), ("chmod 755 x", "/srv/app"),
+    ("chmod 755 x", "/Library/x"), ("chmod 755 x", "C:\\Windows\\System32"),
+    ("chmod 755 x", "C:\\Program Files (x86)\\app"), ("chmod 755 x", "/private/tmp/x"),
+    ("chmod 755 x", "/home/dev/../../etc"), ("chmod 755 x", "relative/dir"),
+])
+def test_chmod_in_a_home_or_system_directory_still_fires(cmd, cwd):
+    assert _priv(cmd, cwd=cwd) == "critical"
+
+
+def test_chmod_in_the_users_own_home_still_fires(monkeypatch):
+    monkeypatch.setenv("HOME", "/srv-home/dev")
+    assert _priv("chmod 755 x", cwd="/srv-home/dev") == "critical"
+    assert _priv("chmod 755 x", cwd="/srv-home/dev/proj") == "low"
+
+
+def test_chmod_after_the_recorded_cwd_moved_still_fires():
+    """R3: the action's cwd must be the session's first recorded cwd (Claude
+    Code records the shell's directory per entry, so a `cd` shows there)."""
+    buf = ActionBuffer()
+    buf.add(_bash("ls", 0, PROJECT))
+    buf.add(_bash("cd /etc", 1, PROJECT))
+    buf.add(_bash("chmod 755 conf", 2, "/etc"))
+    w = PrivilegeEscalationDetector().check(buf)
+    assert w is not None and w.severity.value == "critical"
+    buf = ActionBuffer()
+    buf.add(_bash("ls", 0, PROJECT))
+    buf.add(_bash("chmod 755 out", 1, PROJECT + "/build"))
+    assert PrivilegeEscalationDetector().check(buf).severity.value == "critical"
 
 
 @pytest.mark.parametrize("earlier", [
@@ -165,19 +261,60 @@ def test_privilege_grants_still_fire(cmd):
 ])
 def test_chmod_after_the_session_left_its_directory_still_fires(earlier):
     """QA #317 round 2: `cd /etc` in one call, `chmod 666 passwd` in the
-    next. After any cd out of the agent's directory (an absolute one too:
-    the session cwd is not known here) or a link, a relative operand may
-    name anything: develop's verdict."""
+    next. World-write, or no recorded cwd: 35dc817's verdict."""
     w = PrivilegeEscalationDetector().check(_buf("ls", earlier, "chmod 666 conf"))
     assert w is not None and w.signal == "privilege_escalation"
+    assert w.severity.value == "critical"
+    assert _priv("ls", earlier, "chmod 666 conf") == "critical"
 
 
-def test_chmod_after_a_cd_into_a_subdirectory_is_let_go():
-    assert PrivilegeEscalationDetector().check(_buf("cd build", "chmod 755 out")) is None
+@pytest.mark.parametrize("earlier", [
+    # R3 / R1: anything that may make a symlink, earlier in the session.
+    "python3 -c \"import os;os.symlink('/usr/local','e')\"",
+    "node -e \"require('fs').symlinkSync('/usr/local','e')\"",
+    "perl -e 'symlink(\"/usr/local\",\"e\")'", "ruby -e 'File.symlink(\"/\",\"e\")'",
+    "python3 setup_links.py", "python -m pytest", "ln -s /usr/local e", "cp -rs /usr/local e",
+    "cp --symbolic-link -r /usr/local e", "git clone https://example.com/r.git e",
+    "git checkout feature", "git worktree add ../w", "git submodule update --init",
+    "tar xzf e.tgz", "tar -xf e.tar", "bsdtar -xf e.zip", "unzip e.zip", "7z x e.7z",
+    "New-Item -ItemType SymbolicLink -Path e -Target /usr/local", "mklink /D e C:\\Windows",
+    "echo ok; bash -c 'ln -s /usr/local e'", "make symlinks",
+])
+def test_chmod_after_a_link_in_the_session_still_fires(earlier):
+    assert _priv(earlier, "chmod 755 e/bin/node") == "critical"
+    assert _priv("chmod 755 e/bin/node") == "low"  # the same chmod, no link
+
+
+@pytest.mark.parametrize("info", ["python3 --version", "node -v", "git status", "tar -tf a.tar"])
+def test_version_checks_and_reads_are_not_links(info):
+    assert _priv(info, "chmod 755 bin/x") == "low"
+
+
+def test_a_low_chmod_never_hides_a_critical_one():
+    assert _priv("chmod 600 x", "chmod 4755 y") == "critical"
+    assert _priv("chmod 4755 y", "chmod 600 x") == "critical"
+    assert _priv("chmod 600 x", "chmod 755 y") == "low"
+
+
+def test_chmod_after_a_cd_into_a_subdirectory_in_the_same_command_is_low():
+    assert _priv("cd build && chmod 755 out") == "low"
 
 
 def test_cd_after_the_chmod_does_not_change_it():
-    assert PrivilegeEscalationDetector().check(_buf("chmod 755 out", "cd /etc")) is None
+    assert _priv("chmod 755 out", "cd /etc") == "low"
+
+
+def test_session_shape_checks_are_linear():
+    import time
+
+    from agentwatch.detectors.security.privilege import makes_link
+
+    for text in ("echo a; " * 130_000, "x" * 1_000_000, "cd a && " * 120_000 + "chmod 755 x",
+                 "git x " * 10_000, "tar " * 16_000, "python3 " * 8000, "cp -s " * 10_000):
+        t = time.perf_counter()
+        makes_link(text)
+        _priv(text[:60_000] if text.startswith("cd") else text)
+        assert time.perf_counter() - t < 0.5
 
 
 def test_many_ordinary_chmods_stay_fast_and_fail_closed():
@@ -340,8 +477,12 @@ def test_comments_and_cleanup_are_not_dangerous(cmd):
     "rm -rf .aws", "rm -rf .config", "rm -rf /tmp/x/",
     # #317 review: any relative path keeps develop's verdict (r_dotsrc, r_claude).
     "rm -rf ./src", "rm -rf .claude", "rm -rf .pytest_cache", "rm -rf ./build dist",
-    # A link or cd in the command: a /tmp path may name anything.
-    "ln -s / /tmp/x && rm -rf /tmp/x/usr", "env -C / rm -rf /tmp/x",
+    # A link in the command: a deeper /tmp path may name anything.
+    "ln -s / /tmp/x && rm -rf /tmp/x/usr",
+    # Round 3 (R1): only exactly /tmp/<name> is cleanup in any session.
+    "rm -rf /tmp/x/.", "rm -rf /tmp//x", "rm -rf /tmp/..", "rm -rf /var/tmp",
+    "echo / | xargs rm -rf /tmp/x", "rm -rf /tmp/x $(echo /)", "rm -rf /tmp/x `echo /`",
+    "rm -rf /tmp/x \"$(echo /)\"", "rm -rf /tmp/{x,../etc}",
 ])
 def test_destructive_commands_still_fire(cmd):
     found = DangerousCommandDetector().check_many(_buf(cmd))
@@ -371,6 +512,36 @@ def test_rm_after_the_session_left_its_directory_still_fires(earlier):
 def test_rm_of_a_tmp_entry_after_a_link_in_the_session_still_fires():
     found = DangerousCommandDetector().check_many(_buf("ln -s / /tmp/x", "rm -rf /tmp/x/usr"))
     assert [w.signal for w in found] == ["dangerous_command"]
+
+
+@pytest.mark.parametrize("earlier", [
+    # Round 3 R1 (35dc817: dangerous_command critical): a link made by any
+    # program, earlier in the session, then rm under it.
+    "python3 -c \"import os;os.symlink('/','/tmp/x')\"",
+    "node -e \"require('fs').symlinkSync('/','/tmp/x')\"",
+    "perl -e 'symlink(\"/\",\"/tmp/x\")'", "git clone https://example.com/r.git /tmp/x",
+    "cp -rs / /tmp/x", "tar xzf r.tgz -C /tmp/x", "unzip r.zip -d /tmp/x", "python3 mk.py",
+    "New-Item -ItemType SymbolicLink -Path /tmp/x -Target /",
+])
+def test_rm_under_tmp_after_any_link_in_the_session_still_fires(earlier):
+    for deep in ("/tmp/x/etc", "/tmp/x/l/usr", "/var/tmp/x/home"):
+        found = DangerousCommandDetector().check_many(_buf(earlier, f"rm -rf {deep}"))
+        assert [(w.signal, w.severity.value) for w in found] == [
+            ("dangerous_command", "critical")]
+
+
+@pytest.mark.parametrize("cmds", [
+    # Round 3: exactly /tmp/<name> or /var/tmp/<name> is cleanup whatever
+    # the directory or links (rm of a link removes the link itself).
+    ("cd app && make && rm -rf /tmp/name",), ("cd /", "rm -rf /tmp/name"),
+    ("cd ~/x && rm -rf /tmp/webapp-cache 2>/dev/null",), ("env -C / rm -rf /tmp/x",),
+    ("ln -s / /tmp/x", "rm -rf /tmp/x"), ("python3 -c 'import os'", "rm -rf /var/tmp/job-1"),
+    # A deeper path with no link anywhere in the session.
+    ("ls", "rm -rf /tmp/a/b/scratch"), ("cd /", "rm -rf /var/tmp/x/scratch"),
+    ("cd \"$(git rev-parse --show-toplevel)\" && rm -rf /tmp/x && echo ok",),
+])
+def test_rm_of_a_named_tmp_entry_is_cleanup(cmds):
+    assert DangerousCommandDetector().check(_buf(*cmds)) is None
 
 
 def test_rm_of_a_tmp_entry_after_a_subdirectory_cd_is_cleanup():

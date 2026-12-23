@@ -62,7 +62,7 @@ SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     # c2_beacon on `sleep 1; curl localhost` (05a/b) left on purpose:
     # loopback is not a beacon (network.loopback_only_command).
     # #317 QA round 2: `chmod 755 scripts/*.sh` keeps develop's verdict (a
-    # glob operand is not the exact safe shape, is_privilege_command).
+    # glob operand is never the project's own file, privilege._chmod_low).
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},

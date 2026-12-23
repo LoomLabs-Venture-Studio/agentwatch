@@ -149,6 +149,27 @@ numbers refer to the GitHub repository.
   given agentwatch and a control change as plain words (`docker exec c agentwatch
   budget off`, `chroot`, `firejail`, ...) is. The command guard still asks on such
   text (a fail-safe over-ask).
+- `privilege_escalation` (round-3 review, board 2026-12-18): every command 35dc817 flagged
+  is a finding again, and the severity is judged by mode. A chmod whose mode grants nothing
+  to group or other and sets no s/t bit (`600`, `700`, `0600`, `400`, `go-rwx`,
+  `u=rw,go=`, `a-w`) is LOW on any operand (`~/.ssh/id_ed25519`, `.env`, `$L`). An
+  ordinary mode (`755`, `644`, `555`; no world-write) is LOW when every operand is the
+  project's own file: a literal relative path (`./` allowed, no `..`, dot part, `id_*`
+  key, credential or system name; `.husky`, `.git/hooks`, `.githooks`, `.github/scripts`
+  and `.devcontainer` for 755 only) or an absolute one inside the session's directory,
+  after only `cd|pushd <subdir>` or `cd <inside the project>` in the same command. That
+  needs the action's recorded cwd (Claude Code's per-entry `cwd`, now `Action.cwd`) to
+  equal the session's first one, not `/`, a home directory or a system root, and no
+  command in the session that may make a symlink (`ln`, `mklink`, `New-Item`, `cp -s`,
+  `symlink` in the text, `git clone|checkout|worktree|submodule|switch|restore`, archive
+  extraction, any interpreter run). Setuid/setgid, world-write (`chmod 777 build/out`
+  is critical again, as on 35dc817), `sudo`, other options and unread modes stay CRITICAL.
+  The detector reports the worst finding in its window.
+- `dangerous_command`: only exactly `/tmp/<name>` or `/var/tmp/<name>` is cleanup in any
+  session (whatever `cd` or link came before; rm of a link removes the link). A deeper
+  `/tmp/<x>/<path>` is cleanup only when the session made no symlink (same list as
+  above). An rm fed more operands at run time (`$(...)`, backticks, `xargs`, `find
+  -exec`) keeps the finding.
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
