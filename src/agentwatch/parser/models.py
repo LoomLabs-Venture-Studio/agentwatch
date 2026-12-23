@@ -145,6 +145,9 @@ class Action:
     skill_name: str | None = None        # For supply chain detection
 
     session_id: str | None = None
+    # The working directory the log recorded for this call (Claude Code's
+    # per-entry `cwd`); None when the log records none.
+    cwd: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property

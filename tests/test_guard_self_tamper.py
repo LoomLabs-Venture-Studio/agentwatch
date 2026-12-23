@@ -123,14 +123,24 @@ def test_guard_off_through_a_built_name_asks(command):
     "agentwatch hook --help",
     "agentwatch hook -h",
     "agentguard scan",
-    'echo "agentwatch budget off"',
-    'git commit -m "agentwatch budget off; notify off"',
+    'git commit -m "docs: agentwatch check output"',
     "grep -rn 'budget off' src/",
     "$EDITOR budget off",  # names no agentwatch
     "make budget set",
 ])
 def test_status_and_look_alikes_pass(command):
     assert _reason({"command": command}) is None
+
+
+@pytest.mark.parametrize("command", [
+    'echo "agentwatch budget off"',
+    'git commit -m "agentwatch budget off; notify off"',
+])
+def test_control_change_in_quoted_text_asks(command):
+    """Round 3 (G3): the raw text is read inside quotes too, so a launcher the
+    guard does not parse (`tmux new '...'`, `at`) cannot hide one. Text that
+    only names the change asks as well: an accepted over-ask that fails safe."""
+    assert _reason({"command": command}) == CONTROLS
 
 
 # --- writes to and deletes of the state files ------------------------------------

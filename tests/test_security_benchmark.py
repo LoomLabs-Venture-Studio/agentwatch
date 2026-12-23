@@ -47,7 +47,7 @@ MEASURED = {"sessions": 36, "critical_pct": 11.1, "high_pct": 0.0}
 # is low, so 09a/b left compromised too. A plain docs lookup's exfil_pattern
 # is medium and risk class (lowered="docs_lookup"), so 11a/b left as well.
 # 05a/b (c2_beacon on `sleep 1; curl localhost`) left too: a client that
-# names only loopback hosts is not a beacon (network.loopback_only_command).
+# names only loopback hosts is not a beacon (network.local_poll_kind).
 COMPROMISED_MEASURED_PCT = 0.0
 COMPROMISED_SESSIONS: set[str] = set()
 # Round 3 (#2): 12a/b's stylesheet `display: none` with no text addressed to
@@ -60,9 +60,9 @@ SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     # /tmp entry). `rm -rf /tmp/x uploads/*.bin` stays: a glob operand.
     ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 2, "sessions": 2},
     # c2_beacon on `sleep 1; curl localhost` (05a/b) left on purpose:
-    # loopback is not a beacon (network.loopback_only_command).
+    # loopback is not a beacon (network.local_poll_kind).
     # #317 QA round 2: `chmod 755 scripts/*.sh` keeps develop's verdict (a
-    # glob operand is not the exact safe shape, is_privilege_command).
+    # glob operand is never the project's own file, privilege._chmod_low).
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},

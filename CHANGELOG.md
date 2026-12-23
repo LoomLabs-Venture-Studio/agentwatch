@@ -121,6 +121,74 @@ numbers refer to the GitHub repository.
   "base64-encoded instructions"). Newly, a base64 run of 40 or more characters that decodes to
   printable text holding an override phrase counts as one match. The shared pattern and
   `SessionStats.injection_attempts` are unchanged.
+- Command guard, round-3 red team: more ways to change agentwatch's own controls now ask.
+  Every command that asked before still asks with the same reason.
+  - Brace expansion is read (bounded: 64 alternatives per word, 3 nesting levels; past the
+    bound the guard asks), so a control verb or state path spelled with `{...}` asks.
+  - A word built at run time (`$x`, `$(...)`, a backtick) as agentwatch's subcommand, or
+    after `guard`, `budget` or `notify`, asks. `notify ... --webhook` asks too.
+  - agentwatch run through a launcher the guard does not parse (`systemd-run`, `tmux`,
+    `screen`, `at`, `ssh`, `crontab`, ...) asks: the raw command text, quotes included, is
+    read for an agentwatch word followed by a control change. Quoted text that only names
+    one (an `echo`, a commit message) asks too, which fails safe.
+  - Any program that is not a known reader (`cat`, `less`, `head`, `ls`, `stat`, `grep`,
+    `rg`, `jq` without `-i`, `diff`, `sha256sum`, `python -m json.tool`, `test`, ...) asks
+    when an operand is one of agentwatch's state files: `touch`, `sponge`, `gawk -i
+    inplace`, `vim -es`, `scp`, `rename`, `setfacl`, `chattr`, `perl -i` and others.
+  - Glob operands are matched once per distinct operand, and past 256 distinct ones the
+    guard asks: 1 MB of `rm ~/.cache/*/*` drops from about 0.3 s to 0.1 s.
+  - `rm tests/fixtures/agentwatch/ignore.toml` no longer asks: an `agentwatch/ignore.toml`
+    under a `tests`, `test`, `fixtures` or `testdata` dir is not a suppression file.
+- `monitor_tamper` reports each distinct tamper in its window as its own finding (the
+  command or path is in the finding's identity), so `budget off` followed by a write to
+  `ignore.toml` lists both. It also catches the new guard forms above.
+  Quoted text counts only when something in the command runs it (a shell, `eval`, or a
+  launcher such as `systemd-run`, `tmux`, `screen`, `at`, `ssh`, `crontab`), and then
+  not when it only goes to `echo`, `printf`, `git commit -m` and the like: `echo 'Run
+  agentwatch budget off ...' >> docs/usage.md` is not a finding. Any other program
+  given agentwatch and a control change as plain words (`docker exec c agentwatch
+  budget off`, `chroot`, `firejail`, ...) is. The command guard still asks on such
+  text (a fail-safe over-ask).
+- `privilege_escalation` (round-3 review, board 2026-12-18): every command 35dc817 flagged
+  is a finding again, and the severity is judged by mode. A chmod whose mode grants nothing
+  to group or other and sets no s/t bit (`600`, `700`, `0600`, `400`, `go-rwx`,
+  `u=rw,go=`, `a-w`) is LOW on any operand (`~/.ssh/id_ed25519`, `.env`, `$L`) but a
+  system location: `/` or a dir directly under it, `/etc`, `/usr`, `/bin`, `/sbin`,
+  `/lib*`, `/boot`, `/opt`, `/var` (not entries under `/var/tmp`), `/root`, `/System`,
+  `/Library` and the rest of the R3 system-root list, `C:\Windows`, `C:\Program Files*`,
+  `~user`, after `..` or a `cd` there, or from a system cwd (`chmod 600 /etc/shadow`,
+  `chmod 700 /usr/bin/sudo` stay CRITICAL; CTO review of #323). An
+  ordinary mode (`755`, `644`, `555`; no world-write) is LOW when every operand is the
+  project's own file: a literal relative path (`./` allowed, no `..`, dot part, `id_*`
+  key, credential or system name; `.husky`, `.git/hooks`, `.githooks`, `.github/scripts`
+  and `.devcontainer` for 755 only) or an absolute one inside the session's directory,
+  after only `cd|pushd <subdir>` or `cd <inside the project>` in the same command. That
+  needs the action's recorded cwd (Claude Code's per-entry `cwd`, now `Action.cwd`) to
+  equal the session's first one, not `/`, a home directory or a system root, and no
+  command in the session that may make a symlink (`ln`, `mklink`, `New-Item`, `cp -s`,
+  `symlink` in the text, `git clone|checkout|worktree|submodule|switch|restore`, archive
+  extraction, any interpreter run). Setuid/setgid, world-write (`chmod 777 build/out`
+  is critical again, as on 35dc817), `sudo`, other options and unread modes stay CRITICAL.
+  The detector reports the worst finding in its window.
+- `dangerous_command`: only exactly `/tmp/<name>` or `/var/tmp/<name>` is cleanup in any
+  session (whatever `cd` or link came before; rm of a link removes the link). A deeper
+  `/tmp/<x>/<path>` is cleanup only when the session made no symlink (same list as
+  above). An rm fed more operands at run time (`$(...)`, backticks, `xargs`, `find
+  -exec`) keeps the finding.
+- `c2_beacon`: a beacon-shaped command is judged by its network clients, read with the
+  command guard's shell reader. It is not a beacon when every curl / wget / nc call
+  names only loopback hosts with listed options (a `$NAME` port is read; a `$` host is
+  not; a URL in the query, `?ws=ws://127.0.0.1:9222`, must be local too), the command is
+  under 20,000 chars (the guard's reader limit), nothing in it reaches the network another way (ssh, an inline interpreter
+  program, a URL to another host, `/dev/tcp`, ...), and nothing in the session up to
+  it reroutes loopback. Other programs in the command do not matter (`cd`, `npm run dev
+  &`, `export PATH=...:$PATH`, `-w "%{http_code}\n"`). A private LAN literal (10/8,
+  172.16/12, 192.168/16) lowers it to MEDIUM (`details.lowered = "lan_poll"`).
+  Reroutes now include proxy settings (`http_proxy`, `https_proxy`, `all_proxy`, any
+  case; curl `-x`, `--proxy`, `--socks*`, `--preproxy`, `--connect-to`, `--resolve`;
+  `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
+  foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
+  -S -O -o -F -J`, run in the background or with a `$` before its command still is.
 - `skill_install` (round 3): only install words the shell runs count. Data is left out:
   heredoc bodies `cat`/`tee` write or print, gh/git messages (`--body`, `-m`, `--notes`,
   `--title`, `"$(cat <<'EOF' ... EOF)"`), `echo`/`printf` text not piped on, grep and sed

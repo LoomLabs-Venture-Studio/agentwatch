@@ -205,6 +205,7 @@ def _parse_claude_code(
         }
 
         session_id = entry.get("sessionId")
+        entry_cwd = entry.get("cwd") if isinstance(entry.get("cwd"), str) else None
         context_window = claude_context_window(msg.get("model"))
 
         actions: list[Action] = []
@@ -256,6 +257,7 @@ def _parse_claude_code(
                     context_window=context_window,
                     outgoing_data=outgoing_data,
                     session_id=session_id,
+                    cwd=entry_cwd or None,
                     raw=block,
                     **billing,
                     **call,
