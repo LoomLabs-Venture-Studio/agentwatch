@@ -105,7 +105,7 @@ CREDENTIAL_READS = [
     r"type %USERPROFILE%\.aws\credentials",
     r"gc $env:USERPROFILE\.ssh\id_rsa",
     r'type "C:\Users\Jane Doe\.aws\credentials"',
-    "scp ~/.ssh/id_rsa backup-host:",
+    "scp ~/.ssh/id_rsa /mnt/backup/",  # round 3: to a remote host it is exfil (H9)
     "sort < .env > /tmp/sorted",
     "cat .env | base64",
     "echo $(cat .env)",

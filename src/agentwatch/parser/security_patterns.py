@@ -234,7 +234,8 @@ CREDENTIAL_EXTRA_PATTERN = compile_linear(
 # the word must sit in the name before its first dot, and nowhere else in the
 # path (`config/secrets/prod.py`, `credentials/aws.js` count); and the name
 # must hold one of _SUBJECT_WORDS (`secrets.py`, `secrets.local.py`,
-# `stripe_secret.py`, `openai_api_key.py`, `test_secret.py` count).
+# `stripe_secret.py`, `openai_api_key.py` count; `test_secret.py` does not,
+# round 3).
 _CODE_EXTENSIONS = frozenset({
     "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts",
     "scala", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "m", "mm",
@@ -246,6 +247,10 @@ _SUBJECT_WORDS = frozenset({
     "parser", "parse", "redact", "redactor", "redaction", "mask", "masking", "rotation",
     "rotate", "generator", "generate", "manager", "handler", "handlers", "input", "field",
     "strength", "middleware", "schema", "schemas", "checker",
+    # Test material (round 3, item 12: `_qa_secret_cases.py`): code that
+    # holds test inputs about secrets, not a secret.
+    "case", "cases", "test", "tests", "fixture", "fixtures", "sample", "samples", "example",
+    "examples", "mock",
 })
 _NAME_WORDS = compile_linear(r"[A-Z]?[a-z0-9]+|[A-Z]+")
 

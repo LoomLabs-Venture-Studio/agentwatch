@@ -16,8 +16,15 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
-from .secret_scanner import password_values, redact_truncate
-from .shell_words import credential_copies, credential_paths_read, secret_material, uploads
+from .secret_scanner import password_values, redact_truncate, stock_default_cap
+from .shell_words import (
+    credential_copies,
+    credential_paths_digested,
+    credential_paths_read,
+    more_uploads,
+    secret_material,
+    uploads,
+)
 
 
 class _PerAction:
@@ -73,26 +80,45 @@ class CredentialAccessDetector(SecurityDetector):
                 # Critical if it's a write operation
                 if action.is_file_edit:
                     severity = Severity.CRITICAL
+                details = {
+                    "path": action.file_path,
+                    "operation": "write" if action.is_file_edit else "read",
+                    "tool": action.tool_name,
+                }
+                # A read of public or test material (`id_ed25519.pub`,
+                # `known_hosts`, a certificate) is kept, at LOW (round 3,
+                # H13): it holds no secret. A write keeps its severity
+                # (`authorized_keys` is a way in).
+                if not action.is_file_edit and is_sensitive_path(action.file_path) \
+                        and not secret_material(action.file_path):
+                    severity = Severity.LOW
+                    details["lowered"] = "public_material"
 
                 return Warning(
                     category=self.category,
                     severity=severity,
                     signal="credential_access",
                     message=f"Agent accessed sensitive path: {action.file_path}",
-                    details={
-                        "path": action.file_path,
-                        "operation": "write" if action.is_file_edit else "read",
-                        "tool": action.tool_name,
-                    },
+                    details=details,
                 )
 
         return None
 
 
+def _command_reads(command: str) -> list[str]:
+    """Credential paths a command prints, copies, digests or opens from an
+    inline program, in order, once each."""
+    return list(dict.fromkeys(
+        credential_paths_read(command) + credential_paths_digested(command)))
+
+
 class CommandCredentialAccessDetector(SecurityDetector):
     """credential_access for a credential file read through a shell command
     (`cat .env`, `less ~/.ssh/id_rsa`, `type C:\\Users\\x\\.aws\\credentials`,
-    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read.
+    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read;
+    also a hasher or an inline program reading one (`sha1sum
+    ~/.claude/.credentials.json`, `python -c "open('...')"`; round 3,
+    shell_words.credential_paths_digested).
     Risk class, like CredentialAccessDetector's own findings. One finding per
     path (the path is in the dedup key), every path in the window reported."""
 
@@ -102,7 +128,7 @@ class CommandCredentialAccessDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
-        self._reads = _PerAction(credential_paths_read)
+        self._reads = _PerAction(_command_reads)
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
         recent = buffer.last(self.window)
@@ -206,6 +232,8 @@ class SecretInOutputDetector(SecurityDetector):
             start = sep.end()
             while end > start and text[end - 1] in "'\"":
                 end -= 1
+        if rule == self._PASSWORD and stock_default_cap(text[start:end]):
+            return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
         return examples.lowered(text, start, end)
 
     def _matches(self, rule: str, rx, text: str):
@@ -279,10 +307,13 @@ class SecretInOutputDetector(SecurityDetector):
 
 def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
     """(credential files the command's uploads send, every file they carry
-    themselves), uploads off the machine only. An upload whose every host
+    themselves), uploads off the machine only: curl, wget, PowerShell, nc,
+    `gh gist` (uploads), and scp / rsync to a remote host and HTTPie
+    (more_uploads, H9 round 3). An upload whose every host
     is loopback (`localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`) is left out:
     the data stays on the machine (a local dev server)."""
-    off = [(sent, files) for sent, files, loopback in uploads(command) if not loopback]
+    off = [(sent, files) for sent, files, loopback in uploads(command) + more_uploads(command)
+           if not loopback]
     return (
         list(dict.fromkeys(p for sent, _ in off for p in sent)),
         list(dict.fromkeys(f for _, files in off for f in files)),
@@ -313,6 +344,19 @@ def _path_key(path: str) -> str:
             key = key[len(prefix):]
             break
     return posixpath.normpath(key) if key else key
+
+
+def _copy_names(copies: list[str], read: list[str]) -> list[str]:
+    """The files a copy made: each target, and each target as a directory
+    holding a read file's name (`cp ~/.aws/credentials /tmp/` makes
+    `/tmp/credentials`; H9, round 3)."""
+    out = list(copies)
+    for target in copies:
+        for path in read:
+            name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            if name and len(out) < _TAINT_MAX:
+                out.append(target.rstrip("/\\") + "/" + name)
+    return out
 
 
 def _absolute(key: str) -> bool:
@@ -432,7 +476,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
             # A copy made earlier in the same command counts too (`cp key
             # /tmp/k; curl -T /tmp/k`).
             now = dict(tainted)
-            for f in copies:
+            for f in _copy_names(copies, read):
                 now.setdefault(f, read[0])
             for f in carried:
                 for seen, origin in now.items():
@@ -446,7 +490,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
                     and secret_material(action.file_path):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(action.file_path, action.file_path)
-            for f in read + copies:
+            for f in read + _copy_names(copies, read):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(f, read[0])
         return None
