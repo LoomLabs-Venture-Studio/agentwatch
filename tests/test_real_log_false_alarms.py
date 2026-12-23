@@ -408,7 +408,7 @@ def test_code_file_named_after_a_credential_word_is_not_credential_access(path):
     "/repo/aws_secrets.py", "/repo/secrets/__init__.py",
     # A vendor or other word is not a subject word: develop's verdict.
     "/repo/stripe_secret.py", "/repo/jwt_secret.ts", "/repo/openai_api_key.py",
-    "/repo/django_secret_key.py", "/repo/slack_token.js",
+    "/repo/django_secret_key.py", "/repo/slack_token.js", "/repo/test_secret.py",
 ])
 def test_credential_files_still_fire(path):
     assert is_credential_like_path(path)

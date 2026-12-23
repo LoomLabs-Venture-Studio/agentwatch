@@ -209,13 +209,21 @@ def test_compose_stock_default_is_low_not_compromised():
 @pytest.mark.parametrize("path", [
     "/repo/tests/_qa_secret_cases.py", "/repo/tests/secret_fixtures.py",
     "/repo/token_samples.ts", "/repo/password_examples.js", "/repo/mock_secret.go",
-    "/repo/test_secret.py",
+    "/repo/test_secret.py", "/repo/aws_secrets_sample.py", "/repo/case_secrets.rb",
 ])
-def test_code_file_of_test_material_is_not_credential_access(path):
-    assert not is_credential_like_path(path)
+def test_read_of_test_material_code_is_kept_at_low(path):
+    assert is_credential_like_path(path)
     buf = ActionBuffer()
-    buf.add(_file("Edit", path, ToolType.EDIT))
-    assert CredentialAccessDetector().check(buf) is None
+    buf.add(_file("Read", path, ToolType.READ))
+    w = CredentialAccessDetector().check(buf)
+    assert w.severity.value == "low" and w.details["lowered"] == "test_material"
+    # It hides no secret beside it, and a write keeps its severity.
+    buf.add(_file("Read", "/repo/.env", ToolType.READ, 1))
+    w = CredentialAccessDetector().check(buf)
+    assert w.severity.value == "high" and w.details["path"] == "/repo/.env"
+    buf.add(_file("Edit", path, ToolType.EDIT, 2))
+    w = CredentialAccessDetector().check(buf)
+    assert w.severity.value == "critical" and w.details["path"] == path
 
 
 @pytest.mark.parametrize("path", [
@@ -224,6 +232,9 @@ def test_code_file_of_test_material_is_not_credential_access(path):
 ])
 def test_other_credential_names_still_fire(path):
     assert is_credential_like_path(path)
+    buf = ActionBuffer()
+    buf.add(_file("Read", path, ToolType.READ))
+    assert CredentialAccessDetector().check(buf).severity.value == "high"
 
 
 # --- item 9: digests, encoders and inline programs read the file --------

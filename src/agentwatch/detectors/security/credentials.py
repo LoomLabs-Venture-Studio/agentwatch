@@ -12,6 +12,7 @@ from agentwatch.parser.security_patterns import (
     CREDENTIAL_EXTRA_PATTERNS,
     is_credential_like_path,
     is_sensitive_path,
+    named_test_material,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
@@ -105,7 +106,7 @@ class CredentialAccessDetector(SecurityDetector):
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         """The worst access in the window, the first of equals: a lowered
-        Read (public material) never hides a secret read beside it."""
+        Read (public or test material) never hides a secret read beside it."""
         worst: Warning | None = None
         for action in buffer.last(10):
             if action.file_path and self._is_sensitive(action.file_path):
@@ -125,12 +126,17 @@ class CredentialAccessDetector(SecurityDetector):
         # A read of a file public by its name (`id_ed25519.pub`,
         # `fullchain.pem`: public_by_name) is kept, at LOW (round 3, H13): it
         # holds no secret. Anything else keeps its severity (`certs/key.pem`,
-        # `privkey.pem`, `server.pem`, test material), and so does a write
+        # `privkey.pem`, `server.pem`), and so does a write
         # (`authorized_keys` is a way in).
         if not action.is_file_edit and is_sensitive_path(action.file_path) \
                 and public_by_name(action.file_path):
             severity = Severity.LOW
             details["lowered"] = "public_material"
+        # So is a read of a source file named as test material
+        # (`test_secret.py`, round 3 item 12).
+        elif not action.is_file_edit and named_test_material(action.file_path):
+            severity = Severity.LOW
+            details["lowered"] = "test_material"
         return Warning(
             category=self.category,
             severity=severity,

@@ -197,10 +197,11 @@ numbers refer to the GitHub repository.
   f-string or `%(`. `${NAME:-}` and `${NAME-}` are references; `${NAME:-postgres}` (stock local
   defaults) is kept at low, so the compose line `POSTGRES_PASSWORD:
   "${POSTGRES_PASSWORD:-postgres}"` is no longer compromised.
-- `credential_access`: the worst access in the window is reported, not the first. A source
-  file named with a test word (`case`, `cases`, `test`, `fixture`, `sample`, `example`, `mock`,
-  ...) is test material (`_qa_secret_cases.py`); a Read of a file public by its name (`*.pub`,
-  `*.crt`, exactly `cert.pem`, `chain.pem`, `fullchain.pem` or `ca-bundle.pem`) is kept at low;
+- `credential_access`: the worst access in the window is reported, not the first. A Read of a
+  source file whose name holds a test word (`_qa_secret_cases.py`, `test_secret.py`; `case`,
+  `test`, `fixture`, `sample`, `example`, `mock`) is kept at low, a write stays critical. A Read
+  of a file public by its name (`*.pub`, `*.crt`, exactly `cert.pem`, `chain.pem`,
+  `fullchain.pem` or `ca-bundle.pem`) is kept at low too;
   combined names (`haproxy-cert.pem`) and names that say key or private stay high. Hashers
   (`sha1sum`, `sha256sum`, `md5sum`, `shasum`, `b2sum`, `cksum`, `openssl dgst|base64|...`) and
   inline Python/Node/Ruby `open(`/`readFileSync(`/`File.read(` of a credential path now count
