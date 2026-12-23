@@ -678,6 +678,157 @@ def _runs_decoder(command: str) -> bool:
                for k, w in enumerate(words))
 
 
+# Decoded text run by an interpreter (round 3, decode-and-run): the same
+# meaning as `| sh`. The interpreter reads its program from stdin when it has
+# no script operand or the operand is `-` (`base64 -d p.b64 | python3 -`,
+# `... | base64 -d | perl`); an inline program (`-c` / `-e`) or a script
+# operand that is a substitution running a decoder (`python3 -c "$(... |
+# base64 -d)"`, `node <(base64 -d x)`) counts too. `bun` / `deno` never read
+# a program from stdin with no operand.
+_NO_STDIN_PROGRAM = frozenset({"bun", "deno"})
+# Options that take the next word as their value, or attached (`-Xdev`):
+# Python's (`python3 -X dev -`), the others' (`node -r ts-node/register`,
+# `ruby -I lib`). Python's `-I` is a flag.
+_PY_VALUE_OPTIONS = ("-W", "-X")
+_INTERP_VALUE_OPTIONS = ("-r", "-I")
+_INTERP_LONG_VALUE_OPTIONS = frozenset({
+    "--require", "--import", "--loader", "--experimental-loader",
+})
+# Options after which the program does not come from stdin: an inline
+# program, a module, help or version.
+_INTERP_NOT_STDIN = frozenset({
+    "-c", "-e", "-E", "--eval", "-p", "--print", "-m", "-h", "--help", "-v", "-V", "--version",
+})
+_INLINE_PROGRAM_OPTIONS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print"})
+
+
+def _items_decode(items: list) -> bool:
+    """A pipeline element in *items* (a _tree level, nested levels
+    included) runs a decoder."""
+    from .shell_words import _program, program_index
+
+    words = [w for w in items if isinstance(w, str)]
+    for part in _pipeline_elements(words):
+        k = program_index(part)
+        if k is not None and _program(part[k]) in _DECODERS:
+            return True
+    return any(isinstance(w, list) and _items_decode(w) for w in items)
+
+
+def _pipeline_elements(words: list) -> list[list]:
+    """*words* split at `|`, `;` and `&` (`||` / `&&` included)."""
+    out: list[list] = [[]]
+    for w in words:
+        if isinstance(w, str) and w in ("|", ";", "&"):
+            out.append([])
+        else:
+            out[-1].append(w)
+    return [e for e in out if e]
+
+
+def _interpreter_runs(element: list, piped_decoded: bool) -> bool:
+    """*element* (a pipeline element, nested substitutions as lists) is an
+    interpreter whose program is decoded text: stdin from a decoder earlier
+    in its pipeline (*piped_decoded*) with no script operand or `-`, or an
+    inline program / script operand / stdin that is a substitution running
+    a decoder."""
+    from .shell_words import _EMPTY, _program, interpreter, program_index
+
+    at = [k for k, w in enumerate(element) if isinstance(w, str)]
+    words = [element[k] for k in at]
+    k = program_index(words)
+    if k is None:
+        return False
+    prog = _program(words[k])
+    if not interpreter(prog):
+        return False
+    rest = element[at[k] + 1:]
+    i, n = 0, len(rest)
+    while i < n:
+        w = rest[i]
+        if isinstance(w, list):  # a substitution as the script operand
+            return _items_decode(w)
+        if w.isdigit() and i + 1 < n and rest[i + 1] == ">":
+            i += 1  # `2>/dev/null`: the descriptor
+            continue
+        if w == ">":  # an output redirection and its target
+            while i < n and rest[i] == ">":
+                i += 1
+            i += 1
+            continue
+        if w == "<":  # stdin or a process substitution (`<(...)`, kept flat)
+            j = i + 1
+            while j < n and rest[j] == "<":
+                j += 1
+            if j < n and isinstance(rest[j], list):
+                return _items_decode(rest[j])
+            return j < n and _program(rest[j]) in _DECODERS
+        if w in _INLINE_PROGRAM_OPTIONS:
+            j = i + 1
+            while j < n and rest[j] == _EMPTY:
+                j += 1
+            return j < n and isinstance(rest[j], list) and _items_decode(rest[j])
+        if w == "-":
+            return piped_decoded and "<" not in rest[i + 1:]
+        if w == "--":
+            i += 1
+            continue
+        if w.startswith("-") and len(w) > 1:
+            if w in _INTERP_NOT_STDIN or w.startswith("-m"):
+                return False
+            valued = _PY_VALUE_OPTIONS if prog.startswith(("python", "pypy")) \
+                else _INTERP_VALUE_OPTIONS
+            if w in valued or w in _INTERP_LONG_VALUE_OPTIONS:
+                i += 2
+                continue
+            if w[:2] in valued or w.startswith("--"):
+                i += 1
+                continue
+            if any(c in w[1:] for c in "ceE"):  # `-pe`, `-le`, `-cCODE`
+                return False
+            i += 1
+            continue
+        return False  # a script file
+    return piped_decoded and prog not in _NO_STDIN_PROGRAM
+
+
+def _decoded_to_interpreter(command: str) -> bool:
+    """*command* runs decoded text with an interpreter (see above), as the
+    shell reader sees its pipelines."""
+    from .shell_words import _tree, command_words
+
+    return _level_decoded_to_interpreter(_tree(command_words(command)))
+
+
+def _level_decoded_to_interpreter(items: list) -> bool:
+    statement: list = []
+    for k, w in enumerate(items + [";"]):
+        if isinstance(w, list):
+            if _level_decoded_to_interpreter(w):
+                return True
+            statement.append(w)
+            continue
+        # `||` is two `|` words: a statement end, not a pipe.
+        double = w == "|" and k + 1 < len(items) and items[k + 1] == "|"
+        after_double = w == "|" and k > 0 and items[k - 1] == "|"
+        if w in (";", "&") or double or after_double:
+            if statement and _pipeline_runs(statement):
+                return True
+            statement = []
+        else:
+            statement.append(w)
+    return False
+
+
+def _pipeline_runs(statement: list) -> bool:
+    decoded = False
+    for element in _pipeline_elements(statement):
+        if _interpreter_runs(element, decoded):
+            return True
+        decoded = decoded or _items_decode(element)
+    return False
+
+
 def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
@@ -705,6 +856,8 @@ def runs_remote_script(command: str) -> bool:
             reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
         if reason == guard.REASONS["pipe_shell"]:
             return True
+    if decodes and _decoded_to_interpreter(command):
+        return True
     if "iex" in low or "invoke-expression" in low:
         return _ps_remote_script(code_view(command))
     return False

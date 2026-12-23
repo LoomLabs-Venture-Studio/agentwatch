@@ -245,6 +245,38 @@ def test_decoding_without_running_is_not_remote_script(cmd):
     assert not runs_remote_script(cmd)
 
 
+# Decoded text run by an interpreter that reads its program from stdin (no
+# script operand, or `-`), or as its inline program / script operand: the
+# same meaning as `| sh` (CTO review of #322).
+@pytest.mark.parametrize("cmd", [
+    "base64 -d p.b64 | python3 -", "base64 -d p.b64 | python3", "echo aGk= | base64 -d | node -",
+    "echo aGk= | base64 -d | node", "base64 -d p | perl", "base64 -d p | ruby",
+    "base64 -d p | sudo python3", "base64 -d p | python3 -X dev -", "base64 -d p | python3 -u",
+    "base64 -d p | python3 2>&1", "base64 -d p | python3 > out.txt",
+    "echo x | base64 --decode | /usr/bin/python3.12 -", "zcat p.gz | php",
+    "cd /tmp && base64 -d p | python3 -", 'echo "$(base64 -d f)" | python3',
+    "base64 -d p | node -r ts-node/register", 'python3 -c "$(echo x | base64 -d)"',
+    'node -e "$(base64 -d f)"', "python3 <(base64 -d x)", "perl < <(base64 -d x)",
+])
+def test_decoded_text_run_by_an_interpreter_is_remote_script(cmd):
+    assert runs_remote_script(cmd)
+    w = RemoteScriptDetector().check(_buf_of(cmd))
+    assert w is not None and w.signal == "remote_script" and w.severity.value == "high"
+
+
+@pytest.mark.parametrize("cmd", [
+    "base64 -d f | python3 script.py", "base64 -d f | python3 -c 'import sys; print(1)'",
+    "base64 -d f | node app.js", "base64 -d f | python3 -m json.tool",
+    "base64 -d f > a.bin; python3 run.py", "base64 -d f || python3", "base64 -d f && python3",
+    "echo x | python3", "base64 -d f | python3 - < other.py", "base64 -d f | bun",
+    "git commit -m 'base64 -d | python3'", "base64 -d f | perl -ne 'print'",
+    "base64 -d f | python3 -I script.py", "base64 -d f | jq . | python3 x.py",
+    'python3 -c "$(cat x.py)"', "base64 -d f | ruby -e 'p 1'", "base64 -d f | node --version",
+])
+def test_decoded_text_read_as_data_is_not_remote_script(cmd):
+    assert not runs_remote_script(cmd)
+
+
 # --- R4: a `$(...)` password holds a literal; F1: default expansions ------
 
 def _password(text: str) -> tuple[str | None, list[tuple[str, str]]]:

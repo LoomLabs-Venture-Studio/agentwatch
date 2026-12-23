@@ -152,7 +152,9 @@ numbers refer to the GitHub repository.
 - `remote_script` now also catches decode-and-run with no download: a decoder (`base64 -d`,
   `xxd -r`, `openssl base64 -d`, `gunzip -c`, `tr`, ...) piped into a shell, `eval
   "$(... | base64 -d)"`, or `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict,
-  asked when the shell reader sees a decoder program).
+  asked when the shell reader sees a decoder program), and decoded text run by an
+  interpreter: piped into Python/Node/Perl/Ruby/PHP that reads its program from stdin (no
+  script, or `-`), or given as its `-c`/`-e` program or script (`python3 <(base64 -d f)`).
 
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
