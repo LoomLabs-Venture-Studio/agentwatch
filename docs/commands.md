@@ -172,6 +172,13 @@ IDs and sessions. `--json` for scripts.
 and `posture`, along with CPU, which the table leaves out (one scan can't
 measure it).
 
+In the POSTURE column, `yolo · no sandbox` (red) means an assistant runs with
+approvals skipped and outside any sandbox; `approvals · sandboxed` (green) is
+the safe end; `auto-review` means a model, not you, approves actions. It reads
+the assistant's own flags and config (Claude Code, Codex, Gemini CLI, Copilot
+CLI) and its parent processes (srt, bwrap, firejail, sandbox-exec, containers).
+`watch-all` and `visual` show BRANCH and CTX too.
+
 ```bash
 agentwatch ps
 ```
@@ -215,11 +222,13 @@ agentwatch subagents --active
 
 What one session ran, changed, deleted and contacted: one row per command, file
 write or edit, deleted path and network host. Rows are marked destructive
-(`rm`, `git rm`, `git clean`, `git reset --hard`, `git push --force`, `del`,
-`Remove-Item`, or anything the command guard would ask about) and outside the
-project. Commands are one line with secrets hidden; tool results, file contents
-and error text are never shown, and nothing is stored. Without `--log` it picks
-the session `check` would. `check` adds a one-line "Blast radius" summary.
+(`rm`, `git rm`, `git clean`, `git reset --hard`, `git push --force`,
+`find -delete`, `del`, `Remove-Item`, or anything the command guard would ask
+about) and outside the project. Commands are one line and redacted (secrets,
+URL queries, webhook paths); tool results, file contents and error text are
+never shown, and nothing is stored. Without `--log` it picks the session
+`check` would. `check` adds a one-line "Blast radius" summary when there is
+something to report.
 
 | Option | What it does |
 | --- | --- |
@@ -348,7 +357,7 @@ downloading and running a file, and reading credential files.
 | Option | What it does |
 | --- | --- |
 | `--path DIR` | Check this project folder instead of the current one |
-| `--baseline` | Record the skills, plugins and MCP servers installed now (as keyed hashes only); later scans report what changed (medium), was added or removed (low). Run it again to accept changes |
+| `--baseline` | Record the skills, plugins and MCP servers installed now (as keyed hashes only, never contents or secrets); later scans report what changed (medium), was added or removed (low), so a skill or MCP server that changes after an update stands out. Run it again to accept changes |
 | `--json` | Output as JSON |
 
 ```bash
@@ -409,6 +418,16 @@ credentials). `agentwatch guard on` turns it back on (it is on by default), and
 `agentwatch guard` or `agentwatch guard status` shows which. Under `claude -p`
 an ask becomes a deny, so `off` lets unattended runs through.
 
+The guard also asks before the assistant changes agentwatch's own controls:
+`agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
+run through Bash, or a write to or delete of agentwatch's settings and state
+files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
+plugin's data dir) or its suppression files (`~/.config/agentwatch/ignore.toml`,
+`<project>/.agentwatch/ignore.toml`). Run those commands yourself, in a
+terminal. The guard is a seatbelt, not a sandbox: an assistant that wants to
+get around it can (a `python -c` write, a program name built at run time). Use
+Claude Code permissions or a sandbox to contain an assistant.
+
 ```bash
 agentwatch guard status
 ```
@@ -433,7 +452,9 @@ agentwatch notify on --events needs-input
 
 ### budget
 
-Spend caps for Claude Code sessions. Before each tool call the plugin checks
+Spend caps for Claude Code sessions. Claude Code's own `--max-budget-usd` works
+only with `claude -p`; these caps cover interactive sessions too. Before each
+tool call the plugin checks
 the caps; over one, Claude Code asks you to continue (or, with
 `--action deny`, the call is blocked), asking again at each further 25% over the
 cap. The assistant is told once at 80%. Costs are estimates at list price; on a
@@ -452,6 +473,18 @@ fresh. No caps by default.
 
 `budget set` keeps the caps you don't name, and `0` removes one; `budget off`
 removes them all.
+
+Over a cap, Claude Code asks you something like "this session has spent about
+$5.10 (cap $5.00). Continue?"; after you approve, it asks again only at each
+further 25% over the cap. With `--action deny` every call over a cap is blocked
+until you raise or remove it. Under `claude -p` an ask is a deny.
+
+On a Pro or Max subscription you pay no list price, so `--block` (which tracks
+your 5-hour usage window) is the most useful. `--block` and `--day` use the
+numbers that `agentwatch statusline --cost` refreshes (at most every 60 s);
+without that status line they are not checked. A cap set partway through a
+long session catches up over a few tool calls: the first scan of its
+transcript reads 16 MB per call.
 
 ```bash
 agentwatch budget set --session 5 --block 20

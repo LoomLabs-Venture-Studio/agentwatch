@@ -204,10 +204,11 @@ signal = "dangerous_command" # every finding of this kind: broad, use sparingly
 reason = "this sandbox wipes /tmp on purpose"
 ```
 
-An `id` names one finding (the same command, host or file gives the same id).
-`signal =` covers every finding of that kind: it is allowed in the user file
-only, and only for risk-class signals such as `sudo`, `rm -rf` or credential
-reads. The project file takes `id` entries only.
+An `id` names one finding (the same command, host or file gives the same id,
+and a different one gets a different id). Prefer ids. `signal =` covers every
+finding of that kind: it is allowed in the user file only, and only for
+risk-class signals such as `sudo`, `rm -rf` or credential reads. The project
+file takes `id` entries only, which show up in a pull request's diff.
 
 Risk-class findings are fully silenced when their id names only them.
 Compromise-class findings (leaks, injection, exfiltration, beacons) are marked
@@ -220,14 +221,15 @@ step. The output prints `Floor: at risk (...)` with the reason. Because many
 checks report only the first match they see, AgentWatch re-checks the session
 without each suppressed command, host, file or skill, so a different one of
 the same kind is still reported and counts; a suppression is only fully
-cleared once that re-check confirms nothing else is hiding. There are at most
-16 re-checks per kind and 64 per scan; past that, unconfirmed suppressions keep
-the session at risk. Ids include file paths and secret fingerprints, so they
+cleared once that re-check confirms nothing else is hiding. Each re-check is a
+full scan, so there are at most 16 per kind and 64 per scan; past that,
+unconfirmed suppressions keep the session at risk (`rescan limit reached`)
+instead of clearing, so a huge ignore file can't stall a CI run. Ids include file paths and secret fingerprints, so they
 are specific to one machine and checkout; only `signal` entries carry over to
 other machines and CI.
 
 A suppressed finding is still listed with its reason, and kept in `--json` and
-`--siem-log` output. An entry without a reason, with both or neither of `id`
+`--siem-log` output, marked `"suppressed"`. An entry without a reason, with both or neither of `id`
 and `signal`, with an unknown key, or expiring more than 366 days ahead is
 skipped with a warning; a rule-breaking `signal` entry is listed as rejected.
 If the scanned session wrote, edited or ran a command mentioning
@@ -237,7 +239,8 @@ files are ignored for that scan. That reads text only: an indirect shell write
 earlier session that wrote it, or a Windows short folder name (`AGENTW~1`) is
 not caught; the `Suppressed: N` line always
 shows what was hidden. `--no-suppress` ignores both files. Only
-`security-scan` and `check --security` read them.
+`security-scan` and `check --security` read them; `watch`, `watch-all` and
+`visual` don't read them yet. Health findings can't be suppressed.
 
 ## Technical details
 
@@ -292,10 +295,12 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     3. With security on, the six security categories join the average:
        injection 25%, credential 20%, exfiltration 20%, privilege 15%, network
        10% and supply chain 10%.
-    4. `agentwatch check` reports that average, labelled `Health (detectors)`.
-       The live dashboard blends it (40%) with the efficiency score (30%) and
-       a context health score (30%), labelled `Overall (detectors +
-       efficiency + rot)`.
+    4. `agentwatch check` (and `subagents`, `report` and the `visual` page)
+       reports that average, labelled `Health (detectors)`; `check`'s exit
+       code uses it. The live dashboards (`watch`, `watch-all`) blend it (40%)
+       with the efficiency score (30%) and a context health score (30%),
+       labelled `Overall (detectors + efficiency + rot)`. So the same session
+       can score differently in each.
 
     The **efficiency score** starts at 100 and loses points for: how full the
     context window is (30%), token spend per minute (20%, from 5,000 up to

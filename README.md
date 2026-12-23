@@ -4,10 +4,17 @@
 
 <p align="center">
   <a href="https://pypi.org/project/agentwatch-monitor/"><img src="https://img.shields.io/pypi/v/agentwatch-monitor.svg" alt="PyPI"></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python 3.11+"></a>
+  <a href="https://pypi.org/project/agentwatch-monitor/"><img src="https://img.shields.io/pypi/pyversions/agentwatch-monitor.svg" alt="Python versions"></a>
+  <a href="https://github.com/LoomLabs-Venture-Studio/agentwatch/actions/workflows/verify-deploy.yml"><img src="https://github.com/LoomLabs-Venture-Studio/agentwatch/actions/workflows/verify-deploy.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/LoomLabs-Venture-Studio/agentwatch/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT license"></a>
-  <br>
-  <a href="https://agentwatch.info"><b>agentwatch.info</b></a>
+</p>
+
+<p align="center">
+  <a href="https://agentwatch.info"><b>agentwatch.info</b></a> ·
+  <a href="https://agentwatch.info/get-started/">Get started</a> ·
+  <a href="https://agentwatch.info/commands/">Commands</a> ·
+  <a href="https://agentwatch.info/what-it-checks/">What it checks</a> ·
+  <a href="https://agentwatch.info/supported-agents/">Supported agents</a>
 </p>
 
 AgentWatch watches Claude Code, Cursor, Codex and other AI coding assistants
@@ -16,6 +23,16 @@ burns money, or does something risky with your keys or data. It runs on
 your own computer and reads the logs your assistant already writes.
 
 ![The AgentWatch dashboard with four sessions](https://raw.githubusercontent.com/LoomLabs-Venture-Studio/agentwatch/main/docs/assets/images/dashboard.svg)
+
+- **Health:** going in circles, failing over and over, no progress, tests
+  skipped or weakened instead of fixed, a context window filling up.
+- **Security:** leaked keys, prompt injection, data sent somewhere
+  unexpected, dangerous commands, a downloaded script run unread.
+- **Cost:** estimated spend per session, and how much went on steps that
+  led nowhere.
+- **Plain rules, not AI:** 40 checks (16 health, 24 security), free to run
+  and the same answer every time.
+- **Local:** no server, no account, no telemetry.
 
 ## Install
 
@@ -31,6 +48,9 @@ no prebuilt wheel on some systems (Alpine/musl, old glibc, free-threaded Python)
 pip would try to compile it. Without it AgentWatch uses Python's own regex engine:
 slower, but a scan of a megabyte of hostile input still takes about a second at most.
 
+Step-by-step instructions for Mac, Windows and Linux are in
+[Get started](https://agentwatch.info/get-started/).
+
 ## Quick start
 
 ```bash
@@ -38,108 +58,47 @@ agentwatch check           # check your latest session
 agentwatch watch-all       # live dashboard of every running assistant
 agentwatch security-scan   # leaked keys, prompt injection, risky commands
 agentwatch visual          # all the reports in your browser
+```
+
+`check` on a sample log from the test suite, one with six failed steps in a row:
+
+```text
+══════════════════════════════════════════════════
+  HEALTH REPORT
+══════════════════════════════════════════════════
+
+  Health (detectors):  🚀 PRODUCTIVE (86%)
+
+  Errors       🔄 55%
+
+  Efficiency: 100% (productive), 0% ctx, 0% cache hit
+
+  🔄 2 warning(s):
+
+     🔴 [error_spiral] Error spiral: 6 consecutive failures
+        💡 Nothing has succeeded recently. Consider reverting recent changes or trying a completely different approach.
+
+     ⚠️ [high_error_rate] High error rate: 60% of actions failing (6/10)
+        💡 6 out of 10 recent actions failed. The agent may be in an unrecoverable state for this approach.
+```
+
+More commands:
+
+```bash
 agentwatch tools           # every tool a session used, and what failed
 agentwatch subagents       # health of each subagent (cto, engineer, qa...)
 agentwatch ps              # running agents, with approvals and sandbox posture
 agentwatch ledger          # what a session ran, changed, deleted and contacted
 agentwatch config-scan     # risky agent configs, MCP servers, hooks and skill scripts
+agentwatch report          # what your assistants cost over the last 7 days
+agentwatch detect          # every program on this computer using AI right now
 ```
-
-`agentwatch ps` has a POSTURE column: `yolo · no sandbox` (red) means an agent
-runs with approvals skipped and outside any sandbox; `approvals · sandboxed`
-(green) is the safe end; `auto-review` means a model, not you, approves
-actions. It reads the agent's own flags and config (Claude Code, Codex, Gemini
-CLI, Copilot CLI) and its parent processes (srt, bwrap, firejail, sandbox-exec,
-containers). `ps --json` has it as a `posture` object. `ps` also shows each
-session's git BRANCH and CTX, how full its context window is (yellow from 80%,
-red from 95%); `watch-all` and `visual` show both too.
-
-`agentwatch config-scan --baseline` records the skills, plugins and MCP
-servers installed now (as keyed hashes only, never contents or secrets).
-Later `config-scan` runs report anything changed (medium), added or removed
-since, so a skill or MCP server that changes after an update stands out.
-Scripts inside skill folders are checked on every run for piping a download
-into a shell, decoding and running a payload, and reading credential files.
-
-`agentwatch ledger` lists one session's commands, file writes and edits,
-deleted paths and network hosts, and marks the destructive ones (`rm`,
-`git reset --hard`, `git push --force`, `find -delete`, ...) and those outside
-the project. Output is text, `--format jsonl` or `--format csv`, filtered with
-`--kind`. Commands are redacted (secrets, URL queries, webhook paths); tool
-results and file contents are never shown, and nothing is stored. `check`
-prints a one-line "Blast radius" summary when there is something to report.
 
 Run `agentwatch --help` for all commands, or see
-[agentwatch.info/commands](https://agentwatch.info/commands/).
-
-## Works with
-
-Claude Code · Cursor · Aider · Codex · GitHub Copilot (CLI and VS Code) ·
-Antigravity · Gemini CLI · OpenCode · Kilo Code · Cline · Claude Desktop
-
-Some are tested against sample logs only. See
-[supported agents](https://agentwatch.info/supported-agents/).
-
-## Claude Code plugin
-
-Coaches Claude when it gets stuck, blocks a looping step, and asks you
-before a catastrophic command or a read of your secrets files
-(`agentwatch guard off` turns that off):
-
-```text
-/plugin marketplace add LoomLabs-Venture-Studio/agentwatch
-/plugin install agentwatch@agentwatch
-```
-
-The plugin runs the `agentwatch` command, so install AgentWatch first (see
-Install). Without it on your PATH the plugin can't do anything, and says so
-in Claude Code once a day (where `sh` is available: macOS, Linux, Git Bash on
-Windows). `agentwatch guard status` shows whether the plugin
-looks installed.
-
-The guard also asks before the agent changes agentwatch's own controls:
-`agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
-run through Bash, or a write to or delete of agentwatch's settings and state
-files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
-plugin's data dir) or its suppression files (`~/.config/agentwatch/ignore.toml`,
-`<project>/.agentwatch/ignore.toml`). Run those commands yourself, in a terminal. The guard is a
-seatbelt, not a sandbox: an agent that wants to get around it can (a
-`python -c` write, a program name built at run time). Use Claude Code
-permissions or a sandbox to contain an agent.
-
-`agentwatch notify on` adds an alert (desktop, plus a Slack-style webhook with
-`--webhook URL`) when a session needs your permission or input, or has
-finished; `agentwatch notify off` turns it off.
-
-### Spend caps
-
-Claude Code's `--max-budget-usd` works only with `claude -p`. With the
-plugin installed, `agentwatch budget` caps interactive sessions too:
-
-```text
-agentwatch budget set --session 5 --block 20 --day 50   # USD; 0 removes one
-agentwatch budget set --action deny                     # block instead of asking
-agentwatch budget status
-agentwatch budget off
-```
-
-Before each tool call the hook checks the caps. Over one, Claude Code asks
-you ("this session has spent about $5.10 (cap $5.00). Continue?"); after you
-approve, it asks again only at each further 25% over the cap. At 80% the
-agent is told once. With `--action deny` every call over a cap is blocked
-until you raise or remove it. Under `claude -p` an ask is a deny.
-
-- `--session`: this session and its subagents.
-- `--block`: the current 5-hour usage block, all sessions.
-- `--day`: today (local time), all sessions.
-
-Costs are estimates at API list price. On a Pro or Max subscription you
-pay no list price, so `--block` (which tracks your 5-hour usage window) is
-the most useful. `--block` and `--day` use the numbers that `agentwatch
-statusline --cost` refreshes (at most every 60 s); without that status line
-they are not checked. A cap set partway through a long session catches up
-over a few tool calls: the first scan of its transcript reads 16 MB per
-call. No caps by default.
+[agentwatch.info/commands](https://agentwatch.info/commands/) for every
+option. That page also explains the `ps` POSTURE column (`yolo · no sandbox`
+means approvals skipped and no sandbox), `config-scan --baseline`, the
+`ledger` and the exit codes for CI.
 
 ## What the scores mean
 
@@ -152,112 +111,172 @@ Every session gets a **health score** from 0 to 100:
 | 40-59 | spinning | Wasting effort, time to step in |
 | 0-39 | stuck | Not getting anywhere |
 
-It looks at three things:
+`agentwatch check` scores the health checks alone (`Health (detectors)`) and
+its exit code uses that score. The live dashboards (`watch`, `watch-all`)
+blend the health checks with efficiency and context rot (`Overall`), so the
+same session can score differently in each.
 
-- **Health checks**: going in circles, failing over and over, no progress,
-  editing the same file over and over.
-- **Context**: as the conversation fills up, assistants forget earlier work
-  and re-read files they already saw. AgentWatch tracks this "context rot"
-  over time.
-- **Efficiency**: estimated cost, and how much went on steps that led
-  nowhere.
+With `--security`, you also get a verdict: secure, at risk or compromised.
+Only a high or critical finding can make a session compromised.
 
-`agentwatch check` (and `subagents`, `report` and the `visual` page) scores
-the health checks alone, shown as `Health (detectors)`; its exit code uses
-that score. The live dashboards (`watch`, `watch-all`) blend all three (40%
-health checks, 30% efficiency, 30% context), shown as `Overall (detectors +
-efficiency + rot)`. So the same session can score differently in each; see
-[how the score works](https://agentwatch.info/what-it-checks/).
+[What it checks](https://agentwatch.info/what-it-checks/) explains each check,
+what to do about it, how the scores are calculated and how to silence a
+false alarm with an `ignore.toml` file.
 
-With `--security`, you also get a verdict (secure, at risk or compromised)
-from checks for leaked keys, prompt injection, dangerous commands and data
-sent somewhere unexpected. Only a high or critical finding can make a session
-compromised; low and medium findings alone stop at at risk. Destructive or
-access findings (`rm -rf`, `sudo`, `chmod`, credential file reads, `curl ... |
-sh`, the agent running `agentwatch budget off`) alone also stop at at risk; compromised needs a leak, injection or exfiltration finding of
-medium or above too. Reverse shells, listeners, log wiping and disabling
-security can still make a session compromised on their own. All checks are plain rules, not AI: free to run and the
-same answer every time.
+## Supported agents
 
-### Silencing a false alarm
+| Agent | Tested |
+| --- | --- |
+| Claude Code | Live |
+| Aider | Live |
+| Cursor (agent-mode chats) | Live |
+| GitHub Copilot CLI | Live (1.0.90) |
+| GitHub Copilot in VS Code (agent-mode chats) | Live on Windows (VS Code 1.140) |
+| Antigravity CLI (`agy`) | Live (1.2.14) |
+| ChatGPT desktop app, Codex view | Live on Windows, one thread |
+| Codex CLI | Sample logs only |
+| Gemini CLI | Sample logs only |
+| OpenCode | Sample logs only |
+| Kilo Code 7.x (CLI and VS Code extension) | Sample logs only |
+| Cline (VS Code extension and CLI) | Sample logs only |
+| Claude Desktop (Cowork) | Limited: only sessions that run directly on your computer |
+| Moltbot | Limited: `agentwatch check --log <file>` only |
 
-If a security finding is a known false alarm (say `c2_beacon` on a
-`sleep 1; curl localhost` health poll), list it in an `ignore.toml` file.
-`security-scan` and `check --security` print each finding's id next to it.
-The project file is `.agentwatch/ignore.toml`; the user file, for every
-project, is `~/.config/agentwatch/ignore.toml` (`%APPDATA%\agentwatch\ignore.toml`
-on Windows).
+"Sample logs only" means built from the assistant's published source code or
+recorded sessions, not yet checked against a running copy. Windsurf, Roo Code
+and Kilo Code 5.x aren't supported. AgentWatch runs on macOS, Windows and
+Linux with Python 3.11 or newer. Per-agent notes (token counts, costs, which
+system each was tested on) are in
+[Supported agents](https://agentwatch.info/supported-agents/).
 
-```toml
-# .agentwatch/ignore.toml (project): id entries only
-[[suppress]]
-id = "e169dc0b85ad"          # this one finding
-reason = "local health poll against our dev server"   # required
-expires = 2027-06-30         # optional, at most 366 days ahead
+## Claude Code plugin
 
-# ~/.config/agentwatch/ignore.toml (user) may also use signal entries
-[[suppress]]
-signal = "dangerous_command" # every finding of this kind: broad, use sparingly
-reason = "this sandbox wipes /tmp on purpose"
+```text
+/plugin marketplace add LoomLabs-Venture-Studio/agentwatch
+/plugin install agentwatch@agentwatch
 ```
 
-An `id` names one finding: the same command, host or file gets the same id
-every scan, and a different one gets a different id. Prefer ids. `signal =`
-covers every finding of that kind, so it is only allowed in your user file,
-and only for risk-class signals; the project file takes `id` entries only,
-which show up in a pull request's diff. Entries that break these rules are
-not applied and are listed as rejected.
+The plugin runs the `agentwatch` command, so install AgentWatch first (see
+[Install](#install)). Without it on your PATH the plugin can't do anything,
+and says so in Claude Code once a day (where `sh` is available: macOS, Linux,
+Git Bash on Windows). `agentwatch guard status` shows whether the plugin looks
+installed. With it, AgentWatch works inside Claude Code:
 
-How far a suppression goes:
+- **Coach:** tells Claude when it gets stuck in a loop, keeps failing, or
+  weakens tests instead of fixing the code.
+- **Loop breaker:** blocks a looping step once, so Claude changes approach.
+- **Command guard:** asks you before a catastrophic command (`rm -rf ~`,
+  `git push --force`, `curl ... | sh`, ...), a read of your secrets files, or
+  a change to agentwatch's own controls. `agentwatch guard off` turns it off.
+  It is a seatbelt, not a sandbox.
+- **Alerts:** `agentwatch notify on` sends a desktop alert (plus a Slack-style
+  webhook with `--webhook URL`) when a session needs your permission or input,
+  or has finished; `agentwatch notify off` turns it off.
+- **Spend caps:** `agentwatch budget` caps interactive sessions, which
+  Claude Code's own `--max-budget-usd` (only for `claude -p`) can't:
 
-- **Risk-class findings** (destructive or access findings such as `sudo`,
-  `rm -rf`, credential reads) are fully silenced when the id names only that
-  finding.
-- **Compromise-class findings** (leaks, injection, exfiltration, beacons) can
-  only be suppressed by id, and that marks them as reviewed: they leave the
-  score, but the session stays **at risk** (exit 1), never secure, while they
-  are there.
-- **An id that may name more than one finding** keeps the session at risk
-  too: when the command or path was cut at the check's limit (80 characters
-  for most commands, 100 for privilege checks, 200 for system-folder paths)
-  or holds a hidden secret, when the id is just the signal (for example
-  `prompt_injection`, `mass_delete`), or when the finding isn't tied to one
-  step (for example `undeclared_egress`, `exfil_pattern`).
+  ```text
+  agentwatch budget set --session 5 --block 20 --day 50   # USD; 0 removes one
+  agentwatch budget set --action deny                     # block instead of asking
+  agentwatch budget status
+  agentwatch budget off
+  ```
 
-The output says why (`Floor: at risk (...)`). Many checks report only the
-first match they see, so a suppressed command, host, file or skill could
-stand in for a different one later in the session. AgentWatch re-checks the
-session without the suppressed step, and any other finding of that kind is
-reported and counts. A suppression is only fully cleared once that re-check
-has confirmed nothing else of its kind is hiding. Each re-check is a full
-scan, so there are at most 16 per kind of finding and 64 per scan; past that,
-the suppressions not yet confirmed keep the session at risk (`rescan limit
-reached`) instead of clearing, so a huge ignore file can't stall a CI run.
+Details for each, including what the guard protects and how caps are
+counted: [guard](https://agentwatch.info/commands/#guard),
+[notify](https://agentwatch.info/commands/#notify),
+[budget](https://agentwatch.info/commands/#budget).
 
-Ids include file paths and secret fingerprints, which are specific to the
-machine and checkout, so an id may not carry over to another machine or CI;
-`signal` entries do.
+## Status line
 
-A suppressed finding is still shown, with its reason, and kept in `--json`
-and `--siem-log` output, marked `"suppressed"`. If the scanned session wrote,
-edited or ran a command mentioning `agentwatch/ignore.toml` or either file's
-path (any case, either slash), both files are ignored for that scan, so an
-agent can't hide its own findings. That check reads text only. It does not
-catch an indirect shell write (`cd .agentwatch && echo >> ignore.toml`), a
-subagent writing the file, an earlier session that wrote it, or a Windows
-short name for the folder (`AGENTW~1`), which is why
-the `Suppressed: N` line and the JSON entries always list what was hidden.
-`--no-suppress` ignores both files. Health findings can't be suppressed, and
-`watch`, `watch-all` and `visual` don't read these files yet.
+`agentwatch statusline` puts one short word in Claude Code's status line when
+the session is unhealthy, and prints nothing when it is healthy:
+
+```text
+⚠ loop ~$1.40
+```
+
+The word is the most severe current high or critical finding of the plugin's
+coach: `loop`, `thrash`, `errors`, `stuck` or `tests weakened` (yellow for
+high, red for critical), plus the cost of the API calls behind it when that
+is known. It reads only the coach's state for the session, so it needs the
+plugin (above). It prints nothing when there is no state yet, when the state
+is older than 10 minutes, or on any error, and always exits 0. `--ok` prints a
+dim `✓ agentwatch` when all is well, `--cost` adds the current 5-hour usage
+block (spend, projected spend, time to reset), and `NO_COLOR` turns colors
+off.
+
+Plugins cannot set the main status line, so this is a one-line manual setup
+in `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "agentwatch statusline"
+  }
+}
+```
+
+On Windows, Claude Code runs the command through Git Bash (or PowerShell
+without Git Bash); if you give a full path to `agentwatch`, write it with
+forward slashes.
+
+**Already have a status line script?** Call `agentwatch statusline` from
+inside it with the same stdin and append what it prints:
+
+```bash
+#!/usr/bin/env bash
+input=$(cat)
+model=$(printf '%s' "$input" | jq -r '.model.display_name')
+aw=$(printf '%s' "$input" | agentwatch statusline)
+echo "[$model] ${aw}"
+```
+
+In a PowerShell script use `$aw = $json | agentwatch statusline`. If the `⚠`
+comes out garbled, the console code page is not UTF-8: set
+`[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
+
+## SIEM integration (optional)
+
+`check`, `security-scan`, `watch` and `watch-all` accept `--siem-log FILE`,
+which appends each finding as one line of JSON for log forwarders (Splunk
+Universal Forwarder, Filebeat, Datadog Agent, ...). It needs the `siem` extra:
+
+```bash
+pip install "agentwatch-monitor[siem]"
+agentwatch security-scan --log session.jsonl --siem-log findings.jsonl
+agentwatch watch-all --siem-log findings.jsonl
+```
+
+The file is opened in append mode, so every run can point at the same path.
+In `watch` and `watch-all` each open finding is written once, not every
+second. `--llm` (the `llm` extra) asks a local AI model running in Ollama for
+a second opinion on the warnings; it never changes a score.
 
 ## Privacy
 
 No server, no account, no telemetry. Your code and conversations stay on
-your computer.
+your computer. See
+[Does it send my data anywhere?](https://agentwatch.info/faq/#does-it-send-my-data-anywhere)
+
+## Documentation
+
+- [Get started](https://agentwatch.info/get-started/): install, first check,
+  the live dashboard
+- [Commands](https://agentwatch.info/commands/): every command and option,
+  exit codes for CI
+- [What it checks](https://agentwatch.info/what-it-checks/): every check, the
+  scores, silencing false alarms
+- [Supported agents](https://agentwatch.info/supported-agents/)
+- [Questions and answers](https://agentwatch.info/faq/)
+- [Changelog](https://github.com/LoomLabs-Venture-Studio/agentwatch/blob/main/CHANGELOG.md)
 
 ## Contributing
 
 Pull requests target `develop`. Setup: `pip install -e ".[dev,siem,llm]"`,
 then `python -m pytest tests/` and `ruff check .`
+
+## License
 
 MIT licensed. Built by [LoomLabs](https://loomlabs.io).
