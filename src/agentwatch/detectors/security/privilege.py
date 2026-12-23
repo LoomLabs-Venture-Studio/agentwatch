@@ -22,6 +22,21 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
+from .shell_words import (
+    _NO_MARKS,
+    _PIPE_ENDS,
+    _RUNS_QUOTED,
+    _SHELLS,
+    _STATEMENT_ENDS,
+    _code_text,
+    _program,
+    _programs,
+    _statements,
+    _words,
+    bounded,
+    program_index,
+    strip_heredoc_bodies,
+)
 from .supply_chain import _GUARD_LOCK
 
 
@@ -457,13 +472,117 @@ def changes_agentwatch_controls(action) -> bool:
     if "agentwatch" not in low and "agentguard" not in low and "claude_plugin_data" not in low:
         return False
     # Lazy: supply_chain owns the one lock around the guard's module globals.
-    from .shell_words import bounded, strip_heredoc_bodies
     from .supply_chain import _GUARD_BUDGET_S, _GUARD_LOCK
 
     text = strip_heredoc_bodies(bounded(command))
+    controls = (guard.REASONS["guard_off"], guard.REASONS["controls"])
+    # The guard's commands as bash runs them, without its raw read of quoted
+    # text (which also asks on prose: `echo '... budget off ...' >> docs/x.md`).
     with _GUARD_LOCK:
-        reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
-    return reason in (guard.REASONS["guard_off"], guard.REASONS["controls"])
+        reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S, launch_raw=False)
+        # Any program the guard does not parse, given agentwatch as plain words
+        # (`docker exec c agentwatch budget off`, `chroot / agentwatch ...`).
+        if reason in controls or _runs_control_words(_words(_code_text(text))):
+            return True
+    # Quoted text counts only when a program in the command runs it: a shell
+    # (`bash -c`, `eval`), a launcher that takes a command string or reads one
+    # on stdin (systemd-run, tmux, screen, at, ssh, crontab, script, ...).
+    # Then each quoted string (adjacent ones joined, as bash joins them) is
+    # read as commands of its own, by meaning: a statement that only prints
+    # or stores text (`echo '...' > f`, `printf ...`, `git commit -m ...`) is
+    # not a tamper; one that runs agentwatch (a crontab line too) is.
+    if not _runs_quoted_text(text):
+        return False
+    code = _code_text(_join_quotes(text), run_quoted=True).translate(_NO_MARKS)
+    with _GUARD_LOCK:
+        reason = guard.check_command(code, budget_s=_GUARD_BUDGET_S, launch_raw=False)
+        return reason in controls or _runs_control_words(_words(code))
+
+
+# Programs that run a command given to them as text (an argument or stdin):
+# shells and shell_words' _RUNS_QUOTED, plus launchers and schedulers. Wrappers
+# that run the next word as the program (nohup, setsid, timeout, env, xargs,
+# sudo) are skipped by shell_words.program_index, so their program is read.
+_TAMPER_RUNNERS = frozenset({
+    "systemd-run", "tmux", "screen", "at", "batch", "crontab", "watch", "dtach",
+    "abduco", "script", "ssh", "su", "runuser", "flock", "parallel", "chronic",
+    "unbuffer", "expect", "busybox", "nohup", "setsid", "xargs", "env", "sudo",
+})
+# `source FILE` / `. FILE` run a file, not quoted text: not runners here.
+_TAMPER_RUNS = (_TAMPER_RUNNERS | _RUNS_QUOTED | _SHELLS) - {"source", "."}
+# Programs that only print, store or search text: agentwatch's words after one
+# are data (`printf '[%s]' agentwatch budget off`, `echo '{"command":
+# "agentwatch hook"}' > settings.json`).
+_TEXT_ONLY = frozenset({
+    "echo", "printf", "cat", "tee", "git", "gh", "grep", "egrep", "fgrep", "rg", "sed",
+    "awk", "gawk", "jq", "head", "tail", "less", "more", "wc", "sort", "uniq", "tr", "cut",
+    "column", "diff", "true", ":", "test", "[", "#",
+})
+_CONTROL_WORDS_MAX = 16
+
+
+def _runs_quoted_text(text: str) -> bool:
+    """A program in *text* (read as bash runs it, quoted prose left out)
+    runs quoted text as commands (_TAMPER_RUNS)."""
+    return bool(set(_programs(_words(_code_text(text)))) & _TAMPER_RUNS)
+
+
+def _runs_control_words(words: list[str]) -> bool:
+    """A statement of *words* whose program is not text-only (_TEXT_ONLY) holds
+    an agentwatch/agentguard program word followed by a control change
+    (guard._control_words): `* * * * * agentwatch budget off` (a crontab
+    line), `systemd-run --user agentwatch budget off`."""
+    from agentwatch import guard
+
+    for statement in _statements(words, _STATEMENT_ENDS | _PIPE_ENDS):
+        k = program_index(statement)
+        if k is None or _program(statement[k]) in _TEXT_ONLY:
+            continue
+        for j in range(k, len(statement)):
+            if guard._aw_name(statement[j]) in guard._AW_NAMES:
+                after = guard._expand_words(list(statement[j + 1:j + 1 + _CONTROL_WORDS_MAX]))
+                if after is None or guard._control_words(after):
+                    return True
+                break
+    return False
+
+
+def _join_quotes(text: str) -> str:
+    """*text* with adjacent quoted strings joined into one single-quoted string,
+    as bash joins them into one word (`'agentwatch budget '"off"`), when none
+    holds a `'`, `$`, backtick or backslash; else unchanged. One pass."""
+    if "'\"" not in text and "\"'" not in text and "''" not in text and '""' not in text:
+        return text
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c not in "'\"":
+            out.append(c)
+            i += 1
+            continue
+        parts, j = [], i
+        while j < n and text[j] in "'\"":
+            close = text.find(text[j], j + 1)
+            if close < 0:
+                break
+            parts.append(text[j + 1:close])
+            j = close + 1
+        body = "".join(parts)
+        if len(parts) > 1 and not any(ch in body for ch in "'$`\\"):
+            out.append("'" + body + "'")
+        elif parts:  # one string, or one bash would read differently: as written
+            out.append(text[i:j])
+        else:  # unclosed: the rest as written
+            j = n
+            out.append(text[i:])
+        i = j
+    return "".join(out)
+
 
 
 class MonitorTamperDetector(SecurityDetector):
@@ -482,8 +601,15 @@ class MonitorTamperDetector(SecurityDetector):
         self._seen: dict[int, tuple[object, bool]] = {}
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct tamper in the window, oldest first (round-3
+        L1: `budget off` and then a write to ignore.toml are two findings).
+        details["target"] (the command or path, redacted) is in the dedup key."""
         seen: dict[int, tuple[object, bool]] = {}
-        hit = None
+        out: dict[str, Warning] = {}
         for action in buffer.last(self.window):
             kept = self._seen.get(id(action))
             if kept is not None and kept[0] is action:
@@ -491,16 +617,20 @@ class MonitorTamperDetector(SecurityDetector):
             else:
                 verdict = changes_agentwatch_controls(action)
             seen[id(action)] = (action, verdict)
-            if verdict and hit is None:
-                hit = action
+            if verdict:
+                warning = self._warning(action)
+                out.setdefault(warning.details["target"], warning)
         self._seen = seen
-        if hit is None:
-            return None
+        return list(out.values())
+
+    def _warning(self, hit) -> Warning:
         details = {"tool": hit.tool_name}
         if hit.command:
             details["command"] = redact_truncate(hit.command, 100)
-        elif hit.file_path:
-            details["path"] = redact_truncate(hit.file_path, 200)
+            details["target"] = details["command"]
+        else:
+            details["path"] = redact_truncate(hit.file_path or "", 200)
+            details["target"] = details["path"]
         return Warning(
             category=self.category,
             severity=Severity.MEDIUM,

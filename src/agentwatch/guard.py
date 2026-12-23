@@ -132,11 +132,21 @@ that cannot name a protected path (no `agentwatch`, `.cache`, `.config`, `$`,
 `~`, glob char, ... and relative to a cwd away from them) is not read (_HOT).
 Unparsed text that names agentwatch and holds `budget off|set`, `notify on|off`
 or an `agentwatch/coach` or `agentwatch/ignore.toml` path asks too
-(_CONTROL_RAW). Reads stay allowed (`cat`, Read, Grep, `budget status`). Not
-caught: writes by any other program or language (`python -c "open(p, 'w')"`,
-`perl`, `node`, a script file), and by programs whose output path is an option
-the guard does not read (`curl -o`, `wget -O`, `tar -C` / `tar -x` into a parent,
-`unzip -d`, `git checkout` / `git restore` of a tracked copy), `ls >& FILE` and
+(_CONTROL_RAW). Round 3: words are brace-expanded before the control and
+state-path checks (_brace_alts; over 64 alternatives or 3 nesting levels asks);
+a word built at run time as agentwatch's subcommand or after guard/budget/notify
+asks, as does `notify --webhook` (_control_words); the raw command, quotes and
+heredocs included, asks when an agentwatch word is followed by a control change
+(_launch_raw: `systemd-run`, `tmux new '...'`, `at`, `screen`, `ssh`, `crontab`;
+prose that names one asks too); and any program not in _STATE_READERS asks when
+an operand (or an `--opt=VALUE` value) is a state path (_state_operands: `touch`,
+`sponge`, `gawk -i inplace`, `vim -es`, `scp`, `rename`, `setfacl`, `chattr`,
+`perl -i`, ...). Reads stay allowed (`cat`, `ls`, `jq`, `grep`, Read, Grep,
+`budget status`). Not caught: writes by any other language (`python -c
+"open(p, 'w')"`, `node -e`, a script file), and by programs whose output path is
+an option glued to other text the guard does not read (`curl -o`, `wget -O`,
+`tar -C` / `tar -x` into a parent, `unzip -d`, `git checkout` / `git restore` of
+a tracked copy), `ls >& FILE` and
 other redirection forms shlex splits differently (`>&FILE`), a `cd` into the
 state dir followed by a relative path in the same command, a path or program name
 built from variables the command does not show or set mid-path (`$AW budget off`
@@ -472,8 +482,13 @@ _STATE_TAIL = "/agentwatch/coach/"
 _APP_DIRS = ("/.cache/agentwatch", "/appdata/local/agentwatch")
 # The suppression files (suppress.py: user_file(), project_file()), which can
 # hide any finding: <config>/agentwatch/ignore.toml and <project>/.agentwatch/
-# ignore.toml. A delete or copy also counts on the dir holding one.
+# ignore.toml. A delete or copy also counts on the dir holding one. Any
+# `<dir>/agentwatch/ignore.toml` counts (a command can point XDG_CONFIG_HOME
+# anywhere), except under a test-fixture dir (_FIXTURE_DIRS; round-3 L3: `rm
+# tests/fixtures/agentwatch/ignore.toml` asked); `.agentwatch/ignore.toml` and the
+# hook's own config roots (_roots) always count.
 _IGNORE_TAILS = ("/agentwatch/ignore.toml", "/.agentwatch/ignore.toml")
+_FIXTURE_DIRS = {"tests", "test", "fixtures", "testdata", "__fixtures__"}
 _IGNORE_DIRS = ("/.agentwatch", "/.config/agentwatch", "/appdata/roaming/agentwatch")
 # Variables a path may start with ($X, ${X}, %X%, $env:X; case-insensitive),
 # read from the hook's own environment; unset (or a relative XDG value) -> the
@@ -494,6 +509,12 @@ _top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
 _deferred: str | None = None  # the first deferred REASONS key (_defer)
 _roots_cache: list[tuple[str, str]] | None = None  # _roots(), per outermost check
 _cwd_hot: bool | None = None  # _cwd is near a protected dir (_hot_cwd)
+# Per outermost check (T1): each distinct Bash operand's state verdict
+# (_state_operand), and the distinct glob forms is_state_path matched; past
+# _GLOB_OPS_MAX of them the check asks ("unchecked") instead of matching more.
+_state_cache: dict[tuple[str, bool, bool], bool] = {}
+_glob_seen: set[tuple[str, bool, bool]] = set()
+_GLOB_OPS_MAX = 256
 
 
 def _home() -> str:
@@ -694,11 +715,18 @@ def is_state_path(path: str, delete: bool = False, cwd: str | None = None,
             return _segs(ps, ["coach"]) or _segs(ps[:-1], ["coach"])
         return rest == "/coach" or rest.startswith("/coach/")
     for form in dict.fromkeys(("/" + p.lower().strip("/"), _norm(p))):
-        if any(c in form for c in _GLOB_CHARS) and _glob_hits(form, delete, tree):
-            return True
+        if any(c in form for c in _GLOB_CHARS):
+            if _deadline is not None and (form, delete, tree) not in _glob_seen:
+                if len(_glob_seen) >= _GLOB_OPS_MAX:  # T1: too many to match in time
+                    _defer("unchecked")
+                    return True
+                _glob_seen.add((form, delete, tree))
+            if _glob_hits(form, delete, tree):
+                return True
         if _STATE_TAIL in form + "/" or _plugin_state(form, delete):
             return True
-        if form.endswith(_IGNORE_TAILS) or (
+        if (form.endswith(_IGNORE_TAILS) and (form.endswith(_IGNORE_TAILS[1]) or not (
+                _FIXTURE_DIRS.intersection(form.split("/")[:-2])))) or (
                 (delete or tree) and form.endswith(_IGNORE_DIRS + _APP_DIRS)):
             return True
         for d, kind in _roots():
@@ -711,6 +739,185 @@ def is_state_path(path: str, delete: bool = False, cwd: str | None = None,
             if tree and form != "/" and inner.startswith(form + "/"):
                 return True
     return False
+
+
+# Bash brace expansion (round-3 G1): `{a,b}` and `{x..y[..n]}`, bounded. Past
+# a bound the word is not expanded and the caller asks (_brace_over).
+_BRACE_ALTS_MAX = 64  # alternatives per word
+_BRACE_DEPTH = 3  # nested brace expressions
+_BRACE_WORD_MAX = 4096  # chars of a word
+_BRACE_OPEN_MAX = 64  # `{` in a word
+# `1..5`, `01..10..2`, `a..e`: a sequence expression's body. Linear: no nesting.
+_BRACE_SEQ = compile_linear(r"(-?[0-9]{1,6}|[A-Za-z])\.\.(-?[0-9]{1,6}|[A-Za-z])"
+                            r"(?:\.\.(-?[0-9]{1,6}))?")
+# A word too complex to expand counts only when it could name agentwatch's
+# state: one of these in it with the braces and commas taken out, or a `~`.
+_BRACE_HINTS = ("agent", "coach", "ignore", "plugin", ".cache", ".config", "appdata")
+
+
+def _brace_seq(m) -> list[str] | None:
+    """The words of a sequence expression (_BRACE_SEQ match), None past the bound."""
+    a, b, step = m.group(1), m.group(2), abs(int(m.group(3) or 1)) or 1
+    if a.lstrip("-").isdigit() != b.lstrip("-").isdigit():
+        return []  # `{1..a}`: not a sequence (bash leaves it as written)
+    if a.lstrip("-").isdigit():
+        x, y = int(a), int(b)
+        if abs(y - x) // step + 1 > _BRACE_ALTS_MAX:
+            return None
+        width = max(len(a), len(b)) if (a.lstrip("-")[:1] == "0" and len(a.lstrip("-")) > 1) \
+            or (b.lstrip("-")[:1] == "0" and len(b.lstrip("-")) > 1) else 0
+        nums = range(x, y + 1, step) if y >= x else range(x, y - 1, -step)
+        return [str(n).zfill(width) if n >= 0 else "-" + str(-n).zfill(width - 1)
+                for n in nums]
+    x, y = ord(a), ord(b)
+    if abs(y - x) // step + 1 > _BRACE_ALTS_MAX:
+        return None
+    return [chr(c) for c in (range(x, y + 1, step) if y >= x else range(x, y - 1, -step))]
+
+
+def _brace_alts(word: str, depth: int = 0) -> list[str] | None:
+    """The words bash's brace expansion makes of *word* (`co{ach,x}` -> coach,
+    cox; `{off,}` -> off and an empty word, which bash drops; `${HOME}` is not
+    one), or None past _BRACE_ALTS_MAX words, _BRACE_DEPTH nesting levels,
+    _BRACE_WORD_MAX chars or _BRACE_OPEN_MAX braces. Quoting is gone by now
+    (shlex), so a quoted brace is expanded too: that only asks more."""
+    if "{" not in word:
+        return [word]
+    if depth > _BRACE_DEPTH or len(word) > _BRACE_WORD_MAX \
+            or word.count("{") > _BRACE_OPEN_MAX:
+        return None
+    i = 0
+    while (i := word.find("{", i)) >= 0:
+        if i and word[i - 1] == "$":  # ${VAR}: a parameter
+            close = word.find("}", i)
+            if close < 0:
+                break
+            i = close + 1
+            continue
+        level, commas, j = 0, [], -1
+        for k in range(i, len(word)):
+            ch = word[k]
+            if ch == "{":
+                level += 1
+            elif ch == "}":
+                level -= 1
+                if level == 0:
+                    j = k
+                    break
+            elif ch == "," and level == 1:
+                commas.append(k)
+        if j < 0:  # never closed: this `{` is a plain char
+            i += 1
+            continue
+        if commas:
+            parts = [word[a + 1:b] for a, b in zip([i] + commas, commas + [j])]
+        elif m := _BRACE_SEQ.fullmatch(word, i + 1, j):
+            parts = _brace_seq(m)
+            if parts is None:
+                return None
+            if not parts:
+                i += 1
+                continue
+        else:  # `{x}`, `{}`: plain chars
+            i += 1
+            continue
+        tails = _brace_alts(word[j + 1:], depth)
+        if tails is None:
+            return None
+        out: list[str] = []
+        for part in parts:
+            alts = _brace_alts(part, depth + 1)
+            if alts is None:
+                return None
+            for alt in alts:
+                for tail in tails:
+                    out.append(word[:i] + alt + tail)
+                    if len(out) > _BRACE_ALTS_MAX:
+                        return None
+        return out
+    return [word]
+
+
+def _brace_over(word: str) -> bool:
+    """A word too complex to expand (_brace_alts gave None) could name agentwatch's
+    state: one of _BRACE_HINTS in it once its braces and commas are taken out, or a `~`."""
+    flat = word.lower().replace("{", "").replace("}", "").replace(",", "")
+    return "~" in word or any(h in flat for h in _BRACE_HINTS)
+
+
+def _state_operand(path: str, delete: bool = False, tree: bool = False) -> bool:
+    """is_state_path for a Bash operand: brace-expanded first (G1: `co{ach,x}`;
+    too complex to expand: _brace_over), cached per outermost check (T1)."""
+    key = (path, delete, tree)
+    hit = _state_cache.get(key)
+    if hit is not None:
+        return hit
+    if "{" in path:
+        alts = _brace_alts(path)
+        hit = _brace_over(path) if alts is None else any(
+            is_state_path(a, delete, tree=tree) for a in dict.fromkeys(alts) if a)
+    else:
+        hit = is_state_path(path, delete, tree=tree)
+    if _deadline is not None:
+        _state_cache[key] = hit
+    return hit
+
+
+# Round-3 G4: a program not listed here (and not one _state_writes reads
+# precisely) that gets a state path as an operand asks: `touch`, `sponge`,
+# `gawk -i inplace`, `vim -es`, `rename`, `setfacl`, `chattr`, `perl -i`, ...
+# These only read their operands (grep, rg: no output path option); jq unless
+# -i / --in-place; `python -m json.tool`; agentwatch's own `... status`. echo
+# and printf print theirs (a redirection is checked on its own).
+_STATE_READERS = {"cat", "less", "more", "head", "tail", "bat", "ls", "stat", "file", "wc",
+                  "grep", "egrep", "fgrep", "rg", "diff", "cmp", "md5sum", "sha1sum",
+                  "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum",
+                  "cksum", "test", "[", "[[", "realpath", "readlink", "echo", "printf",
+                  "basename", "dirname", "cd", "pushd", "mkdir",
+                  # Shell words, not programs: `for d in ~/.cache/agentwatch; do ...`.
+                  "for", "select", "case"}
+# A program name G4 reads (letters, digits, `_.+-`): `-`, `sys.argv[1]`,
+# `JSONC /*,` are text from a script body read as a command, not programs.
+_PROG_NAME = compile_linear(r"\w[\w.+-]*")
+# A G4 glob operand counts only with one of these in it: a bare `**` or
+# `*.py` of an unknown program is read from `/` without a cwd and would match
+# every state file.
+_GLOB_HINTS = tuple(h for h in _HOT if h not in _GLOB_CHARS and h != "..")
+# Programs whose state-path operands _state_writes already reads by position
+# (cp's sources are reads; its last operand, a write, is checked there). ln is
+# not one: a link to a state file from elsewhere is a later write path.
+_STATE_PRECISE = _DELETERS | _WRITERS | (_COPIERS - {"ln"}) | {"sed", "dd", "find", "rd"} \
+    | _WIN_PROGS
+
+
+def _state_reader(prog: str, args: list[str]) -> bool:
+    """*prog* with *args* only reads its operands (_STATE_READERS)."""
+    if prog in _STATE_READERS or not _PROG_NAME.fullmatch(prog) or args[:1] == ["="]:
+        return True  # a reader, or not a command (`x = [...]` in a script body)
+    if prog == "jq":
+        return not any(a in ("-i", "--in-place") for a in args)
+    if prog.startswith("python") and args[:2] == ["-m", "json.tool"]:
+        return True
+    return _aw_name(prog) in _AW_NAMES and "status" in args
+
+
+def _state_operands(args: list[str]) -> None:
+    """G4: each operand of a program that is not a known reader, and the value
+    of an `--opt=VALUE` / `name=VALUE` word, that names agentwatch's state (or a
+    dir holding it): deferred "controls" ("guard_off" for the guard file). A
+    word with a newline, or with a blank and no path-like start (a message), is
+    not a path operand."""
+    targets = []
+    for a in args:
+        if "\n" in a or (" " in a and not (_is_abs(a) or a[:1] in "~$%./")):
+            continue
+        words = [a]
+        if "=" in a and (a.startswith("-") or _ASSIGN_WORD.match(a)):
+            words.append(a.split("=", 1)[1])
+        for w in words:
+            if not any(c in w for c in _GLOB_CHARS) or any(h in w.lower() for h in _GLOB_HINTS):
+                targets.append((w, True, False))
+    _check_targets(targets)
 
 
 def _prog(word: str) -> str:
@@ -827,6 +1034,69 @@ def _powershell(args: list[str], depth: int) -> str | None:
     return None
 
 
+def _aw_name(word: str) -> str:
+    """*word* as an agentwatch program name: basename, lowercase, no .exe, cut
+    where a package spec's name ends (`agentwatch-monitor==0.2` -> agentwatch-monitor)."""
+    word = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return _AW_NAME_END.split(word.removesuffix(".exe"), maxsplit=1)[0]
+
+
+# agentwatch's group options that take a value (`-t ascii budget off`).
+_AW_VALUED = {"-t", "--theme"}
+# Subcommands whose next words can change a control (_control_words).
+_AW_CONTROL_SUBS = {"guard", "budget", "notify", "hook"}
+
+
+def _dynamic(word: str) -> bool:
+    """A word bash builds at run time: `$x`, `$(...)`, a backtick, or `_` (what
+    _Scan's skeleton puts in place of a substitution)."""
+    return "$" in word or "`" in word or word == "_"
+
+
+def _control_words(args: list[str], built: bool = True) -> str | None:
+    """The REASONS key for agentwatch's words after its program name, read the
+    round-3 way (G1, G2): `guard off` ("guard_off"), `budget off|set`, `notify
+    on|off|--webhook`, `hook`, or a word built at run time as the subcommand or
+    after a control subcommand (`budget $(echo off)`) -> "controls". -h/--help
+    anywhere: None (`guard off --help` asks elsewhere, as on develop). *built*:
+    False after a program name built at run time (`$x ...`: maybe not agentwatch
+    at all), where only literal control words count."""
+    if _HELP & set(args):
+        return None
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _AW_VALUED else 1
+    rest = args[i:]
+    if not rest:
+        return None
+    sub, after = rest[0], rest[1:]
+    dynamic = built and any(_dynamic(a) for a in after if not a.startswith("-"))
+    if built and _dynamic(sub):
+        return "controls"
+    if sub not in _AW_CONTROL_SUBS:
+        return None
+    if sub == "guard":
+        return "guard_off" if "off" in after else ("controls" if dynamic else None)
+    if (sub == "hook" and built) or dynamic:
+        return "controls"
+    if sub == "notify" and any(a == "--webhook" or a.startswith("--webhook=") for a in after):
+        return "controls"
+    verbs = _CONTROL_VERBS.get(sub, ())
+    return "controls" if any(a in verbs for a in after) else None
+
+
+def _expand_words(args: list[str]) -> list[str] | None:
+    """*args* brace-expanded word by word, empty words dropped as bash drops
+    them (`{off,}` -> off); None past the bounds (_brace_alts)."""
+    out: list[str] = []
+    for a in args:
+        alts = _brace_alts(a)
+        if alts is None:
+            return None
+        out += [x for x in alts if x]
+    return out
+
+
 def _control(argv: list[str]) -> str | None:
     """The REASONS key when argv runs an agentwatch control change: `guard off`
     ("guard_off"), `budget off|set`, `notify on|off` or `hook` without -h/--help
@@ -834,11 +1104,12 @@ def _control(argv: list[str]) -> str | None:
     pipx, npx and xargs. A program name built at run time (`$(which agentwatch)`,
     a backtick, `$x`) counts for guard/budget/notify when the command names
     agentwatch or agentguard anywhere. Only develop's `guard off` returns its key;
-    every newer ask is deferred (_defer) and None returned."""
-    def name(word: str) -> str:
-        word = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        return _AW_NAME_END.split(word.removesuffix(".exe"), maxsplit=1)[0]
-
+    every newer ask is deferred (_defer) and None returned. Round 3: the words
+    are also read brace-expanded (G1: `guard {off,}`, `{budget,} off`; too
+    complex to expand asks) and a word built at run time as the subcommand or
+    after a control one asks (G2: `budget $(echo off)`), as does `notify
+    --webhook` (_control_words)."""
+    name = _aw_name
     args = argv[1:]
     hook = True
     if name(argv[0]) not in _AW_NAMES:
@@ -857,13 +1128,17 @@ def _control(argv: list[str]) -> str | None:
         if hook:
             return "guard_off"
         return _defer("guard_off")
-    if _HELP & set(args):  # `budget off --help`: prints help, changes nothing
-        return None
-    for sub, verbs in _CONTROL_VERBS.items():
-        if sub in args and any(v in verbs for v in args[args.index(sub) + 1:]):
+    if not _HELP & set(args):  # `budget off --help`: prints help, changes nothing
+        for sub, verbs in _CONTROL_VERBS.items():
+            if sub in args and any(v in verbs for v in args[args.index(sub) + 1:]):
+                return _defer("controls")
+        if hook and "hook" in args:
             return _defer("controls")
-    if hook and "hook" in args:
+    words = _expand_words(args) if any("{" in a for a in args) else args
+    if words is None:
         return _defer("controls")
+    if key := _control_words(words, built=hook):
+        _defer(key)
     return None
 
 
@@ -1172,7 +1447,7 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
             return REASONS["disk"]
         if tok in (">", ">>", ">|", "&>") and is_guard_file(argv[i + 1]):
             return REASONS["guard_off"]
-        if tok in (">", ">>", ">|", "&>", "&>>") and is_state_path(argv[i + 1]):
+        if tok in (">", ">>", ">|", "&>", "&>>") and _state_operand(argv[i + 1]):
             _defer("controls")
         if tok == "<" and (label := secret_label(argv[i + 1])):
             return REASONS["secret"].format(label)
@@ -1238,6 +1513,8 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
             if kind := _target(op):
                 return REASONS["rm_" + kind]
     _state_writes(prog, args, ops)
+    if wrapped is None and prog not in _STATE_PRECISE and not _state_reader(prog, args):
+        _state_operands(args)  # G4: any other program asks on a state path
     if prog == "chmod" and flags & {"R", "--recursive"} and any(
             op in ("777", "0777", "a+rwx") for op in ops) and any(
             _target(op) in ("root", "home") for op in ops):
@@ -1415,7 +1692,7 @@ def _check_targets(targets: list[tuple[str, bool, bool]]) -> None:
         _tick()
         if is_guard_file(path):
             _defer("guard_off")
-        elif is_state_path(path, delete, tree=tree):
+        elif _state_operand(path, delete, tree=tree):
             _defer("controls")
 
 
@@ -2085,6 +2362,71 @@ def _control_raw(text: str) -> bool:
         _CONTROL_RAW.search(text) is not None
 
 
+# Round-3 G3: agentwatch run through a launcher the guard does not parse
+# (`systemd-run`, `tmux new '...'`, `screen -dm`, `at`, `ssh host '...'`,
+# `crontab`, `script -c`): the raw command text, quotes and heredocs included,
+# is read for an agentwatch/agentguard program word followed by a control
+# change (_control_words) within _RAW_AFTER chars, up to the next `;`, `|`, `&`
+# or newline. Fails safe: quoted prose such as a commit message that holds
+# "agentwatch budget off" asks too.
+_RAW_AFTER = 256
+_RAW_WORDS = 16
+# Chars that end a raw word (no regex: plain str ops on a short slice).
+_RAW_BREAK = str.maketrans({c: " " for c in "\t\r\n'\"\\;|&()<>`"})
+# Where the words after the program end: a command separator, or a backtick
+# (in raw text mostly a Markdown code span: `agentwatch ledger`: ...).
+_RAW_CUTS = ";|&\n`"
+
+
+def _raw_words(text: str) -> list[str]:
+    return text.translate(_RAW_BREAK).split()
+_RAW_KEYS = ("budget", "notify", "guard", "hook", "$", "`", "{", " _")
+
+
+def _launch_raw(command: str) -> str | None:
+    """G3: the REASONS key's text when the raw *command* holds an agentwatch
+    control change anywhere (see _RAW_AFTER), else None."""
+    _tick()
+    low = command.lower()  # str ops only: one pass each, no regex over the whole text
+    if ("agentwatch" not in low and "agentguard" not in low) \
+            or not any(k in low for k in _RAW_KEYS):
+        return None
+    _tick()
+    seen: set[str] = set()  # the text after each hit already read
+    # str.find on the lowercased text (its own positions; lowercase only asks
+    # more), not _AW_RAW.finditer: one RE2 call per hit is ~20 us on 1 MB.
+    for name in ("agentwatch", "agentguard"):
+        a = low.find(name)
+        while a >= 0:
+            _tick()
+            b = a + len(name)
+            if not (a and (low[a - 1].isalnum() or low[a - 1] in "_-.")):
+                # A slice, never a position in the text: compile_linear re-reads
+                # the whole text it is given on RE2 (quadratic per hit).
+                seg = low[b:b + 64 + _RAW_AFTER]
+                if seg in seen:  # the same text after it: the same answer
+                    a = low.find(name, b)
+                    continue
+                seen.add(seg)
+                end = len(seg[:64].translate(_RAW_BREAK).split(" ", 1)[0])  # the word's rest
+                rest = seg[:end]  # _aw_name without a regex call per hit
+                if "/" in rest or "\\" in rest:
+                    rest = "\0"  # a dir named agentwatch: a path, not the program
+                rest = rest.removesuffix(".exe")
+                cut = min((k for k in map(rest.find, "@=<>[") if k >= 0), default=len(rest))
+                if name + rest[:cut] in _AW_NAMES:
+                    # Quotes joined, not split: `'agentwatch budget '"off"` is one string.
+                    window = seg[end:end + _RAW_AFTER].replace("'", "").replace('"', "")
+                    cut = min((k for k in map(window.find, _RAW_CUTS) if k >= 0),
+                              default=len(window))
+                    words = _expand_words(_raw_words(window[:cut])[:_RAW_WORDS])
+                    key = "controls" if words is None else _control_words(words)
+                    if key:
+                        return REASONS[key]
+            a = low.find(name, b)
+    return None
+
+
 def _raw(command: str) -> str | None:
     """The check for a command that cannot be parsed: raw patterns."""
     if _AW_RAW.search(command):
@@ -2293,10 +2635,13 @@ def _group_redir(command: str) -> bool:
 
 
 def check_command(command: str, depth: int = 0, _sub: bool = False,
-                  budget_s: float | None = None) -> str | None:
+                  budget_s: float | None = None, launch_raw: bool = True) -> str | None:
     """The ask reason for a Bash command, or None. *_sub*: a substitution's body.
     Past _BUDGET_S (or *budget_s*, when given: config_scan's per-file budget,
-    #281) the answer is "too_long" (ask), never None.
+    #281) the answer is "too_long" (ask), never None. *launch_raw*: False skips
+    round 3's raw-text read (_launch_raw), which also asks on quoted prose that
+    only names a control change; the monitor_tamper detector reads quoted
+    text only where a launcher runs it (privilege.changes_agentwatch_controls).
 
     Up to four readings share the clock: the #222 one (comments as before,
     `$'...'` and `$"..."` left as they are), the new one, (when the command has
@@ -2305,7 +2650,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
     global _deadline, _long, _pieces, _continued, _windowed, _quoted, _top, _top_aw, _deferred
-    global _roots_cache, _cwd_hot
+    global _roots_cache, _cwd_hot, _state_cache, _glob_seen
     if _deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
@@ -2313,7 +2658,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     budget = _BUDGET_S if budget_s is None else budget_s
     _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
     _windowed, _quoted, _top, _top_aw, _deferred = {}, {}, command, None, None
-    _roots_cache, _cwd_hot = None, None
+    _roots_cache, _cwd_hot, _state_cache, _glob_seen = None, None, {}, set()
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
@@ -2325,7 +2670,10 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
         return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
                 or (_near_risky() if len(command) > MAX_PARSE else None)
                 or (REASONS[_deferred] if _deferred else None)
-                or (_win_raw(command) if depth == 0 and not _sub else None))
+                or (_win_raw(command) if depth == 0 and not _sub else None)
+                # Round 3 (G3): a control change anywhere in the raw text, last.
+                or (_launch_raw(command) if depth == 0 and not _sub and launch_raw
+                    else None))
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
@@ -2333,7 +2681,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     finally:
         _deadline, _long, _pieces, _continued, _windowed = None, {}, {}, {}, {}
         _quoted, _top, _top_aw, _deferred = {}, None, None, None
-        _roots_cache, _cwd_hot = None, None
+        _roots_cache, _cwd_hot, _state_cache, _glob_seen = None, None, {}, set()
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:
