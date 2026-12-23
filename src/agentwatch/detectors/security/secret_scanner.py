@@ -927,6 +927,8 @@ def _example_cap(m: MatchLike, label: str) -> Severity | None:
     if label in _KEY_LABELS:
         return None
     start, end = _value_span(m, label)
+    if label == "password_assignment" and stock_default_cap(m.string[start:end]):
+        return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
     if label in _LOCAL_DB_LABELS:
         # A stock password on a loopback or compose host (local_defaults).
         cap = _local.url_lowered(m.string, start, end)
@@ -1289,15 +1291,33 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>")
 # ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
 # lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
 # reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
-# (only a bare `${NAME}` is), and `$(echo ...)` / `$(printf ...)`, which
-# print a literal (_PRINTS), and `{...}` holding a digit (`{x9fQz7kk9}`; a
-# format field is a name: `{password}`, `{db.password}`).
+# (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
+# a `$(...)` holding a literal (_substitution_reference), and `{...}`
+# holding a digit (`{x9fQz7kk9}`) or not shown to be a format field
+# (_format_field).
 _PASSWORD_REFERENCE_RE = compile_linear(
-    r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}|\{[\w.\[\]-]*\}"
-    r"|%\([\w.-]+\)[a-z]"
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=])?\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}"
+    r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
 )
-_PRINTS = frozenset({"echo", "printf"})
 _REFERENCE_CHARS = frozenset("${%")
+# `$(...)` (R4, round 3): a reference only when it holds no literal. Programs
+# that print or decode their own arguments or stdin (a literal argument is the
+# secret itself), and wrappers skipped before the program.
+_PRINTS = frozenset({
+    "echo", "printf", "base64", "base32", "basenc", "xxd", "rev", "cat", "head", "tail",
+    "sed", "awk", "gawk", "perl", "python", "python3", "node", "ruby",
+})
+_SUB_WRAPPERS = frozenset({"command", "builtin", "exec", "env", "sudo", "nohup", "time"})
+# Of _PRINTS, the ones that read files named by their operands: a path
+# operand (`$(cat /run/secrets/pw)`, `$(head -1 ~/.pgpass)`) is a reference.
+_FILE_READERS = frozenset({"cat", "head", "tail", "base64", "base32", "basenc"})
+# A format field (`{name}`, `{db.password}`) is a reference only next to a
+# format call, an f-string or a `%(` template, on its line or in its text.
+_FORMAT_USE_RE = compile_linear(r"\.format\(|%\(|(?:^|[^A-Za-z0-9_])[fF][rR]?['\"]")
+# How much of a text is searched for a format use (bounded work), and how far
+# from the value its own line is read.
+_FORMAT_SCAN_MAX = 4 * 1024 * 1024
+_FORMAT_LINE_REACH = 160
 
 
 def _password_quote(m: MatchLike) -> int:
@@ -1314,18 +1334,112 @@ def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     return (m for m, value in _password_scan(pattern, text) if value)
 
 
-def _reference(value: str) -> bool:
-    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE),
-    not `$(echo|printf ...)`."""
+def _substitution_reference(inner: str) -> bool:
+    """The command of a `$(...)` password value only fetches the password
+    (`cat file`, `pass show x`, `op read ...`, `vault kv get ...`, `aws
+    secretsmanager ...`): no here-string or heredoc, no quote, no pipe or
+    statement, and not a printing program (_PRINTS, after `command`,
+    `/bin/...` and other wrappers) given a literal argument; a file reader
+    given only path operands (`$(cat /run/secrets/pw)`) or `$(<file)` is a
+    reference."""
+    text = inner.strip()
+    if not text or any(c in text for c in "'\"`\\|;&\n") or "<<" in text:
+        return False
+    if text.startswith("<"):
+        return bool(text[1:].strip())  # `$(<file)`: bash reads the file
+    words = text.split()
+    i = 0
+    while i < len(words) and (
+        words[i].rsplit("/", 1)[-1].lower() in _SUB_WRAPPERS or "=" in words[i]
+    ):
+        i += 1
+    if i >= len(words):
+        return False
+    program = words[i].rsplit("/", 1)[-1].lower()
+    if program in _FILE_READERS:
+        # Bash opens each operand as a file (`$(cat pw.txt)`, `$(cat secret)`).
+        operands = [w for w in words[i + 1:] if not w.startswith("-")]
+        return bool(operands) and "<" not in text
+    return program not in _PRINTS
+
+
+def _format_field(value: str, text: str, at: int) -> bool:
+    """*value* (`{name}`) is a format field: a short identifier, and *text*
+    (up to _FORMAT_SCAN_MAX, else the value's own line) uses `.format(`, an
+    f-string or a `%(` template. Plain string checks; the whole-text answer
+    is kept per text."""
+    name = value[1:-1]
+    if not text or not name or len(name) > 21 or not name.isascii() \
+            or not (name[0].isalpha() or name[0] == "_") \
+            or not name.replace("_", "a").replace(".", "a").isalnum():
+        return False
+    if _uses_format(text):
+        return True
+    if len(text) <= _FORMAT_SCAN_MAX:
+        return False  # its line is in the text just searched
+    lo = max(0, at - _FORMAT_LINE_REACH)
+    start = text.rfind("\n", lo, at) + 1 or lo
+    end = text.find("\n", at, at + _FORMAT_LINE_REACH)
+    return _format_use(text[start:min(len(text), at + _FORMAT_LINE_REACH) if end < 0 else end])
+
+
+def _format_use(text: str) -> bool:
+    """*text* uses `.format(`, a `%(` template or an f-string (substring
+    checks first; the regex only when a quote follows an `f`)."""
+    if ".format(" in text or "%(" in text:
+        return True
+    return any(q in text for q in ("f'", 'f"', "F'", 'F"')) \
+        and _FORMAT_USE_RE.search(text) is not None
+
+
+# The last text searched whole for a format use and the answer, one tuple
+# read once (scans run on threads): each password match of a text asks.
+_FORMAT_SEEN: tuple = (None, False)
+
+
+def _uses_format(text: str) -> bool:
+    global _FORMAT_SEEN
+    seen = _FORMAT_SEEN
+    if seen[0] is text:
+        return seen[1]
+    answer = len(text) <= _FORMAT_SCAN_MAX and _format_use(text)
+    _FORMAT_SEEN = (text, answer)
+    return answer
+
+
+def _reference(value: str, text: str = "", at: int = 0) -> bool:
+    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE,
+    narrowed as described there). *text* and *at* (the value's offset in
+    it) give a `{name}` field its context."""
     if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
             value):
         return False
     if value.startswith("$("):
-        words = value[2:].split(None, 1)
-        return not (words and words[0].rstrip(")") in _PRINTS)
-    if value[0] == "{" and value[1] != "{" and any(c.isdigit() for c in value):
-        return False  # `{x9fQz7kk9}`: a placeholder names a field, not a digit string
+        return value.endswith(")") and _substitution_reference(value[2:-1])
+    if value[0] == "{" and value[1] != "{":
+        if any(c.isdigit() for c in value):
+            return False  # `{x9fQz7kk9}`: a field names a thing, not a digit string (#317)
+        return _format_field(value, text, at)
     return True
+
+
+# Stock local defaults (F1, round 3): `${NAME:-postgres}` is a password that
+# applies only when nothing is set, and is a well-known default. The finding
+# is kept, at LOW. Exact, lowercase.
+STOCK_DEFAULT_PASSWORDS = frozenset({
+    "postgres", "changeme", "password", "secret", "admin", "root", "example", "test", "dev",
+    "local", "mysql", "pass", "passwd", "changeit", "development",
+})
+_STOCK_DEFAULT_RE = compile_linear(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([a-z]+)\}")
+
+
+def stock_default_cap(value: str) -> Severity | None:
+    """LOW when *value* is exactly `${NAME:-<stock default>}` (also `-`,
+    `:=`, `=`) with a default in STOCK_DEFAULT_PASSWORDS; else None (keep)."""
+    m = _STOCK_DEFAULT_RE.fullmatch(value)
+    if m is None or m.group(1) not in STOCK_DEFAULT_PASSWORDS:
+        return None
+    return Severity.LOW
 
 
 class _QuoteReader:
@@ -1376,7 +1490,7 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     text = m.string
     quote = _password_quote(m)
     value = text[quote + 1 : m.end() - 1]
-    if "\n" in value or "\r" in value or _reference(value):
+    if "\n" in value or "\r" in value or _reference(value, text, quote + 1):
         return False
     first = value[0]
     if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:

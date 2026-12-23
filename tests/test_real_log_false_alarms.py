@@ -41,7 +41,7 @@ _PROMPTS = [
     'password = "$DB_PASSWORD"',
     'password = "$(cat /run/secrets/pw)"',
     "password: '{{ db_password }}'",
-    "password: '{password}'",
+    "password: '{password}'.format(password=p)",  # round 3: a format field needs a format use
     'password = "%(password)s"',
 ]
 _VALUES = [
@@ -67,6 +67,8 @@ _VALUES = [
     'read -rsp "Password: " PW <<< "x9f!Qz7#kk"; echo ok',
     'echo "password=".x9fQz7kk9"" > f',
     'password = "{x9fQz7kk9}"',
+    # Round 3 (R4): a `{name}` with no format use anywhere is a value (35dc817).
+    "password: '{password}'",
 ]
 
 
