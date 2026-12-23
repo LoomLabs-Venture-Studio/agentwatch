@@ -189,16 +189,6 @@ numbers refer to the GitHub repository.
   `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
   foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
   -S -O -o -F -J`, run in the background or with a `$` before its command still is.
-- `skill_install` (round 3): the finding is dropped only when the whole command is proven
-  inert (`inert_text.py`): every statement is one of a closed set of forms (greps, `sed -n`
-  prints and plain filters that end at the terminal, `git commit|tag` and `gh pr|issue|release`
-  messages, prose written by `echo`, `cat <<` or `tee <<` to an ordinary document, `cd`, `git
-  add|push`, `ls` and the like) and no stored text holds an install command. Groups, loops,
-  `$(...)`, interpreters, other programs or anything the reader is unsure of keep the finding,
-  so inline Python and writes to source files that mention skill installs still report it. A
-  document let through is remembered: a later command that may run it, or move it to an
-  agent's instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/`, Moltbot's `SOUL.md`, ...), is
-  reported, also after the quoted-heredoc writes #317 let through.
 - Password values (round 3): `$(...)` is a reference only when its program fetches or
   generates the password (`$(cat file)`, `pass`, `op read`, `vault`, `aws`, `kubectl ... |
   base64 -d`, `openssl rand`, a script named `get-secret`), also behind `sudo -u x`, `timeout 5`

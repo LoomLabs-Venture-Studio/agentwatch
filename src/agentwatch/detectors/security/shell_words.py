@@ -1311,13 +1311,12 @@ def secret_material(path: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # A command read with offsets (round 3): statements, their words, redirections
-# and heredoc bodies, each with its span in the text. Used to tell executed
-# words from data (skill_install, supply_chain.py) and to read inline programs
-# (`python -c '...'`, `node <<EOF`). One left-to-right pass: a heredoc body,
+# and heredoc bodies, each with its span in the text. Used to read inline
+# programs (`python -c '...'`, `node <<EOF`). One left-to-right pass: a heredoc body,
 # a quoted string and a substitution are each read once. Anything this reader
 # is unsure of (an unclosed quote, a heredoc or `case` inside a substitution,
 # substitutions nested deeper than _LEX_DEPTH) makes it give up (None): the
-# caller then keeps its whole-text verdict.
+# caller then reads no inline program.
 # ---------------------------------------------------------------------------
 
 _LEX_DEPTH = 8
@@ -1328,48 +1327,36 @@ class _GiveUpError(Exception):
 
 
 class SpanWord:
-    """A word: its span, its text without quotes, whether any part was
-    quoted, the spans of the substitutions in it (code, run by the shell)
-    and of the quoted heredoc bodies of `$(cat <<'EOF' ... EOF)` in it."""
+    """A word: its span and its text without quotes."""
 
-    __slots__ = ("start", "end", "text", "quoted", "code", "data")
+    __slots__ = ("start", "end", "text")
 
     def __init__(self, start: int) -> None:
         self.start = start
         self.end = start
         self.text = ""
-        self.quoted = False
-        self.code: list[tuple[int, int]] = []
-        self.data: list[tuple[int, int]] = []
 
 
 class SpanHeredoc:
-    """A heredoc: its delimiter, whether it was quoted (no expansion in the
-    body), the body's span and, unquoted, the substitutions in the body."""
+    """A heredoc: its delimiter and the body's span."""
 
-    __slots__ = ("delim", "quoted", "strip_tabs", "start", "end", "code")
+    __slots__ = ("delim", "strip_tabs", "start", "end")
 
-    def __init__(self, delim: str, quoted: bool, strip_tabs: bool) -> None:
+    def __init__(self, delim: str, strip_tabs: bool) -> None:
         self.delim = delim
-        self.quoted = quoted
         self.strip_tabs = strip_tabs
         self.start = self.end = -1
-        self.code: list[tuple[int, int]] = []
 
 
 class SpanStatement:
-    """One simple command (a pipeline element): its words, redirections
-    (operator, target word), heredocs, and whether a pipe feeds it or takes
-    its output."""
+    """One simple command (a pipeline element): its words (redirections
+    and their targets left out) and heredocs."""
 
-    __slots__ = ("words", "redirs", "heredocs", "pipe_in", "pipe_out")
+    __slots__ = ("words", "heredocs")
 
-    def __init__(self, pipe_in: bool) -> None:
+    def __init__(self) -> None:
         self.words: list[SpanWord] = []
-        self.redirs: list[tuple[str, SpanWord]] = []
         self.heredocs: list[SpanHeredoc] = []
-        self.pipe_in = pipe_in
-        self.pipe_out = False
 
     def program(self) -> tuple[int, str] | None:
         """(index, basename) of the program (program_index; `{`, `}`, `(`
@@ -1495,10 +1482,10 @@ def _skip_code(text: str, j: int, depth: int) -> int:
     raise _GiveUpError
 
 
-def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> tuple[int, int, int] | None:
+def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> int | None:
     """For a `$(` at *j*: when it is exactly `$(cat <<'D'` (or `<<"D"`,
     `<<-`) and nothing else on that line, then a body, a line holding only
-    D, then `)`: (body start, body end, end after `)`). Else None. Each
+    D, then `)`: the end after `)`. Else None. Each
     line looked at takes one from *budget* (the lex's, a few per line of
     the text): past it the reader gives up."""
     n = len(text)
@@ -1526,7 +1513,7 @@ def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> tuple[int, int,
     delim = text[k + 1:close]
     if not delim or text[close + 1:nl].strip():
         return None
-    body = pos = nl + 1
+    pos = nl + 1
     while pos <= n:
         budget[0] -= 1
         if budget[0] < 0:
@@ -1539,7 +1526,7 @@ def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> tuple[int, int,
             while after < n and text[after] in " \t\n":
                 after += 1
             if after < n and text[after] == ")":
-                return body, pos, after + 1
+                return after + 1
             return None
         if end < 0:
             return None
@@ -1547,38 +1534,12 @@ def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> tuple[int, int,
     return None
 
 
-def _body_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
-    """Spans of the substitutions (`$(...)`, backticks) in an unquoted
-    heredoc body text[start:end]: the shell runs them."""
-    out: list[tuple[int, int]] = []
-    j = start
-    while j < end:
-        c = text[j]
-        if c == "\\":
-            j += 2
-            continue
-        if c == "`":
-            k = _skip_backtick(text, j)
-            out.append((j, k))
-            j = k
-            continue
-        if c == "$" and text.startswith("$(", j):
-            k = _skip_code(text, j + 2, 1)
-            out.append((j, k))
-            j = k
-            continue
-        j += 1
-    return out
-
-
-def _heredoc_word(text: str, i: int) -> tuple[str, bool, int]:
-    """The delimiter word after `<<` / `<<-` at *i*: (delimiter, quoted,
-    end)."""
+def _heredoc_word(text: str, i: int) -> tuple[str, int]:
+    """The delimiter word after `<<` / `<<-` at *i*: (delimiter, end)."""
     n = len(text)
     while i < n and text[i] in " \t":
         i += 1
     out: list[str] = []
-    quoted = False
     while i < n and text[i] not in " \t\n;|&<>()":
         c = text[i]
         if c in "'\"":
@@ -1586,11 +1547,9 @@ def _heredoc_word(text: str, i: int) -> tuple[str, bool, int]:
             if close < 0:
                 raise _GiveUpError
             out.append(text[i + 1:close])
-            quoted = True
             i = close + 1
             continue
         if c == "\\":
-            quoted = True
             if i + 1 < n:
                 out.append(text[i + 1])
             i += 2
@@ -1600,7 +1559,7 @@ def _heredoc_word(text: str, i: int) -> tuple[str, bool, int]:
     delim = "".join(out)
     if not delim or delim.isdigit():
         raise _GiveUpError
-    return delim, quoted, i
+    return delim, i
 
 
 def statement_spans(command: str) -> list[SpanStatement] | None:
@@ -1620,10 +1579,10 @@ def statement_spans(command: str) -> list[SpanStatement] | None:
 def _lex(text: str) -> list[SpanStatement]:
     n = len(text)
     out: list[SpanStatement] = []
-    cur = SpanStatement(False)
+    cur = SpanStatement()
     word: SpanWord | None = None
     parts: list[str] = []
-    redir: str | None = None
+    redir = False  # the next word is a redirection's target
     pending: list[SpanHeredoc] = []
     budget = [2 * text.count("\n") + 16]  # lines _quoted_cat_heredoc may read
 
@@ -1633,21 +1592,19 @@ def _lex(text: str) -> list[SpanStatement]:
             return
         word.text = "".join(parts)
         parts.clear()
-        if redir is not None:
-            cur.redirs.append((redir, word))
-            redir = None
+        if redir:
+            redir = False
         else:
             cur.words.append(word)
         word = None
 
-    def end_statement(pipe: bool) -> None:
+    def end_statement() -> None:
         nonlocal cur, redir
         end_word()
-        redir = None
-        if cur.words or cur.redirs or cur.heredocs:
-            cur.pipe_out = pipe
+        redir = False
+        if cur.words or cur.heredocs:
             out.append(cur)
-        cur = SpanStatement(pipe)
+        cur = SpanStatement()
 
     def start(i: int) -> SpanWord:
         nonlocal word
@@ -1672,7 +1629,7 @@ def _lex(text: str) -> list[SpanStatement]:
             w.end = min(i, n)
             continue
         if c == "\n":
-            end_statement(False)
+            end_statement()
             i += 1
             for h in pending:  # bodies follow the line, in order
                 h.start = pos = i
@@ -1687,8 +1644,6 @@ def _lex(text: str) -> list[SpanStatement]:
                     if nl < 0:
                         raise _GiveUpError  # never closed: the caller's own verdict
                     pos = nl + 1
-                if not h.quoted:
-                    h.code = _body_code(text, h.start, h.end)
             pending.clear()
             continue
         if c == "#" and word is None:
@@ -1696,35 +1651,33 @@ def _lex(text: str) -> list[SpanStatement]:
             i = n if nl < 0 else nl
             continue
         if c == ";":
-            end_statement(False)
+            end_statement()
             i += 1
             continue
         if c == "&":
             if text.startswith("&&", i):
-                end_statement(False)
+                end_statement()
                 i += 2
             elif text.startswith("&>", i):
                 end_word()
-                redir = ">"
+                redir = True
                 i += 3 if text.startswith("&>>", i) else 2
             else:
-                end_statement(False)
+                end_statement()
                 i += 1
             continue
         if c == "|":
             if text.startswith("||", i):
-                end_statement(False)
+                end_statement()
                 i += 2
             else:
-                end_statement(True)
+                end_statement()
                 i += 2 if text.startswith("|&", i) else 1
             continue
         if c in "<>" and text.startswith("(", i + 1):
             w = start(i)  # process substitution: code, a word of its own
             j = _skip_code(text, i + 2, 1)
-            w.code.append((i, j))
-            w.end = j
-            i = j
+            w.end = i = j
             continue
         if c in "<>":
             if word is not None and word.text == "" and "".join(parts).isdigit():
@@ -1732,31 +1685,30 @@ def _lex(text: str) -> list[SpanStatement]:
                 word = None
             end_word()
             if text.startswith("<<<", i):
-                redir = "<<<"
+                redir = True
                 i += 3
             elif text.startswith("<<", i):
                 strip = text.startswith("<<-", i)
-                delim, quoted, i = _heredoc_word(text, i + 2 + strip)
-                h = SpanHeredoc(delim, quoted, strip)
+                delim, i = _heredoc_word(text, i + 2 + strip)
+                h = SpanHeredoc(delim, strip)
                 cur.heredocs.append(h)
                 pending.append(h)
             elif text.startswith(">>", i):
-                redir = ">>"
+                redir = True
                 i += 2
             elif text.startswith(">&", i) or text.startswith("<&", i):
-                redir = "&"  # a descriptor copy: its word is not a file
+                redir = True  # a descriptor copy: its word is not a file
                 i += 2
             else:
-                redir = c
+                redir = True
                 i += 2 if text.startswith(">|", i) or text.startswith("<>", i) else 1
             continue
         if c in "()":
-            end_statement(False)
+            end_statement()
             i += 1
             continue
         if c == "'":
             w = start(i)
-            w.quoted = True
             if parts and parts[-1] == "$" and i > 0 and text[i - 1] == "$":
                 parts.pop()
                 j = _skip_ansi(text, i)
@@ -1767,7 +1719,6 @@ def _lex(text: str) -> list[SpanStatement]:
             continue
         if c == '"':
             w = start(i)
-            w.quoted = True
             j, m = i + 1, len(text)
             seg = j
             while True:
@@ -1780,21 +1731,10 @@ def _lex(text: str) -> list[SpanStatement]:
                 if d == '"':
                     break
                 if d == "`":
-                    k = _skip_backtick(text, j)
-                    w.code.append((j, k))
-                    j = k
+                    j = _skip_backtick(text, j)
                     continue
                 if d == "$" and text.startswith("$(", j):
-                    cat = _quoted_cat_heredoc(text, j, budget)
-                    if cat is not None:
-                        w.data.append((cat[0], cat[1]))
-                        w.code.append((j, cat[0]))
-                        w.code.append((cat[1], cat[2]))
-                        j = cat[2]
-                        continue
-                    k = _skip_code(text, j + 2, 1)
-                    w.code.append((j, k))
-                    j = k
+                    j = _quoted_cat_heredoc(text, j, budget) or _skip_code(text, j + 2, 1)
                     continue
                 j += 1
             parts.append(text[seg:j])
@@ -1803,21 +1743,12 @@ def _lex(text: str) -> list[SpanStatement]:
         if c == "`":
             w = start(i)
             j = _skip_backtick(text, i)
-            w.code.append((i, j))
             parts.append(text[i:j])
             w.end = i = j
             continue
         if c == "$" and text.startswith("$(", i):
             w = start(i)
-            cat = _quoted_cat_heredoc(text, i, budget)
-            if cat is not None:
-                w.data.append((cat[0], cat[1]))
-                w.code.append((i, cat[0]))
-                w.code.append((cat[1], cat[2]))
-                j = cat[2]
-            else:
-                j = _skip_code(text, i + 2, 1)
-                w.code.append((i, j))
+            j = _quoted_cat_heredoc(text, i, budget) or _skip_code(text, i + 2, 1)
             parts.append(text[i:j])
             w.end = i = j
             continue
@@ -1825,7 +1756,7 @@ def _lex(text: str) -> list[SpanStatement]:
         parts.append(c)
         i += 1
         w.end = i
-    end_statement(False)
+    end_statement()
     if pending:
         raise _GiveUpError  # a heredoc opened on the last line holds no body
     return out
