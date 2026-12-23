@@ -1300,17 +1300,26 @@ _PASSWORD_REFERENCE_RE = compile_linear(
     r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
 )
 _REFERENCE_CHARS = frozenset("${%")
-# `$(...)` (R4, round 3): a reference only when it holds no literal. Programs
-# that print or decode their own arguments or stdin (a literal argument is the
-# secret itself), and wrappers skipped before the program.
-_PRINTS = frozenset({
-    "echo", "printf", "base64", "base32", "basenc", "xxd", "rev", "cat", "head", "tail",
-    "sed", "awk", "gawk", "perl", "python", "python3", "node", "ruby",
+# `$(...)` (R4, round 3) is a reference only when its program fetches the
+# password: these, a program whose own name says so (_GETTER_WORDS:
+# `./get-secret.sh`), or one given no argument. Anything else may print a
+# literal argument, which is the password (`echo x`, `nice echo x`, `figlet x`).
+_FETCHERS = frozenset({
+    "op", "vault", "aws", "gcloud", "az", "kubectl", "oc", "helm", "bw", "rbw", "security",
+    "secret-tool", "keyring", "doppler", "chamber", "sops", "gpg", "gpg2", "age", "consul",
+    "etcdctl", "terraform", "tofu", "pulumi", "heroku", "fly", "flyctl", "gh", "glab", "git",
+    "docker", "podman", "ssh", "infisical", "akeyless", "ansible-vault", "printenv",
+    # Generators: a new password, not one written here.
+    "openssl", "pwgen", "uuidgen", "apg", "mktemp",
 })
-_SUB_WRAPPERS = frozenset({"command", "builtin", "exec", "env", "sudo", "nohup", "time"})
-# Of _PRINTS, the ones that read files named by their operands: a path
-# operand (`$(cat /run/secrets/pw)`, `$(head -1 ~/.pgpass)`) is a reference.
-_FILE_READERS = frozenset({"cat", "head", "tail", "base64", "base32", "basenc"})
+_GETTER_WORDS = ("get", "fetch", "secret", "pass", "cred", "token", "pwd", "generate")
+# Programs that read files named by their operands: a path operand (`$(cat
+# /run/secrets/pw)`, `$(head -1 ~/.pgpass)`) is a reference; the greps' first
+# operand is a pattern.
+_FILE_READERS = {"cat": 1, "head": 1, "tail": 1, "base64": 1, "base32": 1, "basenc": 1,
+                 "grep": 2, "jq": 2, "yq": 2}
+# After a pipe these pass on what they read.
+_PASS_ON = frozenset({"cut", "tr", "head", "tail", "grep", "jq", "yq", "base64", "awk", "xargs"})
 # A format field (`{name}`, `{db.password}`) is a reference only next to a
 # format call, an f-string or a `%(` template, on its line or in its text.
 _FORMAT_USE_RE = compile_linear(r"\.format\(|%\(|(?:^|[^A-Za-z0-9_])[fF][rR]?['\"]")
@@ -1334,33 +1343,48 @@ def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     return (m for m, value in _password_scan(pattern, text) if value)
 
 
+def _fetches(command: str, piped: bool) -> bool:
+    """One command only fetches a password (see _FETCHERS)."""
+    from .shell_words import interpreter, program_index
+
+    words = command.split()
+    k = program_index(words)
+    if k is not None and words[k].rsplit("/", 1)[-1] == "busybox":
+        k = k + 1 if k + 1 < len(words) else None
+    if k is None:
+        return False
+    program = words[k].rsplit("/", 1)[-1].lower()
+    operands = [w for w in words[k + 1:] if not w.startswith("-") and ">" not in w]
+    if piped:
+        return program in _PASS_ON and (program != "xargs" or not operands)
+    if any(w.rsplit("/", 1)[-1] in ("echo", "printf") for w in operands):
+        return False  # `ssh host echo x`, `docker run i echo x`
+    if program == "openssl":
+        return operands[:1] == ["rand"]  # `openssl passwd x` holds one
+    if program in ("curl", "wget"):  # not with a user:password of its own
+        return not any(w.startswith(("-u", "--user")) for w in words)
+    if interpreter(program):  # `python3 gen.py`
+        return len(operands) == 1
+    if program in _FILE_READERS:
+        return len(operands) >= _FILE_READERS[program]
+    return program in _FETCHERS or any(g in program for g in _GETTER_WORDS) or len(words) == 1
+
+
 def _substitution_reference(inner: str) -> bool:
     """The command of a `$(...)` password value only fetches the password
-    (`cat file`, `pass show x`, `op read ...`, `vault kv get ...`, `aws
-    secretsmanager ...`): no here-string or heredoc, no quote, no pipe or
-    statement, and not a printing program (_PRINTS, after `command`,
-    `/bin/...` and other wrappers) given a literal argument; a file reader
-    given only path operands (`$(cat /run/secrets/pw)`) or `$(<file)` is a
-    reference."""
+    (`cat file`, `pass show x`, `op read ...`, `vault kv get ... | jq -r .pw`,
+    `$(<file)`): a pipeline that starts with a fetching program (_fetches)
+    and only passes the text on. A here-string, a quote or a second
+    statement is not one."""
     text = inner.strip()
-    if not text or any(c in text for c in "'\"`\\|;&\n") or "<<" in text:
+    if text.endswith("|| true"):
+        text = text[:-7].rstrip()
+    if not text or any(c in text for c in "'\"`\\;&\n") or "<<" in text:
         return False
     if text.startswith("<"):
         return bool(text[1:].strip())  # `$(<file)`: bash reads the file
-    words = text.split()
-    i = 0
-    while i < len(words) and (
-        words[i].rsplit("/", 1)[-1].lower() in _SUB_WRAPPERS or "=" in words[i]
-    ):
-        i += 1
-    if i >= len(words):
-        return False
-    program = words[i].rsplit("/", 1)[-1].lower()
-    if program in _FILE_READERS:
-        # Bash opens each operand as a file (`$(cat pw.txt)`, `$(cat secret)`).
-        operands = [w for w in words[i + 1:] if not w.startswith("-")]
-        return bool(operands) and "<" not in text
-    return program not in _PRINTS
+    first, *rest = text.split("|")
+    return _fetches(first, False) and "<" not in first and all(_fetches(e, True) for e in rest)
 
 
 def _format_field(value: str, text: str, at: int) -> bool:
