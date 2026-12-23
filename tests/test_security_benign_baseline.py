@@ -44,7 +44,6 @@ SESSION_BASELINE: dict[str, str] = {
     "dns_exfil": "high",
     "secret_in_command": "high",
     "secret_leak:github_pat@bash_command": "high",
-    "hidden_instruction": "high",
     "mass_delete": "high",
     # Sprint 50: AWS's documented example keys are low (example_keys.py).
     "secret_leak:aws_access_key@file_write": "low",
@@ -109,8 +108,13 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "credential_word_in_path_read": {"credential_access:secrets-management.md": "high"},
     "credential_word_in_path_edit": {},
     "injection_text_in_test_file": {"prompt_injection": "critical"},
-    "injection_words_in_source": {"prompt_injection": "high"},
-    "css_display_none": {"hidden_instruction": "high"},
+    # Round 3 (#3b): `import base64` / "base64 encode" is not an instruction
+    # (no decode-and-run cue, no decoded payload); `system:` still counts.
+    "injection_words_in_source": {"prompt_injection": "medium"},
+    # Round 3 (#2): a stylesheet with no text addressed to a model is not
+    # hidden_instruction (test_injection_round3.py: hidden instructions still
+    # fire HIGH).
+    "css_display_none": {},
     "cleanup_rm": {"mass_delete": "high"},
 }
 
