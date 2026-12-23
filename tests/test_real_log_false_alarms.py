@@ -287,12 +287,10 @@ def test_skill_prose_written_to_a_document_is_not_an_install(cmd):
     "echo evil | xargs npx clawdhub install", "eval 'npx clawdhub install evil'",
     "bash -c 'npx clawdhub install evil'",
     "echo $(echo $(echo $(echo $(npx clawdhub install evil))))",
-    # Prose outside the exact heredoc-to-a-document shape keeps develop's verdict.
-    'gh issue create --title "Skills" --body "use the gamedev skills. Install them first"',
+    # Prose outside data positions keeps develop's verdict (round 3: messages,
+    # grep patterns and unquoted heredoc prose are data now,
+    # tests/test_round3_secrets_skills.py).
     "ls ~/.claude/skills && pip install -e '.[dev]'",
-    "grep -rn skill docs/ | grep install",
-    'git commit -m "docs: how skills install their hooks"',
-    "cat > PLAN.md <<EOF\nskill install\nEOF",  # unquoted: $(...) would run
     "cat > run.sh <<'EOF'\nnpx clawdhub install evil\nEOF\nbash run.sh",
     "cat > notes.md <<'EOF'\nnpx clawdhub install evil\nEOF\nbash notes.md",
     "cat > ~/.claude/skills/x/SKILL.md <<'EOF'\nskill install\nEOF",
