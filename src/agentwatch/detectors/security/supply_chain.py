@@ -13,7 +13,6 @@ from agentwatch.parser.models import ActionBuffer
 from ..base import Category, SecurityDetector, Severity, Warning
 from .inert_text import (
     AGENT_FILES,
-    AGENT_NAMES,
     DOC_EXTENSIONS,
     TEXT_MAX,
     Proof,
@@ -329,7 +328,8 @@ _PROSE_KEPT = 0  # prose, no finding on develop: only an agent file matters
 _PROSE = 1  # prose the proof let through
 _INSTALL = 2  # install commands in a quoted heredoc (_doc_bodies)
 _RUNS_OPERANDS = frozenset({"xargs", "parallel", "-exec", "-execdir", "-ok"})
-_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "source", "eval"})
+_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "source",
+                          "eval"})
 _CD = compile_linear(r"(?:^|[\s;&|({])(cd|pushd|popd|chdir|ln|mklink)(?:[ \t]+([^\s;&|)]*))?")
 _AFTER_CD = frozenset({"", " ", "\t", "\r", "\n", ";", "&", "|", ")"})
 _TOKEN_EDGES = str.maketrans({
@@ -479,33 +479,40 @@ class SkillSession:
             low = low.replace(harmless, " ")
         writes = ">" in low
         agent = any(agent_file(w) for w in words)
-        if self._messages and agent and writes and not names.isdisjoint({"git", "gh"}) \
-                and not words.isdisjoint(_PRINTS_MESSAGES):
+        shell = not names.isdisjoint(_SHELL_NAMES) or "." in words
+        if self._messages and not names.isdisjoint({"git", "gh"}) \
+                and not words.isdisjoint(_PRINTS_MESSAGES) and (
+                    shell or (agent and writes) or low.lstrip()[:2] == "$("
+                    or low.lstrip()[:1] == "`"):
             return True
         if not self._docs:
             return False
         moves = writes or not names.isdisjoint(_MOVES)
-        runs = not names.isdisjoint(_RUNS) or any(interpreter(n) for n in names)
-        told = agent or not names.isdisjoint(AGENT_NAMES)
-        for name in names:  # named
+        runs = shell or not names.isdisjoint(_RUNS) or any(interpreter(n) for n in names)
+        # Named. A document the proof let through (a finding on develop) must
+        # not be touched by anything unproven, whatever its text looks like: any
+        # list of install wordings has holes. One develop lets through too
+        # (_PROSE_KEPT) counts when it may be run or moved to an agent's files.
+        used = runs or "$" in low or "`" in low or "<" in low or "chmod" in names or (
+            agent and moves)
+        for name in names:
             level = self._docs.get(name)
-            if level == _INSTALL or (level == _PROSE and (told or runs or moves)) or (
-                    level == _PROSE_KEPT and agent and moves):
+            if level is not None and (level != _PROSE_KEPT or used or "./" + name in words):
                 return True
         # A glob, a variable, a directory or `xargs` could name it.
-        copied = [n for n, level in self._docs.items() if level != _PROSE_KEPT]
-        run = [n for n, level in self._docs.items() if level == _INSTALL]
-        if copied and agent and moves:
-            if words & {".", "./"} or names & self._dirs:
+        if agent and moves and (words & {".", "./"} or names & self._dirs):
+            if any(level != _PROSE_KEPT for level in self._docs.values()):
                 return True
-        elif run and (runs or "." in words):
-            copied = run
-            if not names.isdisjoint(_RUNS_OPERANDS) and not names.isdisjoint(_SHELL_NAMES):
-                return True
-        else:
+        if not (runs or (agent and moves)):
             return False
+        if not names.isdisjoint(_RUNS_OPERANDS) and not names.isdisjoint(_SHELL_NAMES):
+            return True
         wild = [w for w in map(_wildcard, names) if w is not None]
-        return len(wild) > _WILD_MAX or any(_fits(w, name) for w in wild for name in copied)
+        if len(wild) > _WILD_MAX:
+            return True
+        # A bare `$x` or `*` fits any name: too weak for a _PROSE_KEPT one.
+        return any(_fits(w, name) for w in wild for name, level in self._docs.items()
+                   if level != _PROSE_KEPT or any(w))
 
 
 _VERDICTS_MAX = 64

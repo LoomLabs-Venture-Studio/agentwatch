@@ -391,11 +391,6 @@ _AGENT_DOTS = frozenset({
     ".windsurfrules", ".cursorrules", ".moltbot", ".clawdbot", ".openclaw", ".agents", ".kilo",
     ".opencode", ".aider.conf.yml",
 })
-# Agents by name: `claude -p "$(cat plan.md)"` gives one a document.
-AGENT_NAMES = frozenset({
-    "claude", "gemini", "codex", "cursor-agent", "copilot", "aider", "opencode", "moltbot",
-    "clawdbot", "openclaw", "goose", "llm", "ollama", "agy", "kilo", "cline",
-})
 # A word of a file name that may name an agent's instructions.
 _AGENT_WORDS = AGENT_DIRS | frozenset({
     "agent", "claude", "gemini", "copilot", "cursor", "codex", "windsurf", "cline", "aider",
