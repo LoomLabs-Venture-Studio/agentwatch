@@ -653,11 +653,38 @@ def _ps_remote_script(text: str) -> bool:
     return False
 
 
+# Programs that decode or unpack text: piped into a shell (or run by `eval
+# "$(...)"`), the script is no more reviewed than a download (round 3,
+# decode-and-run). The command guard's own decoder list (guard._DECODER_NAMES)
+# plus `tr` and `rev`, which it counts in pipes.
+_DECODERS = frozenset({
+    "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "unzip", "gzip",
+    "zcat", "bzip2", "bunzip2", "bzcat", "xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat",
+    "zstd", "unzstd", "zstdcat", "tr", "rev",
+})
+
+
+def _runs_decoder(command: str) -> bool:
+    """A statement or pipeline element of *command* runs a decoder
+    (_DECODERS), as the shell reader sees its programs, or one starts a
+    process substitution (`bash <(base64 -d x)`: the reader keeps `<` and
+    drops the parenthesis)."""
+    from .shell_words import _program, _programs, command_words
+
+    words = command_words(command)
+    if any(p in _DECODERS for p in _programs(words)):
+        return True
+    return any(w == "<" and k + 1 < len(words) and _program(words[k + 1]) in _DECODERS
+               for k, w in enumerate(words))
+
+
 def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
     `bash <(curl ...)`, `sh -c "$(curl ...)"`; guard.check_command, asked
-    only when curl or wget is named), or PowerShell's `iex (iwr ...)` /
+    only when curl or wget is named), decode-and-run (`echo <b64> | base64 -d
+    | sh`, `eval "$(... | base64 -d)"`: the same guard verdict, asked when the
+    shell reader sees a decoder program, _runs_decoder), or PowerShell's `iex (iwr ...)` /
     `irm ... | iex` (_ps_remote_script). The guard reads the command without
     its data heredoc bodies (`cat >> notes.md <<'EOF'` text; a heredoc a
     shell reads stays); the PowerShell forms read shell_words.code_view
@@ -665,11 +692,13 @@ def runs_remote_script(command: str) -> bool:
     if not isinstance(command, str) or not command:
         return False
     low = command.lower()
-    if not ("curl" in low or "wget" in low or "iex" in low or "invoke-expression" in low):
+    decodes = _runs_decoder(command)
+    if not (decodes or "curl" in low or "wget" in low or "iex" in low
+            or "invoke-expression" in low):
         return False
     text = strip_heredoc_bodies(bounded(command))
     low = text.lower()
-    if "curl" in low or "wget" in low:
+    if decodes or "curl" in low or "wget" in low:
         from agentwatch import guard
 
         with _GUARD_LOCK:

