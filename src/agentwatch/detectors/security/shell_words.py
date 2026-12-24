@@ -1814,6 +1814,11 @@ def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
     ]
 
 
+def _defines(gaps: Sequence[str]) -> bool:
+    """A statement is a `name()` function's or a `name=(` array's start."""
+    return any(gap.lstrip().startswith("(") for gap in gaps)
+
+
 def _name_filter(words: Sequence[SpanWord]) -> bool:
     """`head`, `tail`, `wc` or `grep PATTERN` reading only its stdin, printing
     it: no file operand, no long option, no `-f` / `-r`."""
@@ -1830,10 +1835,11 @@ def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[Spa
     """The statements of *text* whose output reaches only the transcript.
     Output flows forward (a group's, a loop's, a function's), so nothing from
     the statement on may pipe or redirect it, but to /dev/null, a descriptor
-    or a _name_filter; and no `exec` moves the shell's own output."""
-    if any(w.text == "exec" for s in statements for w in s.words):
-        return []
+    or a _name_filter. None when an `exec` may move the shell's own output, or
+    a function (or array) may be run elsewhere (`bash -c "$(f)"`)."""
     gaps = _gaps(text, statements)
+    if _defines(gaps) or any(w.text in ("exec", "function") for s in statements for w in s.words):
+        return []
     out: list[SpanStatement] = []
     for k in range(len(statements) - 1, -1, -1):
         gap = gaps[k].replace("\\\n", " ")
@@ -1868,7 +1874,7 @@ def may_redefine(text: str, statements: Sequence[SpanStatement]) -> bool:
         (s.program() or (0, ""))[1] in _REDEFINERS
         or any(w.text == "PATH" or w.text.startswith(("PATH=", "PATH+=")) for w in s.words)
         for s in statements
-    ) or any(gap.lstrip().startswith("(") for gap in _gaps(text, statements))
+    ) or _defines(_gaps(text, statements))
 
 
 # Interpreters whose inline program (`-c`, `-e`, ...) or heredoc body is

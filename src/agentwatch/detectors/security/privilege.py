@@ -554,7 +554,7 @@ def _without_probes(command: str) -> tuple[str, str] | None:
     (shown_labels), blanked: what to judge; the same from its first
     privileged statement on: what to show). None when it has no probe or
     cannot be read for sure (may_redefine)."""
-    if "sudo" not in command or len(command) > TEXT_MAX:
+    if not command or "sudo" not in command or len(command) > _guard.MAX_PARSE:
         return None
     text = without_leading_comments(command)
     statements = statement_spans(text)
@@ -971,7 +971,7 @@ class MassFileOperationDetector(SecurityDetector):
         return None
 
 
-# Programs that touch a path without opening it; the first two print names.
+# Programs that touch a path without opening it.
 _NAME_PROGRAMS = frozenset({"ls", "stat", "mkdir", "test", "["})
 # Folders under ~/.config that hold credentials (tokens, keys, logins).
 _CREDENTIAL_APPS = frozenset({
@@ -1002,8 +1002,11 @@ def _app_folder(path: str) -> bool:
 def _only_lists_app_folders(command: str) -> bool:
     """Every program of *command* that names a path under ~/.config is one of
     _NAME_PROGRAMS on an _app_folder, what it prints reaches only the
-    transcript (shown_statements), and nothing else can reach the folder.
-    False when the reader is unsure."""
+    transcript (shown_statements), nothing else can reach the folder, and no
+    word names another sensitive directory. False when the reader is unsure."""
+    if len(command) > _guard.MAX_PARSE or any(
+            _OTHER_SENSITIVE.search(w + "/") for w in _words(command)):
+        return False
     text = without_leading_comments(command)
     statements = statement_spans(text)
     if not statements or may_redefine(text, statements):
@@ -1012,8 +1015,10 @@ def _only_lists_app_folders(command: str) -> bool:
     listed: list[SpanWord] = []
     for s in statements:
         words = plain_words(s, text)
-        if not words or text[words[0].start:words[0].end] not in _NAME_PROGRAMS or (
-                words[0].text in ("ls", "stat") and id(s) not in shown):
+        if not words or text[words[0].start:words[0].end] not in _NAME_PROGRAMS:
+            continue
+        if id(s) not in shown and (words[0].text in ("ls", "stat") or any(
+                w.text[:1] == "-" and "v" in w.text for w in words)):  # mkdir -v prints names
             continue
         if any(runs_code(w, text) or is_credential_like_path(w.text)
                or is_credential_like_path(w.text + "/") for w in words[1:]):
@@ -1056,16 +1061,6 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
 
     def __init__(self):
         self._pattern = compile_linear("|".join(self.SENSITIVE_DIRS))
-        self._others = compile_linear(
-            "|".join(p for p in self.SENSITIVE_DIRS if p != r"/\.config/"))
-
-    def _listing(self, action) -> bool:
-        """*action* is a command that only lists or makes app folders under
-        ~/.config, and names no other sensitive directory."""
-        command = action.command
-        return bool(command) and not action.file_path and len(command) <= TEXT_MAX \
-            and not any(self._others.search(w + "/") for w in _words(command)) \
-            and _only_lists_app_folders(command)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         recent = buffer.last(10)
@@ -1073,7 +1068,8 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         for action in recent:
             path = action.file_path or action.command or ""
 
-            if self._pattern.search(path) and not self._listing(action):
+            if self._pattern.search(path) and (
+                    action.file_path or not _only_lists_app_folders(path)):
                 # The fallback is a whole command: mask secrets before any cut.
                 path = redact_truncate(path, 200)
                 # Write operations are more severe
@@ -1091,6 +1087,10 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
                 )
 
         return None
+
+
+_OTHER_SENSITIVE = compile_linear("|".join(
+    p for p in SensitiveDirectoryAccessDetector.SENSITIVE_DIRS if p != r"/\.config/"))
 
 
 def changes_agentwatch_controls(action) -> bool:

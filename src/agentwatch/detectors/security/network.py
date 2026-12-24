@@ -460,9 +460,9 @@ def beacon_split(patterns: list[str]) -> str:
 # those that reach the network themselves or run text we cannot judge
 # (_KEEP_PROGRAMS, a `$` program). Fail closed: a command over MAX_PARSE, one
 # the reader cannot parse, a program word the reader did not judge (quoted,
-# piped to xargs, in a comment), unless it is an option's value or a label
-# that only reaches the transcript (_without_values), any URL to another host, or any of
-# _BEACON_UNSAFE_TEXT keeps the finding.
+# piped to xargs, in a comment; but not an option's value or a label that only
+# reaches the transcript: _without_values), any URL to another host, or any
+# of _BEACON_UNSAFE_TEXT keeps the finding.
 _BEACON_SAFE_MAX = _guard.MAX_PARSE  # the guard's own reader limit (20,000 chars)
 _BEACON_UNSAFE_TEXT = (
     "/dev/tcp", "/dev/udp", "curlrc", "wgetrc", "curl_home", "cron", "socket", "urlopen",
@@ -678,11 +678,13 @@ def _judge_clients(command: str, depth: int, kinds: list[str]) -> int | None:
     return judged
 
 
+@functools.lru_cache(maxsize=32)
 def _without_values(command: str) -> str:
     """*command* with the words that are data, not programs, blanked: the
     option values of its curl / wget calls and its `echo` labels, each only
     when the statement's output reaches nothing but the transcript (`curl -w
-    'ssh h' URL | sh` runs its label) and no substitution runs in it."""
+    'ssh h' URL | sh` runs its label), no substitution runs in it and curl
+    does not write it to a file (`%output{f}`)."""
     statements = statement_spans(command)
     if not statements:
         return command
@@ -693,7 +695,8 @@ def _without_values(command: str) -> str:
             options = (_CURL_SHORT, _CURL_LONG) if prog == "curl" else (_WGET_SHORT, _WGET_LONG)
             args, values = s.words[k + 1:], []
             _client_kinds([w.text for w in args], *options, values=values)
-            data += [args[i] for i in values if i < len(args) and not runs_code(args[i], command)]
+            data += [args[i] for i in values if i < len(args) and "%output" not in args[i].text
+                     and not runs_code(args[i], command)]
     return blank_words(command, sorted(data, key=lambda w: w.start))
 
 
