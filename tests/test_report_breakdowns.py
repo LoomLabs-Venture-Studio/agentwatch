@@ -467,8 +467,8 @@ def test_name_keeps_model_ids_and_tool_names(value):
 
 
 @pytest.mark.parametrize("value", [
-    "../etc", "a/../b", "user@example.com", "zaid@loomlabs.io",
-    "sk-ant-api03-" + "Ab3d" * 23 + "AA", SECRET, "home/zaid/x", "C:\\Users\\zaid",
+    "../etc", "a/../b", "user@example.com", "dev@example.com",
+    "sk-ant-api03-" + "Ab3d" * 23 + "AA", SECRET, "home/alex/x", "C:\\Users\\alex",
 ])
 def test_name_never_stores_paths_emails_or_secrets(value):
     assert history._name(value) == "other"
