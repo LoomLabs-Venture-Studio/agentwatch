@@ -369,7 +369,7 @@ def get_status_colors() -> dict[str, str]:
 
 # The one security threshold. Every verdict surface (headline, label, JSON
 # status, exit code, dashboard widget) derives from security_tier_from_score():
-#   score == 100  -> "secure"      (exit 0)
+#   score == 100  -> "secure"      (exit 0; no finding above LOW)
 #   50 <= score   -> "at_risk"     (exit 1)
 #   score < 50    -> "compromised" (exit 2)
 # Only a HIGH or CRITICAL finding, in a session with a compromise-class
@@ -391,9 +391,9 @@ def security_tier_from_score(score: float) -> str:
 # Lowest score in the "at_risk" tier, derived from security_tier_from_score()
 # so the threshold lives in one place. calculate_security_score() never goes
 # below it unless there is a HIGH or CRITICAL finding and a compromise-class
-# finding at MEDIUM or above: low and medium findings, and destructive/access
-# findings, alone can make a session at risk, never compromised (board,
-# Sprint 50).
+# finding at MEDIUM or above: medium findings, and destructive/access findings,
+# alone can make a session at risk, never compromised (board, Sprint 50). Low
+# findings alone leave it secure.
 SECURITY_AT_RISK_FLOOR = min(s for s in range(101) if security_tier_from_score(s) == "at_risk")
 
 

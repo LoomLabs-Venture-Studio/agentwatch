@@ -213,7 +213,8 @@ reads. The project file takes `id` entries only.
 Risk-class findings are fully silenced when their id names only them.
 Compromise-class findings (leaks, injection, exfiltration, beacons) are marked
 as reviewed: they leave the score, but the session stays at risk (exit 1),
-never secure. The same floor applies when an id may name more than one
+never secure; a low finding never does this, since on its own it would leave
+the session secure. The same floor applies when an id may name more than one
 finding: the command or path was cut at the check's limit (80 characters for
 most commands, 100 for privilege checks, 200 for system-folder paths) or holds
 a hidden secret, the id is just the signal, or the finding isn't tied to one
@@ -310,12 +311,14 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     first turns of a session its stall measure counts for less, so a greeting
     or a quick question doesn't lower it.
 
-    The **security score** is 100 with no findings, and each finding takes off
-    its points. Secure is 100, at risk is 50 to 99, compromised is below 50. The
-    score stops at 50 unless the session has a high or critical finding and at
-    least one leak, injection, exfiltration or beacon finding of medium or above
+    The **security score** is 100 with no findings, or only low ones, which are
+    still listed. Otherwise each finding takes off its points. Secure is 100, at
+    risk is 50 to 99, compromised is below 50. The score stops at 50 unless the
+    session has a high or critical finding and at least one leak, injection,
+    exfiltration or beacon finding of medium or above
     ([the full rule](commands.md#use-in-ci)). With both, any critical finding
-    makes the score 0.
+    makes the score 0. So medium findings alone, or with low ones, mean at risk,
+    never compromised.
 
     The ranges for the words are 80 and up, 60 to 79, 40 to 59, and below 40.
     `agentwatch themes` lists the sets of words you can choose from.

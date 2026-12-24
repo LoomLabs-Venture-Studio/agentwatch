@@ -528,7 +528,7 @@ exit code: 0 lets the job continue, anything else fails it.
 | --- | --- | --- | --- | --- |
 | `check` | Health 60 or more | Health 40 to 59 | Health below 40 | No log found or nothing to scan |
 | `check --security` | Health 60+ and secure | Health 40 to 59, or at risk | Health below 40, or compromised | No log found or nothing to scan |
-| `security-scan` | Secure (100) | At risk (50 to 99) | Compromised (below 50) | No log found or nothing to scan |
+| `security-scan` | Secure (100; nothing above low) | At risk (50 to 99) | Compromised (below 50) | No log found or nothing to scan |
 | `audit` | No high or critical finding | A high finding | A critical finding | No session logs to scan |
 | `config-scan` | Nothing above low | A medium finding | A high finding | |
 | `tools`, `ledger` | Done | Log can't be parsed or isn't an agent log | | No log found or nothing to scan |
@@ -540,7 +540,8 @@ exit code: 0 lets the job continue, anything else fails it.
 `Health (detectors):` line, the same score and exit code as `check` without `--security`)
 and the security verdict, which is also `security-scan`'s exit code. The verdict comes
 from the security score: 100 is secure
-(exit 0), 50 to 99 at risk (exit 1), below 50 compromised (exit 2). A session
+(exit 0, also when every finding is low), 50 to 99 at risk (exit 1), below 50
+compromised (exit 2). A session
 can only be compromised when it has a high or critical finding and at least one
 leak, injection or exfiltration finding (or another finding outside the list
 below) of medium or above. Destructive or access findings alone stop at at risk
@@ -550,11 +551,12 @@ folder and credential file access, suspicious hosts or ports, uploads,
 undeclared connections, downloaded or decoded scripts run unread, changes to
 agentwatch's own controls, and new, networked, chained or installed skills. So
 `sudo rm -rf` on its own exits 1, while a leaked key in a written file
-exits 2. Low and medium findings alone also exit 1 at most. Reverse shells,
+exits 2. Low findings alone exit 0 and are still listed; medium findings, with
+or without low ones, exit 1 at most. Reverse shells,
 listeners, log wiping and disabling security can make a session compromised
 on their own. While a suppressed finding still counts toward the verdict (one
-of the compromise class, or an id that may cover more than one finding), the
-verdict is at least at risk.
+of the compromise class, or an id that may cover more than one finding; never
+a low one), the verdict is at least at risk.
 
 When there's nothing to scan (no log found, or a log with no actions in it), `check`, `security-scan`, `audit`, `tools` and `ledger` exit 3, so a gate
 can tell a missing log from a warning; `subagents` exits 3 only when no log is
