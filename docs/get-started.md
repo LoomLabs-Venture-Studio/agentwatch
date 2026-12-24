@@ -279,10 +279,11 @@ With `--theme classic` the same ranges are called healthy, degraded, warning and
 critical.
 
 For security, `agentwatch security-scan` gives a one-word verdict: **secure**
-(100, nothing found), **at risk** (50–99) or **compromised** (below 50). A
-single critical finding means compromised; low and medium findings alone never
-do. `check --security` and the dashboard
-list the security findings themselves, without that word.
+(100, nothing found above low), **at risk** (50–99) or **compromised** (below
+50). Low findings alone are secure and still listed; medium findings alone mean
+at risk. Compromised takes a high or critical finding and a sign of compromise,
+such as a leak, injection, exfiltration or reverse shell; `sudo` alone is at risk.
+`check --security` and the dashboard show the same verdict.
 
 [What it checks](what-it-checks.md) explains each warning and what to do about it.
 

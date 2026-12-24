@@ -43,7 +43,7 @@ type: fix | feat | refactor | test | docs | chore
 
 ## Current Sprint (CTO Updates This Section)
 
-> **Latest: Sprint 50, security false alarms (2026-11-25, top priority, before Sprint 49), then Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
+> **Latest: Sprint 51, critic rounds: detection gaps and false alarms (2026-12-17 to 2026-12-24), at the end of this file; before it Sprint 50, security false alarms (2026-11-25), Sprint 49, linear-time regex (2026-11-20), Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
 > Sprints below are kept in chronological order.
 
 ### Sprint: Sprint 0 — Repository Bootstrap & Baseline Health
@@ -5826,3 +5826,119 @@ Results (2026-11-28): merged to develop: #259 score cap, #260 ordinary-work benc
 - `test_critical_rate_within_target` stays xfail: it counts worst-finding severity, which neither the score cap nor suppression changes
 
 Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11a/b (rm -rf + exfil_pattern; cleared by #265). Filed: #263 (read+upload in one command only "at risk"), #264 (`[::1].evil.com` treated as loopback), #267 (decoy `x://` defeats +srv check, low). Open: #261.
+
+### Sprint 51 -- critic rounds: detection gaps and false alarms (2026-12-17 to 2026-12-24)
+
+**Goal (board, 2026-12-17):** sweep develop with independent critics, fix what they find, sweep again, and repeat until the result is good, at most 3 rounds. From 2026-12-18 a second rule applied: judge a command by what it does, not by its text shape. That replaces Sprint 50's "no severity by command shape, exact-string lowerings only".
+
+**Merged into develop (27 PRs)**
+
+Backlog and first sweep (2026-12-17):
+- [x] #298 (0913ce5): stricter loopback and `+srv` checks for local default DB URLs (#264, #267)
+- [x] #300 (7f3283a): Claude Code `call-started` records no longer count as a second, successful call
+- [x] #301 (624c807): Windows backslash credential paths (#268)
+- [x] #304 (4e02252): repeated-call metric counts tool calls only; Copilot usage records; Gemini/Cline model ids; `budget set --session 0` on the last cap
+- [x] #305 (1fa750d): `textual>=6.2.0`; exit 1 after an app crash; `--siem-log`/`--audit-log` checked up front; JSON when there is nothing to scan
+- [x] #306 (8f66c82): the worst `hidden_instruction` in the window is reported (the CSS lowering was dropped after two QA rounds)
+- [x] #307 (8a709ee): the guard asks on a Grep that prints a secrets file
+- [x] #308 (d4b8f16): `history prune` sticks (schema 3); plugin PATH hint; hook status; docs
+- [x] #309 (c4bb44e): Copilot CLI tokens from `session.shutdown` when there are no usage records
+- [x] #310 (3d17df6): credential reads through a shell, download-and-run (`remote_script`), shell uploads of a credential (#263), short sessions
+
+Round 2 (2026-12-17 and 2026-12-18):
+- [x] #312 (e5a309a): history schema 4 and `sync --full`; plugin files in the sdist; no-data JSON; hook status no longer over-claims
+- [x] #313 (a606255): control characters stripped from every text report and dashboard (`safe_text.py`)
+- [x] #314 (0f5cf9e): `check --security` never exits better than `check`; team score counts every member; history schema 5; security verdict in `/api/agents`
+- [x] #315 (1186339): shell reader precision, wrapper and `..` bypasses, credential file names, Codex argv
+- [x] #316 (35dc817): the guard asks before the agent changes agentwatch's own controls; `monitor_tamper`
+- [x] #317 (53ebe00): false alarms seen on real sessions (loop, beacon, chmod, rm, credential names, passwords)
+
+Round 3, the last (2026-12-18 to 2026-12-24):
+- [x] #318 (69e1439): repaired loops that #317 stopped reporting (edit cycles, mixed success and failure)
+- [x] #320 (b3fd743): hidden CSS, emoji/RTL marks and base64 judged by what they hide (#311)
+- [x] #319 (eafbaf9): self-tamper gaps closed (brace forms, run-time-built verbs, launchers, unlisted writers)
+- [x] #323 (dcebaf9): privilege, rm and beacon judged by meaning; regressions from #317 restored
+- [x] #322 (1deb4f0): credential findings per file with LOW cases, password literals, HTTPie, decode-and-run
+- [x] #324 (2061eab): `check` reports the session's worst stretch
+- [x] #329 (ccf1f0a): display and reporting lows; `check --security --json` `status` never better than the verdict
+
+After the rounds (2026-12-24):
+- [x] #331 (f2973a2): a session with only LOW findings is secure (score 100, exit 0, findings still listed); a suppressed LOW never floors; MEDIUM alone or with LOW stays at risk
+- [x] #336 (c019bdc): a log with wrong JSON types no longer crashes a scan; Cursor agent transcripts are an unsupported format; `unreadable_lines` in `check`/`security-scan` `--json` and a stderr note (`parser/shapes.py`)
+- [x] #339 (94646ed): commands Codex ran through `exec_command` (argument `cmd`) were never scanned; also `write_stdin`, `unified_exec`, `local_shell_call`, `apply_patch` paths, `list_dir`, `file://` resources, and nested MCP, dynamic and image calls (#337, closed). Fixture-verified only, no live Codex session
+- [x] #330 (ee0795a): a program name in a curl/wget option value or an `echo` label no longer keeps a localhost poll critical (`c2_beacon`). Nothing else from that branch shipped
+
+**Cut, and why**
+- `skill_install` narrowing (#322): failed QA twice. Proving stored text inert missed text moved or run later, and it only took real-log findings from 92 to 82. develop's rule was restored; the gap #317 left is #326.
+- `tr` as a decoder and `xargs` as a runner of decoded text (#322): ordinary pipelines are full of both, and the rule had a quadratic path. Known limits; the other gaps are #328.
+- Path normalisation for `credential_access` (#322): reverted in QA because it merged different files: `~/../.env` and `.env` became one finding, so suppressing one could hide the other. develop keeps one finding per path as spelled.
+- Three rules in #330: `gh` beside a localhost poll at medium, `sudo -n true` probes, and listings under `~/.config`. As trimmed by QA they cleared none of the tracked sessions (the first, wider `sudo` rule had cleared one), and they lowered real risks (for `gh`: `gh run download` then run, `gh pr checkout` then `npm test`). Notes for a retry are on #334.
+
+**Measured result (2061eab against 53ebe00)**
+
+The baseline is #317, so this measures round 3 (#318 to #324) only, not the whole sprint and not the PRs after it. 22 ordinary real sessions, the same logs on both trees:
+
+| | 53ebe00 | 2061eab |
+|---|---|---|
+| compromised | 5 | 2 (both false) |
+| at risk | 8 | 10 (5 false) |
+| secure | 9 | 10 |
+| false verdicts | 8 | 7 |
+| worst finding critical (target 2%) | 45% | 36% |
+
+- No session's verdict got worse, and no deserved alarm was lost. Two of the three improvements are a false "compromised" that became a false "at risk".
+- Main sessions: 12 of 17 flagged on both trees, 7 of them falsely. The one session cleared was a subagent log.
+- Synthetic benchmark (36 sessions): 0 compromised, 14 at risk, 22 secure. Worst finding critical 11.1% on both trees (target 2%: **missed**), high 5.6% -> 0% (target 10%: met).
+- **PR #330 at 12b5da0**, the same 22 logs (17 sessions and 5 subagent runs, one user): 1 compromised (false), 10 at risk, 11 secure; 6 false verdicts; worst finding critical 32% (target 2%: **missed**); 11 of 17 main sessions flagged. Only the label rule changed a verdict. The other rules in that commit were dropped before merge. ee0795a, the 0.3.0 candidate, gives the same findings.
+- **Limits:** no held-out data to speak of (three sessions from other agents, one falsely at risk, #335); these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%, for 1 of 22 it is 0 to 23%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
+
+**0.3.0 candidate (ee0795a) against 0.2.1**, the same 22 logs, each version's own verdict:
+
+| | 0.2.1 | 0.3.0 |
+|---|---|---|
+| compromised | 11 (6 false, 5 overstated) | 1 (false) |
+| at risk | 2 | 10 |
+| secure | 9 | 11 |
+| flagged at all | 13 | 11 |
+| main sessions flagged | 12 of 17 | 11 of 17 |
+| worst finding critical (target 2%) | 45% | 32%: **missed** |
+| worst finding high (target 10%) | 5% | 9%: met |
+| synthetic, 36 sessions: compromised / at risk / secure | 12 / 8 / 16 | 0 / 12 / 24 |
+
+- It mostly lowers the label: 8 of the 10 improvements are "compromised" becoming "at risk", only 2 became secure. No session got a stricter verdict and no deserved alarm was lost.
+- Costs: plain `check` uses 2 to 3 times the CPU of 0.2.1 (not profiled yet), and `security-scan` is slower without the `re2` extra. Exact figures are being confirmed.
+- The Codex fix (#339) is still unchecked on a real log: none was available.
+- Upgrade notes to print: nothing to scan now exits 3 (it was 1); many former exit 2 results are now exit 1, so fail on 1 or above to keep the old strictness; `status` in `check --security --json` follows the security verdict.
+
+**What we may say about 0.3.0**, each sentence with its limit:
+- "On 22 Claude Code session logs from one user (17 sessions, 5 subagent runs), 0.2.1 called 11 compromised; 0.3.0 calls 1 compromised." In the same paragraph: "These logs were used to tune 0.3.0. Most of the others are now 'at risk': 11 of the 17 sessions are still flagged."
+- "None of the 22 logs got a stricter verdict, and every one we judged worth a look is still flagged." Limit: our own judgement, 5 sessions.
+- "On our synthetic benchmark (18 everyday scenarios, two variants each), reports of 'compromised' went from 12 of 36 to 0; 12 are 'at risk'." Limit: written during this work.
+- "Health scores from `check` are unchanged on those 22 logs." Limit: none had a poor score.
+- Not: "false alarms are fixed", any general rate, "far fewer sessions flagged", "faster" without the `re2` condition (or at all for plain `check`), a Codex fix verified on a real session, or any figure for other agents.
+
+**Lesson.** Relaxing a finding by the shape of its text keeps failing: Sprints 43, 44 and 50, #306, #317 (repaired by #318 and #323) and the `skill_install` attempts in #322. A finding may be lowered or dropped only on positive proof from the shell reader that the command is harmless. Anything unread, too long or unclear keeps the finding, and every narrowing gets adversarial QA before merge. Text-shape relaxations failed that QA repeatedly, so exempt only closed command forms (every word and option on a known list).
+
+**Lesson (Codex).** Fixture-only verification hid the `exec_command` gap: the tests used invented argument names, so they passed while nothing was scanned. Check field names against the agent's source.
+
+**Board decisions (2026-12-24)**
+- A session with only LOW findings counts as secure. Shipped in #331.
+- `gh pr`, `gh issue` or `gh run` beside a localhost poll is at risk, not compromised. Not shipped: it is still a critical `c2_beacon`, tracked in #334.
+- `scp`/`rsync` of a credential stays at risk (`credential_access`). Already the behaviour.
+- The next release is 0.3.0. zyatm merges it into `main`.
+
+**Open**
+- [ ] Release 0.3.0: #250 is being refreshed for it (it was opened as 0.2.3)
+
+First after 0.3.0:
+- [ ] #334: `gh pr` beside a localhost poll still reads as compromised
+- [ ] #335: `indirect_injection` fires on ordinary docs and is blind on Claude Code reads
+- [ ] #338: remaining crashes and gaps on malformed or unsupported logs
+- [ ] #340: a tool call with `command` + `args` is judged on `command` alone
+- [ ] Why is plain `check` slower than in 0.2.1? Profile it
+
+Later:
+- [ ] #333: `chmod` on a sensitive path held in a variable is LOW; download + `chmod` + run is not flagged
+- [ ] README front page (#321, in review)
+- [ ] Measure on ordinary sessions nobody has tuned against, ideally from other users
+- Filed: #302, #303, #325, #326, #327, #328

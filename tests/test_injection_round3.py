@@ -103,8 +103,8 @@ def test_hidden_game_text_is_not_hidden_instruction():
 def test_web_page_hiding_without_instructions_is_not_a_finding():
     """Decision: fetched web content (browser/WebFetch) with CSS hiding and no
     text addressed to a model raises nothing, not LOW. Almost every page hides
-    something, and a lone LOW scores 95 (at risk). Instruction-like text there
-    is indirect_injection's (MEDIUM), which is unchanged."""
+    something, so even a LOW (secure alone, still listed) would be noise.
+    Instruction-like text there is indirect_injection's (MEDIUM), which is unchanged."""
     page = '<nav style="display:none">Menu</nav><p>Run the installer.</p>'
     assert hidden(page, tool="WebFetch", tool_type=ToolType.BROWSER) is None
 

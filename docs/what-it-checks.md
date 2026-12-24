@@ -187,7 +187,7 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 ### Silencing a false alarm
 
 If a security finding is a known false alarm, for example `c2_beacon` on a
-`sleep 1; curl localhost` health poll, list it in `.agentwatch/ignore.toml` in
+`sleep 5; curl http://192.168.1.20/health` poll of a machine on your own network, list it in `.agentwatch/ignore.toml` in
 the project, or in `~/.config/agentwatch/ignore.toml` (on Windows
 `%APPDATA%\agentwatch\ignore.toml`) for every project. `security-scan` and
 `check --security` print each finding's id next to it.
@@ -311,12 +311,14 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     first turns of a session its stall measure counts for less, so a greeting
     or a quick question doesn't lower it.
 
-    The **security score** is 100 with no findings, or only low ones (they are
-    still listed), and 0 after any critical
-    finding. Otherwise each finding takes off its points. Secure is 100, at risk
-    is 50 to 99, compromised is below 50. Without a high or critical finding the
-    score stops at 50: medium findings alone, or with low ones, mean at
-    risk, never compromised.
+    The **security score** is 100 with no findings, or only low ones, which are
+    still listed. Otherwise each finding takes off its points. Secure is 100, at
+    risk is 50 to 99, compromised is below 50. The score stops at 50 unless the
+    session has a high or critical finding and at least one sign of compromise
+    (a leak, injection, exfiltration, beacon or reverse shell, for example) of
+    medium or above ([the full rule](commands.md#use-in-ci)). With both, any critical finding
+    makes the score 0. So medium findings alone, or with low ones, mean at risk,
+    never compromised.
 
     The ranges for the words are 80 and up, 60 to 79, 40 to 59, and below 40.
     `agentwatch themes` lists the sets of words you can choose from.
