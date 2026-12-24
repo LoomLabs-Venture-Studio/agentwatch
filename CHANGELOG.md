@@ -11,7 +11,8 @@ entries are merged into this section, and everything under 0.2.2 below also ship
 
 **agentwatch 0.2.1 and older never checked the commands Codex runs through its
 `exec_command` tool.** A "secure" verdict from those versions on a Codex session says
-nothing about those commands. Scan sessions you care about again.
+nothing about those commands. Scan sessions you care about again. (The fix follows Codex's
+source code and is tested on sample logs; it has not been checked on a real Codex log.)
 
 ### Upgrading from 0.2.1
 
@@ -27,7 +28,8 @@ For anyone who runs agentwatch in CI or reads its JSON. Each line was checked by
 | ... `sudo`, `rm -rf` and other risky commands, with no sign of an attack or a leak | 2 | 1 |
 | ... `cat .env`, `curl ... \| sh`, reading `.env.local`, `agentwatch guard off` | 0 | 1 |
 | ... a `.env` or key file uploaded with `curl -d @file`, or read just before a web fetch | 1 | 2 |
-| ... risky commands Codex ran through `exec_command` | 0 | 1 or 2 |
+| ... Codex ran `sudo rm -rf` or `cat .env` through `exec_command` | 0 | 1 |
+| ... Codex uploaded a `.env` file through `exec_command` | 0 | 2 |
 | ... an ordinary `chmod 755` in the project, `rm -rf /tmp/<name>`, a localhost poll, an edit to `secret_scanner.py`, an example key | 2 | 0 |
 | `check --security` with a health score of 40 to 59 | 0 | 1 |
 | `check --security` with a health score below 40 | 0 | 2 |
@@ -83,7 +85,21 @@ their rows. 0.2.1 can't open the upgraded file (`schema 5 is newer`), so copy
 **Install**: Textual 6.2.0 or newer is required; pip upgrades it. Nothing else is new.
 The `re2` extra is optional.
 
-[PENDING: 0.2.1 vs 0.3.0 on tracked sessions]
+**On real sessions**: on 22 Claude Code session logs from one user (17 sessions, 5
+subagent runs), 0.2.1 called 11 compromised; 0.3.0 calls 1 compromised. These logs were
+used to tune 0.3.0. Most of the others are now at risk: 11 of the 17 sessions are still
+flagged. None of the 22 got a stricter verdict, and every one we judged worth a look is
+still flagged (our own judgement, 5 sessions).
+
+**CPU time**, 0.3.0 against 0.2.1 on our five largest logs (median of 5 runs):
+
+| Command | With the `re2` extra | Without it |
+| --- | --- | --- |
+| `check` | about 2 to 3 times, at most about 2 s on a 27 MB log | the same |
+| `security-scan` | 0.5 to 1.0 times | 1.5 to 1.8 times |
+| `check --security` | 0.9 to 1.3 times | about twice |
+
+For large logs, install the extra: `pipx install "agentwatch-monitor[re2]"`.
 
 ### Highlights
 
@@ -96,10 +112,9 @@ The `re2` extra is optional.
 - **Check more**: `config-scan` for agent configs, MCP servers and skills; tests made to
   pass by skipping them; credentials read or uploaded by shell commands; commands that
   download and run code.
-- **Fewer false alarms, not none**: on the 22 ordinary sessions we tracked, false
-  "compromised" verdicts fell from 5 to 2 between two development builds (53ebe00 and
-  2061eab). These are the sessions the fixes were written against, from one user, so this
-  is not a general rate.
+- **Fewer sessions called "compromised"**: 1 of 22 logs from one user, where 0.2.1 said 11.
+  Most of the others are now at risk instead, 11 of the 17 sessions are still flagged, and
+  these logs were used to tune 0.3.0. See "On real sessions" above.
 - **Hardened**: hostile log lines can no longer stall a scan, control characters from a
   log no longer reach your terminal, and logs with wrong value types no longer crash it.
 
