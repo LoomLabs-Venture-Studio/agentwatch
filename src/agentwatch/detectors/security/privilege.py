@@ -961,6 +961,9 @@ _CREDENTIAL_APPS = frozenset({
     "helm", "composer", "pypoetry", "hcloud", "scw", "linode-cli", "netlify", ".wrangler",
     "supabase", "ngrok", "tea", "doppler", "infisical", "bitwarden", "keepassxc", "gopass",
     "rbw", "filezilla", "remmina", "msmtp", "slack", "discord", "signal",
+    "azure", "kube", "age", "exodus", "heroku", "databricks", "snowflake", "vercel",
+    "com.vercel.cli", "fly", "railway", "firefox", "mozilla", "librewolf", "thunderbird",
+    "aws", "sops-nix", "step", "teleport", "1password",
     "autostart", "systemd",
 })
 

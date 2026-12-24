@@ -215,7 +215,7 @@ class TestConfigListing:
         "netlify", ".wrangler", "supabase", "ngrok", "tea", "doppler", "infisical",
         "BraveSoftware", "microsoft-edge", "vivaldi", "opera", "google-chrome-beta", "Bitwarden",
         "keepassxc", "gopass", "rbw", "filezilla", "remmina", "msmtp", "Slack", "discord",
-        "Signal", "autostart", "systemd",
+        "Signal", "autostart", "systemd", "azure", "kube", "Exodus", "com.vercel.cli", "1Password",
     ])
     def test_a_credential_or_startup_folder_keeps_the_finding(self, app):
         for cmd in (f"ls ~/.config/{app}/", f"ls ~/.config/{app}*", f"ls ~/.config/{app[:3]}*"):
