@@ -5894,7 +5894,7 @@ The baseline is #317, so this measures round 3 (#318 to #324) only, not the whol
 - The next release is 0.3.0. zyatm merges it into `main`.
 
 **Open**
-- [ ] `feature/low-only-secure`: LOW-only sessions count as secure (in progress, no PR yet)
+- [ ] `feature/low-only-secure` (#331, draft): LOW-only sessions count as secure
 - [ ] `fix/measured-false-alarms` (#330, draft): curl labels in a localhost poll, `sudo -n true` probes, listings under `~/.config`
 - [ ] The `gh` beside a localhost poll decision: #330's description leaves it critical
 - [ ] Release 0.3.0: the open release PR #250 is still titled 0.2.3 and predates this sprint
