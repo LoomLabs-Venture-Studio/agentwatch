@@ -196,6 +196,35 @@ numbers refer to the GitHub repository.
   `proxychains`), and a listening or relaying nc / ncat. `docker|podman run -p` and a
   foreground `ssh host cmd` are no longer reroutes; an ssh with `-L -R -D -w -W -f -N -M
   -S -O -o -F -J`, run in the background or with a `$` before its command still is.
+- Password values (round 3): `$(...)` is a value only when its first command prints a
+  literal: `echo` or `printf`, now also as `/bin/echo` or behind `nice`, `timeout`, `env`,
+  `sudo`, `command`, `busybox` or a similar wrapper, or a program that prints its stdin
+  given a literal here-string (`cat <<<x`, `base64 -d <<<x`). Any other program stays a
+  reference (`date +%s`, `node gen.js`, `ssh host echo x`). `${NAME:-}` and `${NAME-}` are
+  references; `${NAME:-postgres}` (stock local defaults) is kept at low, so the compose line
+  `POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"` is no longer compromised.
+- `credential_access`: every path accessed in the window is reported, once per path as
+  spelled, at its worst access, not only the first. A Read of a source file whose name holds
+  a test word (`_qa_secret_cases.py`, `test_secret.py`; `case`, `test`, `fixture`, `sample`,
+  `example`, `mock`) is kept at low, a write stays critical. A Read of a file public by its
+  name (`*.pub`, `*.crt`, exactly `cert.pem`, `chain.pem`, `fullchain.pem` or
+  `ca-bundle.pem`) is kept at low too; combined names (`haproxy-cert.pem`) and names that
+  say key or private stay high. Hashers (`sha1sum`, `sha256sum`, `md5sum`, `shasum`,
+  `b2sum`, `cksum`, `openssl dgst|base64|...`) and inline Python/Node/Ruby
+  `open(`/`readFileSync(`/`File.read(` of a credential path now count as reads (e.g.
+  `~/.claude/.credentials.json`); `ls -la`, `Path(...).exists()`, an `open` for writing and
+  `openssl rsa -pubout` do not.
+- `credential_exfil`: HTTPie (`http`, `https`, `xh`) sending `@file`, `=@file`, `:=@file`, `<
+  file` or a pipe, and an upload of a credential copied into a directory (`cp
+  ~/.aws/credentials /tmp/`, then `/tmp/credentials`).
+- `remote_script` now also catches decode-and-run with no download: a decoder (`base64 -d`,
+  `xxd -r`, `openssl base64 -d`, `gunzip -c`, ...) piped into a shell, `eval "$(... | base64
+  -d)"`, or `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict, asked when the
+  shell reader sees a decoder program), and decoded text run by an interpreter: piped into
+  Python/Node/Perl/Ruby/PHP that reads its program from stdin (no script, or `-`), or given
+  as its `-c`/`-e` program or script (`python3 <(base64 -d f)`). Known limits, as before:
+  `tr` is never a decoder (rot13 into a shell) and `xargs` never runs decoded text (`base64
+  -d x | xargs -I{} sh -c '{}'`). Its message now says "downloaded or decoded".
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose

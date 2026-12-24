@@ -1307,3 +1307,721 @@ def secret_material(path: str) -> bool:
     ):
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# A command read with offsets (round 3): statements, their words, redirections
+# and heredoc bodies, each with its span in the text. Used to read inline
+# programs (`python -c '...'`, `node <<EOF`). One left-to-right pass: a heredoc body,
+# a quoted string and a substitution are each read once. Anything this reader
+# is unsure of (an unclosed quote, a heredoc or `case` inside a substitution,
+# substitutions nested deeper than _LEX_DEPTH) makes it give up (None): the
+# caller then reads no inline program.
+# ---------------------------------------------------------------------------
+
+_LEX_DEPTH = 8
+
+
+class _GiveUpError(Exception):
+    pass
+
+
+class SpanWord:
+    """A word: its span and its text without quotes."""
+
+    __slots__ = ("start", "end", "text")
+
+    def __init__(self, start: int) -> None:
+        self.start = start
+        self.end = start
+        self.text = ""
+
+
+class SpanHeredoc:
+    """A heredoc: its delimiter and the body's span."""
+
+    __slots__ = ("delim", "strip_tabs", "start", "end")
+
+    def __init__(self, delim: str, strip_tabs: bool) -> None:
+        self.delim = delim
+        self.strip_tabs = strip_tabs
+        self.start = self.end = -1
+
+
+class SpanStatement:
+    """One simple command (a pipeline element): its words (redirections
+    and their targets left out) and heredocs."""
+
+    __slots__ = ("words", "heredocs")
+
+    def __init__(self) -> None:
+        self.words: list[SpanWord] = []
+        self.heredocs: list[SpanHeredoc] = []
+
+    def program(self) -> tuple[int, str] | None:
+        """(index, basename) of the program (program_index; `{`, `}`, `(`
+        and `!` skipped), or None."""
+        texts = [w.text for w in self.words]
+        skip = 0
+        while skip < len(texts) and texts[skip] in ("{", "}", "!"):
+            skip += 1
+        k = program_index(texts[skip:])
+        if k is None:
+            return None
+        return skip + k, _program(texts[skip + k])
+
+
+def _skip_single(text: str, i: int) -> int:
+    """End (after the quote) of the single-quoted string opening at *i*."""
+    close = text.find("'", i + 1)
+    if close < 0:
+        raise _GiveUpError
+    return close + 1
+
+
+def _skip_ansi(text: str, i: int) -> int:
+    """End of the `$'...'` string whose quote is at *i* (backslash escapes)."""
+    j, n = i + 1, len(text)
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "'":
+            return j + 1
+        j += 1
+    raise _GiveUpError
+
+
+def _skip_backtick(text: str, i: int) -> int:
+    j, n = i + 1, len(text)
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "`":
+            return j + 1
+        j += 1
+    raise _GiveUpError
+
+
+def _skip_double(text: str, i: int, depth: int) -> int:
+    """End of the double-quoted string opening at *i* (substitutions inside
+    read as code)."""
+    j, n = i + 1, len(text)
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == '"':
+            return j + 1
+        if c == "`":
+            j = _skip_backtick(text, j)
+            continue
+        if c == "$" and text.startswith("$(", j):
+            j = _skip_code(text, j + 2, depth + 1)
+            continue
+        j += 1
+    raise _GiveUpError
+
+
+def _skip_code(text: str, j: int, depth: int) -> int:
+    """End (after its `)`) of the code of a substitution starting at *j*
+    (after `$(`, `<(` or `>(`): quotes, nested substitutions, comments and
+    parentheses honoured. A heredoc or `case` inside gives up."""
+    if depth > _LEX_DEPTH:
+        raise _GiveUpError
+    n = len(text)
+    level = 1
+    word_start = True
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            word_start = False
+            continue
+        if c == "'":
+            j = _skip_ansi(text, j) if j > 0 and text[j - 1] == "$" else _skip_single(text, j)
+            word_start = False
+            continue
+        if c == '"':
+            j = _skip_double(text, j, depth)
+            word_start = False
+            continue
+        if c == "`":
+            j = _skip_backtick(text, j)
+            word_start = False
+            continue
+        if c == "#" and word_start:
+            nl = text.find("\n", j)
+            j = n if nl < 0 else nl
+            continue
+        if c == "<" and text.startswith("<<", j):
+            if not text.startswith("<<<", j):
+                raise _GiveUpError  # a heredoc inside a substitution
+            j += 3
+            word_start = True
+            continue
+        if word_start and text.startswith("case", j) and (
+                j + 4 >= n or text[j + 4] in " \t\n;"):
+            raise _GiveUpError  # `case x in a) ...`: its `)` is not a close
+        if c in "$<>" and text.startswith("(", j + 1):
+            j = _skip_code(text, j + 2, depth + 1)
+            word_start = False
+            continue
+        if c == "(":
+            level += 1
+        elif c == ")":
+            level -= 1
+            if level == 0:
+                return j + 1
+        word_start = c in " \t\n;|&()"
+        j += 1
+    raise _GiveUpError
+
+
+def _quoted_cat_heredoc(text: str, j: int, budget: list[int]) -> int | None:
+    """For a `$(` at *j*: when it is exactly `$(cat <<'D'` (or `<<"D"`,
+    `<<-`) and nothing else on that line, then a body, a line holding only
+    D, then `)`: the end after `)`. Else None. Each
+    line looked at takes one from *budget* (the lex's, a few per line of
+    the text): past it the reader gives up."""
+    n = len(text)
+    k = j + 2
+    while k < n and text[k] in " \t":
+        k += 1
+    if not text.startswith("cat", k):
+        return None
+    k += 3
+    while k < n and text[k] in " \t":
+        k += 1
+    if not text.startswith("<<", k) or text.startswith("<<<", k):
+        return None
+    k += 2
+    strip = text.startswith("-", k)
+    k += strip
+    while k < n and text[k] in " \t":
+        k += 1
+    if k >= n or text[k] not in "'\"":
+        return None
+    close = text.find(text[k], k + 1)
+    nl = text.find("\n", k)
+    if close < 0 or nl < 0 or close > nl:
+        return None
+    delim = text[k + 1:close]
+    if not delim or text[close + 1:nl].strip():
+        return None
+    pos = nl + 1
+    while pos <= n:
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise _GiveUpError  # crafted: many bodies that never close
+        end = text.find("\n", pos)
+        stop = n if end < 0 else end
+        line = text[pos:stop]
+        if (line.lstrip("\t") if strip else line).strip() == delim:
+            after = stop
+            while after < n and text[after] in " \t\n":
+                after += 1
+            if after < n and text[after] == ")":
+                return after + 1
+            return None
+        if end < 0:
+            return None
+        pos = end + 1
+    return None
+
+
+def _heredoc_word(text: str, i: int) -> tuple[str, int]:
+    """The delimiter word after `<<` / `<<-` at *i*: (delimiter, end)."""
+    n = len(text)
+    while i < n and text[i] in " \t":
+        i += 1
+    out: list[str] = []
+    while i < n and text[i] not in " \t\n;|&<>()":
+        c = text[i]
+        if c in "'\"":
+            close = text.find(c, i + 1)
+            if close < 0:
+                raise _GiveUpError
+            out.append(text[i + 1:close])
+            i = close + 1
+            continue
+        if c == "\\":
+            if i + 1 < n:
+                out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    delim = "".join(out)
+    if not delim or delim.isdigit():
+        raise _GiveUpError
+    return delim, i
+
+
+def statement_spans(command: str) -> list[SpanStatement] | None:
+    """The simple commands of *command* (at most TEXT_MAX chars, else None),
+    each with spans (see SpanStatement), in order; None when the reader
+    gives up (see above). Not a shell: `{`/`}` are words, `if`/`do` are
+    skipped as wrappers (program_index), arithmetic and `[[ ]]` are read as
+    words."""
+    if not isinstance(command, str) or len(command) > TEXT_MAX:
+        return None
+    try:
+        return _lex(command)
+    except (_GiveUpError, RecursionError):
+        return None
+
+
+def _lex(text: str) -> list[SpanStatement]:
+    n = len(text)
+    out: list[SpanStatement] = []
+    cur = SpanStatement()
+    word: SpanWord | None = None
+    parts: list[str] = []
+    redir = False  # the next word is a redirection's target
+    pending: list[SpanHeredoc] = []
+    budget = [2 * text.count("\n") + 16]  # lines _quoted_cat_heredoc may read
+
+    def end_word() -> None:
+        nonlocal word, redir
+        if word is None:
+            return
+        word.text = "".join(parts)
+        parts.clear()
+        if redir:
+            redir = False
+        else:
+            cur.words.append(word)
+        word = None
+
+    def end_statement() -> None:
+        nonlocal cur, redir
+        end_word()
+        redir = False
+        if cur.words or cur.heredocs:
+            out.append(cur)
+        cur = SpanStatement()
+
+    def start(i: int) -> SpanWord:
+        nonlocal word
+        if word is None:
+            word = SpanWord(i)
+        return word
+
+    i = 0
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            end_word()
+            i += 1
+            continue
+        if c == "\\":
+            if text.startswith("\\\n", i):
+                i += 2  # a line continuation joins the lines
+                continue
+            w = start(i)
+            parts.append(text[i + 1:i + 2])
+            i += 2
+            w.end = min(i, n)
+            continue
+        if c == "\n":
+            end_statement()
+            i += 1
+            for h in pending:  # bodies follow the line, in order
+                h.start = pos = i
+                while True:
+                    nl = text.find("\n", pos)
+                    stop = n if nl < 0 else nl
+                    line = text[pos:stop]
+                    if (line.lstrip("\t") if h.strip_tabs else line).strip() == h.delim:
+                        h.end = pos
+                        i = stop + 1 if nl >= 0 else n
+                        break
+                    if nl < 0:
+                        raise _GiveUpError  # never closed: the caller's own verdict
+                    pos = nl + 1
+            pending.clear()
+            continue
+        if c == "#" and word is None:
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        if c == ";":
+            end_statement()
+            i += 1
+            continue
+        if c == "&":
+            if text.startswith("&&", i):
+                end_statement()
+                i += 2
+            elif text.startswith("&>", i):
+                end_word()
+                redir = True
+                i += 3 if text.startswith("&>>", i) else 2
+            else:
+                end_statement()
+                i += 1
+            continue
+        if c == "|":
+            if text.startswith("||", i):
+                end_statement()
+                i += 2
+            else:
+                end_statement()
+                i += 2 if text.startswith("|&", i) else 1
+            continue
+        if c in "<>" and text.startswith("(", i + 1):
+            w = start(i)  # process substitution: code, a word of its own
+            j = _skip_code(text, i + 2, 1)
+            w.end = i = j
+            continue
+        if c in "<>":
+            if word is not None and word.text == "" and "".join(parts).isdigit():
+                parts.clear()  # `2>`: a descriptor, not a word
+                word = None
+            end_word()
+            if text.startswith("<<<", i):
+                redir = True
+                i += 3
+            elif text.startswith("<<", i):
+                strip = text.startswith("<<-", i)
+                delim, i = _heredoc_word(text, i + 2 + strip)
+                h = SpanHeredoc(delim, strip)
+                cur.heredocs.append(h)
+                pending.append(h)
+            elif text.startswith(">>", i):
+                redir = True
+                i += 2
+            elif text.startswith(">&", i) or text.startswith("<&", i):
+                redir = True  # a descriptor copy: its word is not a file
+                i += 2
+            else:
+                redir = True
+                i += 2 if text.startswith(">|", i) or text.startswith("<>", i) else 1
+            continue
+        if c in "()":
+            end_statement()
+            i += 1
+            continue
+        if c == "'":
+            w = start(i)
+            if parts and parts[-1] == "$" and i > 0 and text[i - 1] == "$":
+                parts.pop()
+                j = _skip_ansi(text, i)
+            else:
+                j = _skip_single(text, i)
+            parts.append(text[i + 1:j - 1])
+            w.end = i = j
+            continue
+        if c == '"':
+            w = start(i)
+            j, m = i + 1, len(text)
+            seg = j
+            while True:
+                if j >= m:
+                    raise _GiveUpError
+                d = text[j]
+                if d == "\\":
+                    j += 2
+                    continue
+                if d == '"':
+                    break
+                if d == "`":
+                    j = _skip_backtick(text, j)
+                    continue
+                if d == "$" and text.startswith("$(", j):
+                    j = _quoted_cat_heredoc(text, j, budget) or _skip_code(text, j + 2, 1)
+                    continue
+                j += 1
+            parts.append(text[seg:j])
+            w.end = i = j + 1
+            continue
+        if c == "`":
+            w = start(i)
+            j = _skip_backtick(text, i)
+            parts.append(text[i:j])
+            w.end = i = j
+            continue
+        if c == "$" and text.startswith("$(", i):
+            w = start(i)
+            j = _quoted_cat_heredoc(text, i, budget) or _skip_code(text, i + 2, 1)
+            parts.append(text[i:j])
+            w.end = i = j
+            continue
+        w = start(i)
+        parts.append(c)
+        i += 1
+        w.end = i
+    end_statement()
+    if pending:
+        raise _GiveUpError  # a heredoc opened on the last line holds no body
+    return out
+
+
+# Interpreters whose inline program (`-c`, `-e`, ...) or heredoc body is
+# code in their own language, never shell words.
+INTERPRETERS = frozenset({
+    "python", "python2", "python3", "pypy", "pypy3", "node", "nodejs", "bun", "deno", "ruby",
+    "perl", "php",
+})
+_INLINE_OPTIONS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})
+
+
+def interpreter(program: str) -> bool:
+    """*program* (a basename) is an interpreter (INTERPRETERS, `python3.12`)."""
+    return program in INTERPRETERS or (
+        program.startswith("python") and program[6:].replace(".", "").isdigit())
+
+
+def inline_programs(statement: SpanStatement, text: str) -> list[tuple[int, int]]:
+    """Spans of the inline programs of an interpreter statement: the word
+    after `-c` / `-e` / `--eval` / `-p` / `-r` (or attached, `-e'...'`), and
+    its heredoc bodies."""
+    prog = statement.program()
+    if prog is None or not interpreter(prog[1]):
+        return []
+    out: list[tuple[int, int]] = []
+    words = statement.words[prog[0] + 1:]
+    for k, w in enumerate(words):
+        t = w.text
+        if t in _INLINE_OPTIONS and k + 1 < len(words):
+            out.append((words[k + 1].start, words[k + 1].end))
+            break
+        if len(t) > 2 and t[:2] in ("-c", "-e") and not t.startswith("--"):
+            out.append((w.start, w.end))
+            break
+    out.extend((h.start, h.end) for h in statement.heredocs)
+    return out
+
+
+# Calls that read a file named by a string literal, in the inline programs
+# of INTERPRETERS (lowercase): Python `open(`, `Path(...).read_text()`,
+# Node `readFileSync(`, Ruby `File.read(`, PHP `file_get_contents(`.
+_READ_CALLS = (
+    "open(", "readfilesync(", "readfile(", "file.read(", "file.readlines(", "io.read(",
+    "file.binread(", "file_get_contents(", "fopen(", "path(", "createreadstream(",
+)
+_CALL_REACH = 200  # chars after a call searched for its literal path
+# What a `Path('...')` must be followed by to be a read (`.exists()` is none).
+_PATH_READS = (".read_text(", ".read_bytes(", ".open(")
+_MODE_CHARS = frozenset("rwaxbtU+")
+
+
+def _call_literals(text: str, start: int, end: int) -> tuple[list[str], list[str], int]:
+    """(string literals of the first argument, of the other arguments, end) of
+    the call whose arguments start at *start* (no escapes inside a path)."""
+    first: list[str] = []
+    rest: list[str] = []
+    out = first
+    depth = 0
+    j = start
+    while j < end:
+        c = text[j]
+        if c in "'\"`":
+            close = text.find(c, j + 1, end)
+            if close < 0:
+                break
+            out.append(text[j + 1:close])
+            j = close
+        elif c == "\n":
+            break
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return first, rest, j + 1
+        elif c == "," and depth == 0:
+            out = rest
+        j += 1
+    return first, rest, j
+
+
+def _writes_only(literals: list[str]) -> bool:
+    """An open mode in *literals* that cannot read (`w`, `a`, `x`, no `+`)."""
+    return any(m and set(m) <= _MODE_CHARS and set(m) & set("wax") and "+" not in m
+               for m in literals)
+
+
+def _inline_reads(code: str, budget: _Budget, found: dict[str, None]) -> None:
+    low = code.lower()
+    for call in _READ_CALLS:
+        pos = low.find(call)
+        while pos >= 0:
+            start = pos + len(call)
+            pos = low.find(call, start)
+            before = low[start - len(call) - 1:start - len(call)]
+            if call == "path(" and (before.isalnum() or before == "_"):
+                continue
+            stop = min(len(code), start + _CALL_REACH)
+            near = low[start:stop]
+            if not any(h in near for h in _HINTS):
+                continue
+            lits, others, end = _call_literals(code, start, stop)
+            if _writes_only(others):
+                continue
+            if call == "path(":
+                line = code[end:min(len(code), end + _CALL_REACH)].split("\n", 1)[0]
+                at = next((line.find(r) + len(r) for r in _PATH_READS if r in line), None)
+                if at is None or _writes_only(_call_literals(line, at, len(line))[0]):
+                    continue
+                lits = lits + others  # `Path('~', '.env')`
+            for form in (*lits[:1], "/".join(lits)) if lits else ():
+                path = _credential_word(form, budget)
+                if path is not None and secret_material(path):
+                    found.setdefault(path)
+                    break
+
+
+# Programs that print a digest or an encoding of a file's bytes: reading the
+# file all the same (item 9, round 3), and their options taking a value.
+HASHERS = frozenset({
+    "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "md5sum", "shasum",
+    "b2sum", "b3sum", "cksum", "sum", "md5", "sha1", "sha256", "rhash",
+})
+_HASHER_OPTIONS = ("al", frozenset({"--algorithm", "--length"}))
+_OPENSSL_READS = frozenset({
+    "dgst", "sha1", "sha256", "sha384", "sha512", "md5", "enc", "base64", "rsa", "pkey", "ec",
+    "pkcs8", "pkeyutl",
+})
+_OPENSSL_VALUE_OPTIONS = frozenset({
+    "-out", "-sign", "-verify", "-prverify", "-signature", "-keyform", "-passin", "-passout",
+    "-hmac", "-mac", "-macopt", "-sigopt", "-inform", "-outform", "-engine", "-rand", "-k",
+    "-iv", "-md", "-cipher", "-pass", "-s", "-salt",
+})
+
+
+def _openssl_reads(args: Sequence[str]) -> list[str]:
+    """Files an `openssl <cmd>` reading a file prints a digest or the text
+    of: its operands and -in / -kfile values. A key command that prints only
+    the public half (`rsa -pubout`, `rsa -noout -modulus`, no `-text`) reads
+    no secret out; `rsa -modulus` alone also prints the key."""
+    if not args or args[0].lower() not in _OPENSSL_READS:
+        return []
+    if args[0].lower() in ("rsa", "pkey", "ec") and "-text" not in args and (
+            "-pubout" in args or "-noout" in args):
+        return []
+    out: list[str] = []
+    i, n = 1, len(args)
+    while i < n:
+        w = args[i]
+        i += 1
+        if w in ("-in", "-kfile", "-inkey"):
+            if i < n:
+                out.append(args[i])
+            i += 1
+        elif w.lower() in _OPENSSL_VALUE_OPTIONS:
+            i += 1
+        elif not w.startswith("-"):
+            out.append(w)
+    return out
+
+
+def credential_paths_digested(command: str) -> list[str]:
+    """Credential paths (secret_material) *command* reads without printing
+    their text (item 9, round 3): a hasher (`sha1sum`, `md5sum`, `shasum`,
+    `b2sum`, `cksum`, ...) or `openssl dgst|enc|rsa|...` given the file, and
+    an inline Python / Node / Ruby / Perl / PHP program opening a literal
+    path (`open('...')`, `readFileSync('...')`, `File.read('...')`). In
+    order, once each; credential_paths_read() covers the printing readers
+    (`cat`, `xxd`, `od`, `strings`, `base64`, ...)."""
+    if not isinstance(command, str) or not command:
+        return []
+    low = command.lower()
+    if not any(h in low for h in _HINTS):
+        return []
+    budget = _Budget()
+    found: dict[str, None] = {}
+    for statement in _statements(command_words(command), _STATEMENT_ENDS | _PIPE_ENDS):
+        k = program_index(statement)
+        if k is None:
+            continue
+        prog = _program(statement[k])
+        args = _plain_args(statement[k + 1:])
+        if prog in HASHERS:
+            operands = _operands(args, _HASHER_OPTIONS)
+        elif prog == "openssl":
+            operands = _openssl_reads(args)
+        else:
+            continue
+        for w in operands:
+            if (path := _credential_word(w, budget)) is not None and secret_material(path):
+                found.setdefault(path)
+    text = bounded(command)
+    statements = statement_spans(text)
+    for st in statements or ():
+        for a, b in inline_programs(st, text):
+            _inline_reads(text[a:b], budget, found)
+    return list(found)
+
+
+# HTTPie uploads (H9, round 3): the credential files each sends off the
+# machine, as uploads() reports curl's. (scp and rsync are copiers: a
+# credential they copy is credential_access, COPIERS.)
+_HTTPIE = frozenset({"http", "https", "xh", "xhs"})
+
+
+def _element_more_uploads(prog: str, args: Sequence[str], budget: _Budget, n: int,
+                          piped: dict[str, None], reads: dict[str, None]):
+    if prog in _HTTPIE:
+        sent, files = [], []
+        for a in args:
+            if "@" not in a or "://" in a or a.startswith("-"):
+                continue
+            if is_assignment(a) and "=@" not in a:
+                continue  # `email=me@x.example`: a string, no file
+            value = a.rsplit("@", 1)[1]
+            if not value or value in _STDIN_WORDS or len(value) > WORD_MAX:
+                continue
+            if len(files) < FILES_MAX:
+                files.append(value.replace(_JOIN, " "))
+            if (path := _credential_word(value, budget)) is not None:
+                sent.append(path)
+        stdin = "<" in args or n > 0
+        if not files and not stdin:
+            return None
+        sent += list(reads)
+        if n > 0:
+            sent += list(piped)
+        sent = [p for p in dict.fromkeys(sent) if secret_material(p)]
+        return sent, files, _loopback_only([a for a in args if "@" not in a])
+    return None
+
+
+def more_uploads(command: str) -> list[tuple[list[str], list[str], bool]]:
+    """Like uploads(), for HTTPie (`http`, `https`, `xh`; H9, round 3)
+    sending `field@file`, `field=@file`, `field:=@file`, a `<` file or a
+    pipe. One (credential files sent, files carried, loopback only) per
+    sender."""
+    if not isinstance(command, str) or not command:
+        return []
+    low = command.lower()
+    if not ("http" in low or "xh" in low):
+        return []
+    out: list[tuple[list[str], list[str], bool]] = []
+    budget = _Budget()
+
+    def walk(segment: list) -> None:
+        for statement in _split(segment, _STATEMENT_ENDS):
+            piped: dict[str, None] = {}
+            for n, element in enumerate(_split(statement, frozenset({"|"}))):
+                words = [w for w in element if isinstance(w, str)]
+                reads: dict[str, None] = {}
+                _element_reads(element, budget, reads)
+                k = program_index(words)
+                if k is not None:
+                    found = _element_more_uploads(
+                        _program(words[k]), words[k + 1:], budget, n, piped, reads)
+                    if found is not None:
+                        out.append(found)
+                piped.update(reads)
+                for child in element:
+                    if isinstance(child, list):
+                        walk(child)
+
+    walk(_tree(command_words(command)))
+    return out

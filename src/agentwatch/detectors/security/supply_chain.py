@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from bisect import bisect_left, bisect_right
+from typing import NamedTuple
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
@@ -390,11 +391,246 @@ def _ps_remote_script(text: str) -> bool:
     return False
 
 
+# Programs that decode or unpack text: piped into a shell (or run by `eval
+# "$(...)"`), the script is no more reviewed than a download (round 3,
+# decode-and-run). The command guard's own decoder list (guard._DECODER_NAMES)
+# plus `rev`, which it counts in pipes.
+_DECODERS = frozenset({
+    "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "unzip", "gzip",
+    "zcat", "bzip2", "bunzip2", "bzcat", "xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat",
+    "zstd", "unzstd", "zstdcat", "rev",
+})
+
+
+# The guard also counts `tr` as a decoder and `xargs sh -c` as a shell reading
+# the pipe; ordinary pipelines are full of both (QA B5 on #322). Decode-and-run
+# reads them as `cat`: neither decodes nor runs anything (known limits).
+_PASSES_ON_RE = compile_linear(r"(^|[^\w.-])(?:tr|g?xargs)\b")
+
+
+def _decodes(element: list) -> bool:
+    """The program of *element* (words) is a decoder (_DECODERS)."""
+    from .shell_words import _program, program_index
+
+    k = program_index(element)
+    return k is not None and _program(element[k]) in _DECODERS
+
+
+def _runs_decoder(command: str) -> bool:
+    """A statement or pipeline element of *command* runs a decoder
+    (_decodes), as the shell reader sees its programs, or one starts a
+    process substitution (`bash <(base64 -d x)`: the reader keeps `<` and
+    drops the parenthesis)."""
+    from .shell_words import _PIPE_ENDS, _STATEMENT_ENDS, _program, _statements, command_words
+
+    words = list(command_words(command))
+    if any(_decodes(e) for e in _statements(words, _STATEMENT_ENDS | _PIPE_ENDS)):
+        return True
+    return any(w == "<" and k + 1 < len(words) and _program(words[k + 1]) in _DECODERS
+               and _decodes(words[k + 1:k + 4]) for k, w in enumerate(words))
+
+
+# Decoded text run by an interpreter (round 3, decode-and-run): the same
+# meaning as `| sh`. The interpreter reads its program from stdin when it has
+# no script operand or the operand is `-` (`base64 -d p.b64 | python3 -`,
+# `... | base64 -d | perl`); an inline program (`-c` / `-e`) or a script
+# operand that is a substitution running a decoder (`python3 -c "$(... |
+# base64 -d)"`, `node <(base64 -d x)`) counts too. `bun` / `deno` never read
+# a program from stdin with no operand.
+_NO_STDIN_PROGRAM = frozenset({"bun", "deno"})
+
+
+class _Options(NamedTuple):
+    """One interpreter family's options, by meaning: *inline* takes the
+    program as its value (`python3 -c`, `perl -e`, `php -r`); *stop* means
+    the program does not come from stdin (a module, a script option, help,
+    version, a syntax check); *value* takes the rest of its word or else
+    the next word (`python3 -X dev`, `perl -Mstrict`, `ruby -I lib`);
+    *rest* takes only the rest of its word (`perl -i.bak`). Letters of
+    one word are bundled (`perl -lne`) when *bundles*; else each word is
+    one option (node). Long options (`--x`) by word."""
+
+    inline: str
+    stop: str
+    value: str
+    rest: str = ""
+    bundles: bool = True
+    long_inline: frozenset = frozenset()
+    long_stop: frozenset = frozenset({"--help", "--version"})
+    long_value: frozenset = frozenset()
+
+
+_PYTHON_OPTIONS = _Options(inline="c", stop="mhV?", value="WX",
+                           long_value=frozenset({"--check-hash-based-pycs"}))
+_NODE_OPTIONS = _Options(
+    inline="ep", stop="chv", value="r", bundles=False,
+    long_inline=frozenset({"--eval", "--print"}),
+    long_stop=frozenset({"--check", "--help", "--version", "--test", "--run"}),
+    long_value=frozenset({
+        "--require", "--import", "--loader", "--experimental-loader", "--input-type",
+    }),
+)
+_BUN_OPTIONS = _Options(inline="ep", stop="hv", value="r", bundles=False,
+                        long_inline=frozenset({"--eval", "--print"}))
+_FAMILY_OPTIONS = {
+    "perl": _Options(inline="eE", stop="vVhc", value="MmI", rest="ixdDFC"),
+    "ruby": _Options(inline="e", stop="vhcy", value="rIEC", rest="xKFWT"),
+    "php": _Options(inline="r", stop="fvhlimswRFBESt", value="cdz"),
+    "node": _NODE_OPTIONS, "nodejs": _NODE_OPTIONS, "bun": _BUN_OPTIONS,
+    "deno": _Options(inline="", stop="hV", value="", bundles=False),
+}
+
+
+def _options(program: str) -> _Options:
+    return _FAMILY_OPTIONS.get(program, _PYTHON_OPTIONS)
+
+
+def _inline_decodes(rest: list, j: int) -> bool:
+    """The inline program at *rest*[*j*] (an empty quoted part skipped) is a
+    substitution that runs a decoder."""
+    from .shell_words import _EMPTY
+
+    while j < len(rest) and rest[j] == _EMPTY:
+        j += 1
+    return j < len(rest) and isinstance(rest[j], list) and _items_decode(rest[j])
+
+
+def _items_decode(items: list) -> bool:
+    """A pipeline element in *items* (a _tree level, nested levels
+    included) runs a decoder."""
+    words = [w for w in items if isinstance(w, str)]
+    if any(_decodes(part) for part in _pipeline_elements(words)):
+        return True
+    return any(isinstance(w, list) and _items_decode(w) for w in items)
+
+
+def _pipeline_elements(words: list) -> list[list]:
+    """*words* split at `|`, `;` and `&` (`||` / `&&` included)."""
+    out: list[list] = [[]]
+    for w in words:
+        if isinstance(w, str) and w in ("|", ";", "&"):
+            out.append([])
+        else:
+            out[-1].append(w)
+    return [e for e in out if e]
+
+
+def _interpreter_runs(element: list, piped_decoded: bool) -> bool:
+    """*element* (a pipeline element, nested substitutions as lists) is an
+    interpreter whose program is decoded text: stdin from a decoder earlier
+    in its pipeline (*piped_decoded*) with no script operand or `-`, or an
+    inline program / script operand / stdin that is a substitution running
+    a decoder."""
+    from .shell_words import _program, interpreter, program_index
+
+    at = [k for k, w in enumerate(element) if isinstance(w, str)]
+    words = [element[k] for k in at]
+    k = program_index(words)
+    if k is None:
+        return False
+    prog = _program(words[k])
+    if not interpreter(prog):
+        return False
+    opts = _options(prog)
+    rest = element[at[k] + 1:]
+    i, n = 0, len(rest)
+    while i < n:
+        w = rest[i]
+        if isinstance(w, list):  # a substitution as the script operand
+            return _items_decode(w)
+        if w.isdigit() and i + 1 < n and rest[i + 1] == ">":
+            i += 1  # `2>/dev/null`: the descriptor
+            continue
+        if w == ">":  # an output redirection and its target
+            while i < n and rest[i] == ">":
+                i += 1
+            i += 1
+            continue
+        if w == "<":  # stdin or a process substitution (`<(...)`, kept flat)
+            j = i + 1
+            while j < n and rest[j] == "<":
+                j += 1
+            if j < n and isinstance(rest[j], list):
+                return _items_decode(rest[j])
+            return j < n and _program(rest[j]) in _DECODERS
+        if w == "-":
+            return piped_decoded and "<" not in rest[i + 1:]
+        if w == "--":
+            i += 1
+            continue
+        if w.startswith("--"):
+            name = w.split("=", 1)[0]
+            if name in opts.long_inline:
+                return "=" not in w and _inline_decodes(rest, i + 1)
+            if name in opts.long_stop:
+                return False
+            i += 2 if name in opts.long_value and "=" not in w else 1
+            continue
+        if w.startswith("-") and len(w) > 1:
+            letters = w[1:] if opts.bundles else (w[1:] if len(w) == 2 else "")
+            step = 1
+            for at_letter, ch in enumerate(letters):
+                attached = letters[at_letter + 1:]
+                if ch in opts.inline:
+                    return not attached and _inline_decodes(rest, i + 1)
+                if ch in opts.stop:
+                    return False
+                if ch in opts.value:
+                    step = 1 if attached else 2
+                    break
+                if ch in opts.rest:
+                    break
+            i += step
+            continue
+        return False  # a script file
+    return piped_decoded and prog not in _NO_STDIN_PROGRAM
+
+
+def _decoded_to_interpreter(command: str) -> bool:
+    """*command* runs decoded text with an interpreter (see above), as the
+    shell reader sees its pipelines."""
+    from .shell_words import _tree, command_words
+
+    return _level_decoded_to_interpreter(_tree(command_words(command)))
+
+
+def _level_decoded_to_interpreter(items: list) -> bool:
+    statement: list = []
+    for k, w in enumerate(items + [";"]):
+        if isinstance(w, list):
+            if _level_decoded_to_interpreter(w):
+                return True
+            statement.append(w)
+            continue
+        # `||` is two `|` words: a statement end, not a pipe.
+        double = w == "|" and k + 1 < len(items) and items[k + 1] == "|"
+        after_double = w == "|" and k > 0 and items[k - 1] == "|"
+        if w in (";", "&") or double or after_double:
+            if statement and _pipeline_runs(statement):
+                return True
+            statement = []
+        else:
+            statement.append(w)
+    return False
+
+
+def _pipeline_runs(statement: list) -> bool:
+    decoded = False
+    for element in _pipeline_elements(statement):
+        if _interpreter_runs(element, decoded):
+            return True
+        decoded = decoded or _items_decode(element)
+    return False
+
+
 def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
     `bash <(curl ...)`, `sh -c "$(curl ...)"`; guard.check_command, asked
-    only when curl or wget is named), or PowerShell's `iex (iwr ...)` /
+    only when curl or wget is named), decode-and-run (`echo <b64> | base64 -d
+    | sh`, `eval "$(... | base64 -d)"`: the same guard verdict, asked when the
+    shell reader sees a decoder program, _runs_decoder; `tr` and `xargs` read
+    as `cat`, _PASSES_ON_RE), or PowerShell's `iex (iwr ...)` /
     `irm ... | iex` (_ps_remote_script). The guard reads the command without
     its data heredoc bodies (`cat >> notes.md <<'EOF'` text; a heredoc a
     shell reads stays); the PowerShell forms read shell_words.code_view
@@ -402,17 +638,23 @@ def runs_remote_script(command: str) -> bool:
     if not isinstance(command, str) or not command:
         return False
     low = command.lower()
-    if not ("curl" in low or "wget" in low or "iex" in low or "invoke-expression" in low):
+    plain = _PASSES_ON_RE.sub(r"\1cat", bounded(command))
+    decodes = _runs_decoder(plain)
+    if not (decodes or "curl" in low or "wget" in low or "iex" in low
+            or "invoke-expression" in low):
         return False
-    text = strip_heredoc_bodies(bounded(command))
+    fetches = "curl" in low or "wget" in low
+    text = strip_heredoc_bodies(bounded(command) if fetches else plain)
     low = text.lower()
-    if "curl" in low or "wget" in low:
+    if decodes or "curl" in low or "wget" in low:
         from agentwatch import guard
 
         with _GUARD_LOCK:
             reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
         if reason == guard.REASONS["pipe_shell"]:
             return True
+    if decodes and _decoded_to_interpreter(plain):
+        return True
     if "iex" in low or "invoke-expression" in low:
         return _ps_remote_script(code_view(command))
     return False
@@ -425,7 +667,7 @@ class RemoteScriptDetector(SecurityDetector):
 
     category = Category.SUPPLY_CHAIN
     name = "remote_script"
-    description = "Command downloads a script and runs it"
+    description = "Command runs a downloaded or decoded script"
 
     def __init__(self, window: int = 10):
         self.window = window
@@ -452,7 +694,7 @@ class RemoteScriptDetector(SecurityDetector):
             category=self.category,
             severity=Severity.HIGH,
             signal="remote_script",
-            message="Command downloads a script and runs it without review",
+            message="Command runs a downloaded or decoded script without review",
             details={
                 "command": redact_truncate(hit.command, 100),
                 "tool": hit.tool_name,

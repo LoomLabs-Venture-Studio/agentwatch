@@ -270,7 +270,8 @@ def test_rescan_unmasks_a_different_finding_of_each_mapped_signal(signal):
     fill = [_act(command=f"ls d{i}") for i in range(10)]
     actions = fill + harmless + other
     found = [w for w in _scan_actions(actions) if w.signal == signal]
-    assert len(found) == 1  # the scan masks the second one
+    # The scan masks the second one; credential_access lists each file (#322).
+    assert len(found) == (2 if signal == "credential_access" else 1)
     entry = suppress.Entry("user", "harmless", id=suppress.finding_id(found[0]))
     out = suppress.resolve(suppress.Suppressions(entries=[entry]), _scan_actions(actions),
                            actions, _scan_actions)

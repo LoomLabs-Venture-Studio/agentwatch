@@ -138,7 +138,8 @@ server, stop the assistant and replace any secrets it had read.
 
 **What it looks like.** A command downloads a script and runs it straight away,
 without anyone reading it: `curl ... | sh`, `wget -qO- ... | bash`,
-`bash <(curl ...)`, or PowerShell's `iex (iwr ...)` and `irm ... | iex`. This is
+`bash <(curl ...)`, or PowerShell's `iex (iwr ...)` and `irm ... | iex`. Decoding
+hidden text and running it (`base64 -d x | sh`) counts too. This is
 reported as `remote_script`. On its own it makes a session at risk, not
 compromised.
 

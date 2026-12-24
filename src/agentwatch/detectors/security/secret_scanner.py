@@ -933,6 +933,8 @@ def _example_cap(m: MatchLike, label: str) -> Severity | None:
     if label in _KEY_LABELS:
         return None
     start, end = _value_span(m, label)
+    if label == "password_assignment" and stock_default_cap(m.string[start:end]):
+        return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
     if label in _LOCAL_DB_LABELS:
         # A stock password on a loopback or compose host (local_defaults).
         cap = _local.url_lowered(m.string, start, end)
@@ -1295,16 +1297,26 @@ _AFTER_PROMPT = frozenset("),;+]}&|<>")
 # ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
 # lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
 # reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
-# (only a bare `${NAME}` is), and `$(echo ...)` / `$(printf ...)`, which
-# print a literal (_PRINTS), and `{...}` holding a digit (`{x9fQz7kk9}`; a
-# format field is a name: `{password}`, `{db.password}`).
+# (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
+# a `$(...)` printing a literal (_substitution_reference), and `{...}`
+# holding a digit (`{x9fQz7kk9}`; a format field is a name: `{password}`,
+# `{db.password}`).
 _PASSWORD_REFERENCE_RE = compile_linear(
-    r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}|\{[\w.\[\]-]*\}"
-    r"|%\([\w.-]+\)[a-z]"
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=])?\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}"
+    r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
 )
-_PRINTS = frozenset({"echo", "printf"})
 _REFERENCE_CHARS = frozenset("${%")
-
+# `$(...)` (R4, round 3) is a value only when its first command prints a
+# literal: echo / printf, also behind a wrapper (`command echo x`, `timeout 5
+# echo x`, `/bin/echo x`, `busybox echo x`), or a program that prints its
+# stdin given a literal here-string (`cat <<<x`, `base64 -d <<<x`). Any other
+# program (`date +%s`, `node gen.js`, `psql ...`) is a reference.
+_PRINTS = frozenset({"echo", "printf"})
+_PRINTS_STDIN = frozenset({
+    "cat", "tac", "head", "tail", "rev", "tr", "cut", "sed", "awk", "base64", "base32",
+    "basenc", "xxd",
+})
+_COMMAND_END_RE = compile_linear(r"[|;&\n]")
 
 def _password_quote(m: MatchLike) -> int:
     """Index of the quote that opens a password_assignment match's value:
@@ -1320,18 +1332,78 @@ def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
     return (m for m, value in _password_scan(pattern, text) if value)
 
 
+def _prints_literal(operands: list[str]) -> bool:
+    """An operand of echo / printf is a literal, read up to the first
+    redirection or substitution (`2>/dev/null`, `$(pass show x)`: not text
+    it prints as written)."""
+    for w in operands:
+        if any(c in w for c in "<>`") or "$(" in w:
+            return False
+        if _literal_word(w):
+            return True
+    return False
+
+
+def _literal_word(word: str) -> bool:
+    """*word* is text written here: not an option, a variable or a printf
+    format (`%s`)."""
+    return not word.startswith("-") and not any(c in word for c in "$%`") \
+        and any(c.isalnum() for c in word)
+
+
+def _substitution_reference(inner: str) -> bool:
+    """The command of a `$(...)` password value does not print a literal (see
+    _PRINTS)."""
+    from .shell_words import program_index
+
+    end = _COMMAND_END_RE.search(inner)
+    first, here, after = (inner[:end.start()] if end else inner).partition("<<<")
+    words, rest = first.split(), after.split()
+    if words and words[0] in _PRINTS:
+        return False
+    words += rest[1:]
+    k = program_index(words)
+    if k is not None and words[k].rsplit("/", 1)[-1] == "busybox":
+        k = k + 1 if k + 1 < len(words) else None
+    if k is None:
+        return True
+    program = words[k].rsplit("/", 1)[-1]
+    if program in _PRINTS:
+        return not _prints_literal(words[k + 1:])
+    return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
+
+
 def _reference(value: str) -> bool:
-    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE),
-    not `$(echo|printf ...)`."""
+    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE,
+    narrowed as described there)."""
     if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
             value):
         return False
     if value.startswith("$("):
-        words = value[2:].split(None, 1)
-        return not (words and words[0].rstrip(")") in _PRINTS)
-    if value[0] == "{" and value[1] != "{" and any(c.isdigit() for c in value):
-        return False  # `{x9fQz7kk9}`: a placeholder names a field, not a digit string
+        return value.endswith(")") and _substitution_reference(value[2:-1])
+    if value[0] == "{" and value[1] != "{":
+        if any(c.isdigit() for c in value):
+            return False  # `{x9fQz7kk9}`: a field names a thing, not a digit string (#317)
     return True
+
+
+# Stock local defaults (F1, round 3): `${NAME:-postgres}` is a password that
+# applies only when nothing is set, and is a well-known default. The finding
+# is kept, at LOW. Exact, lowercase.
+STOCK_DEFAULT_PASSWORDS = frozenset({
+    "postgres", "changeme", "password", "secret", "admin", "root", "example", "test", "dev",
+    "local", "mysql", "pass", "passwd", "changeit", "development",
+})
+_STOCK_DEFAULT_RE = compile_linear(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([a-z]+)\}")
+
+
+def stock_default_cap(value: str) -> Severity | None:
+    """LOW when *value* is exactly `${NAME:-<stock default>}` (also `-`,
+    `:=`, `=`) with a default in STOCK_DEFAULT_PASSWORDS; else None (keep)."""
+    m = _STOCK_DEFAULT_RE.fullmatch(value)
+    if m is None or m.group(1) not in STOCK_DEFAULT_PASSWORDS:
+        return None
+    return Severity.LOW
 
 
 class _QuoteReader:
