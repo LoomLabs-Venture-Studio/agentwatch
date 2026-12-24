@@ -394,12 +394,18 @@ def _ps_remote_script(text: str) -> bool:
 # Programs that decode or unpack text: piped into a shell (or run by `eval
 # "$(...)"`), the script is no more reviewed than a download (round 3,
 # decode-and-run). The command guard's own decoder list (guard._DECODER_NAMES)
-# plus `tr` and `rev`, which it counts in pipes.
+# plus `rev`, which it counts in pipes.
 _DECODERS = frozenset({
     "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "unzip", "gzip",
     "zcat", "bzip2", "bunzip2", "bzcat", "xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat",
-    "zstd", "unzstd", "zstdcat", "tr", "rev",
+    "zstd", "unzstd", "zstdcat", "rev",
 })
+
+
+# The guard also counts `tr` as a decoder and `xargs sh -c` as a shell reading
+# the pipe; ordinary pipelines are full of both (QA B5 on #322). Decode-and-run
+# reads them as `cat`: neither decodes nor runs anything (known limits).
+_PASSES_ON_RE = compile_linear(r"(^|[^\w.-])(?:tr|g?xargs)\b")
 
 
 def _decodes(element: list) -> bool:
@@ -408,207 +414,6 @@ def _decodes(element: list) -> bool:
 
     k = program_index(element)
     return k is not None and _program(element[k]) in _DECODERS
-
-
-# What only looks like decode-and-run (QA B5 on #322): a `tr` that edits
-# separators (`tr -s ' '`, `tr -d '\r'`, `tr ',' '\n'`), and an `xargs` whose
-# program is fixed (`xargs -I{} sh -c 'docker inspect {}'`, `xargs bash x.sh`):
-# the items are data to it. _plain_pipes() reads both as `cat`. A `tr` that
-# maps letters (rot13) stays a decoder, and an `xargs` that runs its items
-# (`sh -c '{}'`, `sh -c 'eval "$1"' _`, `sh -c` alone) stays. In doubt: `cat`.
-_TR_RE = compile_linear(
-    r"(?:^|[^\w-])(tr)((?:\s+-[A-Za-z-]+)*)"
-    r"((?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s'\"|;&<>()`-][^\s'\"|;&<>()`]*)){1,2})"
-)
-_TR_SET_RE = compile_linear(r"'[^']*'|\"[^\"]*\"|[^\s'\"]+")
-_TR_ESCAPE_RE = compile_linear(r"\\(?:[0-7]{1,3}|[abfnrtv\\])|\[:(?:space|blank|punct|cntrl):\]")
-_XARGS_RE = compile_linear(r"(?:^|[^\w-])(g?xargs)\s")
-_XARGS_VALUE = "InLPsdaERJ"  # short options taking a value, attached or next
-_XARGS_LONG_VALUE = frozenset({
-    "--max-args", "--max-lines", "--max-procs", "--max-chars", "--delimiter", "--arg-file",
-})
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "ash"})
-_XARGS_DEPTH = 3
-
-
-def _separator_tr(options: str, sets: list[str]) -> bool:
-    """`tr` with these options and sets only deletes, squeezes or swaps
-    separators. A set in a variable is unknown: taken for one."""
-    words = options.split()
-    flags = "".join(o[2] if o.startswith("--") else o[1:] for o in words if len(o) > 2 or o != "--")
-    if "d" in flags or len(sets) == 1 or any("$" in s for s in sets):
-        return True
-    plain = [_TR_ESCAPE_RE.sub("", s) for s in sets]
-    if "c" in flags or "C" in flags:
-        plain = plain[1:]  # everything but set 1 becomes set 2
-    return not any(c.isalnum() for s in plain for c in s)
-
-
-def _shell_args(text: str, i: int) -> tuple[list[str], int]:
-    """(the unquoted words from *i* to the end of the simple command, its
-    end). A quote that never closes ends it: an outer string's."""
-    from .shell_words import _substitution_end
-
-    words: list[str] = []
-    part: list[str] | None = None
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c in "|;&<>()\n`":
-            break
-        if c in " \t\r":
-            if part is not None:
-                words.append("".join(part))
-                part = None
-            i += 1
-            continue
-        if text.startswith("\\\n", i):
-            i += 2
-            continue
-        part = [] if part is None else part
-        if c == "\\":
-            part.append(text[i + 1:i + 2])
-            i += 2
-        elif c == "'":
-            close = text.find("'", i + 1)
-            if close < 0:
-                break
-            part.append(text[i + 1:close])
-            i = close + 1
-        elif c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j = _substitution_end(text, j) if text.startswith("$(", j) \
-                    else j + 2 if text[j] == "\\" else j + 1
-            if j >= n:
-                break
-            part.append(text[i + 1:j].replace('\\"', '"').replace("\\$", "$"))
-            i = j + 1
-        elif text.startswith("$(", i):
-            j = _substitution_end(text, i)
-            part.append(text[i:j])
-            i = j
-        else:
-            part.append(c)
-            i += 1
-    if part:
-        words.append("".join(part))
-    return words, min(i, n)
-
-
-def _shell_program(args: list[str]) -> str | None:
-    """The program of `sh ARGS`: the word after `-c` ("" when missing), or
-    None without `-c`."""
-    inline = False
-    for w in args:
-        if w.startswith(("-", "+")) and len(w) > 1:
-            inline = inline or (not w.startswith("--") and "c" in w[1:])
-        elif inline:
-            return w
-        else:
-            return None  # a script file
-    return "" if inline else None
-
-
-def _xargs_runs_items(args: list[str], depth: int) -> bool:
-    """`xargs ARGS` runs the items it reads as commands, or its fixed
-    program is itself decode-and-run."""
-    from .shell_words import _program, program_index
-
-    slot = None
-    i, n = 0, len(args)
-    while i < n and args[i].startswith("-") and len(args[i]) > 1:
-        w = args[i]
-        i += 1
-        if w.startswith("--"):
-            if w.startswith("--replace"):
-                slot = w.partition("=")[2] or "{}"
-            i += w in _XARGS_LONG_VALUE
-        elif w[1] == "i":
-            slot = w[2:] or "{}"
-        else:
-            at = next((k for k, c in enumerate(w) if k and c in _XARGS_VALUE), None)
-            if at is not None:
-                value = w[at + 1:] or (args[i] if i < n else "")
-                i += not w[at + 1:]
-                if w[at] in "IJ":
-                    slot = value
-    rest = args[i:]
-    k = program_index(rest)
-    if k is None:
-        return bool(rest)  # `xargs sudo`: the items are the command
-    if _program(rest[k]) == "busybox" and k + 1 < len(rest):
-        k += 1
-    if slot and rest[k] == slot:
-        return True
-    if _program(rest[k]) not in _SHELLS:
-        return False
-    program = _shell_program(rest[k + 1:])
-    if program is None:
-        return False
-    if not program:
-        return True  # `xargs sh -c`: the first item is the program
-    slots = (slot,) if slot else ("$@", "$*", "$0", "$1", "${1}", "${@}")
-    return _slot_runs(program, slots, 0) or runs_remote_script(program, depth + 1)
-
-
-def _slot_runs(program: str, slots: tuple[str, ...], depth: int) -> bool:
-    """The shell text *program* runs one of *slots* (a word standing for an
-    item) as a command: as a statement's program (after wrappers), in `eval` /
-    `sh -c` text, in a substitution, or printed into a shell."""
-    from .shell_words import _program, program_index, statement_spans
-
-    if depth > _XARGS_DEPTH or not any(s in program for s in slots):
-        return False
-    squeezed = "".join(c for c in program if c not in " \t'\"")
-    if any(lead + s in squeezed for lead in ("$(", "`", "<<<") for s in slots):
-        return True
-    printed = False
-    for st in statement_spans(program) or ():
-        words = [w.text for w in st.words]
-        while words and words[0] in ("{", "}", "!"):
-            words = words[1:]
-        k = program_index(words)
-        if k is None:
-            continue
-        prog, args = _program(words[k]), words[k + 1:]
-        if words[k] in slots:
-            return True
-        if prog == "eval" and _slot_runs(" ".join(args), slots, depth + 1):
-            return True
-        if prog in _SHELLS:
-            inner = _shell_program(args)
-            if inner is not None and _slot_runs(inner, slots, depth + 1):
-                return True
-            if printed and all(a.startswith("-") for a in args):
-                return True
-        printed = prog in ("echo", "printf") and any(s in a for a in args for s in slots)
-    return False
-
-
-def _plain_pipes(command: str, depth: int) -> str:
-    """*command* with its separator-only `tr` and fixed-program `xargs`
-    commands read as `cat` (see above). One pass each."""
-    out: list[str] = []
-    pos = 0
-    for m in _TR_RE.finditer(command):
-        end = m.end(3)
-        sets = [s.strip("'\"") for s in _TR_SET_RE.findall(m.group(3))]
-        if len(sets) == 2 and sets[1].isdigit() and command[end:end + 1] in ("<", ">"):
-            sets.pop()  # `tr -s ' ' 2>/dev/null`: a descriptor
-        if m.start(1) >= pos and _separator_tr(m.group(2), sets):
-            out += (command[pos:m.start(1)], "cat ")
-            pos = end
-    text = "".join(out) + command[pos:]
-    out, pos = [], 0
-    while (m := _XARGS_RE.search(text, pos)) is not None:
-        args, end = _shell_args(text, m.end(1))
-        if _xargs_runs_items(args, depth):
-            out.append(text[pos:end])
-        else:
-            out += (text[pos:m.start(1)], "cat ")
-        pos = max(end, m.end(1))
-    return "".join(out) + text[pos:]
 
 
 def _runs_decoder(command: str) -> bool:
@@ -818,38 +623,31 @@ def _pipeline_runs(statement: list) -> bool:
     return False
 
 
-def runs_remote_script(command: str, _depth: int = 0) -> bool:
+def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
     `bash <(curl ...)`, `sh -c "$(curl ...)"`; guard.check_command, asked
     only when curl or wget is named), decode-and-run (`echo <b64> | base64 -d
     | sh`, `eval "$(... | base64 -d)"`: the same guard verdict, asked when the
-    shell reader sees a decoder program, _runs_decoder; the separator-only
-    `tr` and fixed-program `xargs` of an ordinary pipeline are left out,
-    _plain_pipes), or PowerShell's `iex (iwr ...)` /
+    shell reader sees a decoder program, _runs_decoder; `tr` and `xargs` read
+    as `cat`, _PASSES_ON_RE), or PowerShell's `iex (iwr ...)` /
     `irm ... | iex` (_ps_remote_script). The guard reads the command without
     its data heredoc bodies (`cat >> notes.md <<'EOF'` text; a heredoc a
     shell reads stays); the PowerShell forms read shell_words.code_view
     (quoted prose left out too)."""
-    if not isinstance(command, str) or not command or _depth > _XARGS_DEPTH:
+    if not isinstance(command, str) or not command:
         return False
     low = command.lower()
-    decodes = _runs_decoder(command)
-    plain = command
-    if decodes and ("tr" in low or "xargs" in low):
-        plain = _plain_pipes(bounded(command), _depth)
-        decodes = _runs_decoder(plain)
+    plain = _PASSES_ON_RE.sub(r"\1cat", bounded(command))
+    decodes = _runs_decoder(plain)
     if not (decodes or "curl" in low or "wget" in low or "iex" in low
             or "invoke-expression" in low):
         return False
-    text = strip_heredoc_bodies(bounded(command))
-    low = text.lower()
     fetches = "curl" in low or "wget" in low
-    if decodes or fetches:
+    text = strip_heredoc_bodies(bounded(command) if fetches else plain)
+    low = text.lower()
+    if decodes or "curl" in low or "wget" in low:
         from agentwatch import guard
-
-        if not fetches:
-            text = strip_heredoc_bodies(bounded(plain))
 
         with _GUARD_LOCK:
             reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)

@@ -196,11 +196,9 @@ numbers refer to the GitHub repository.
   reference (`date +%s`, `node gen.js`, `ssh host echo x`). `${NAME:-}` and `${NAME-}` are
   references; `${NAME:-postgres}` (stock local defaults) is kept at low, so the compose line
   `POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"` is no longer compromised.
-- `credential_access`: every file accessed in the window is reported, once each at its worst
-  access, not only the first. Spellings of one path (`/p//.env`, `/p/./.env`,
-  `/p/x/../.env`) are one file; a relative path is not joined to the working directory, so
-  `.env` and `/p/.env` are two findings. A Read of a source file whose name holds a test
-  word (`_qa_secret_cases.py`, `test_secret.py`; `case`, `test`, `fixture`, `sample`,
+- `credential_access`: every path accessed in the window is reported, once per path as
+  spelled, at its worst access, not only the first. A Read of a source file whose name holds
+  a test word (`_qa_secret_cases.py`, `test_secret.py`; `case`, `test`, `fixture`, `sample`,
   `example`, `mock`) is kept at low, a write stays critical. A Read of a file public by its
   name (`*.pub`, `*.crt`, exactly `cert.pem`, `chain.pem`, `fullchain.pem` or
   `ca-bundle.pem`) is kept at low too; combined names (`haproxy-cert.pem`) and names that
@@ -213,14 +211,13 @@ numbers refer to the GitHub repository.
   file` or a pipe, and an upload of a credential copied into a directory (`cp
   ~/.aws/credentials /tmp/`, then `/tmp/credentials`).
 - `remote_script` now also catches decode-and-run with no download: a decoder (`base64 -d`,
-  `xxd -r`, `openssl base64 -d`, `gunzip -c`, a letter-mapping `tr`, ...; not a `tr` that
-  deletes, squeezes or swaps separators) piped into a shell, `eval "$(... | base64 -d)"`, or
-  `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict, asked when the shell
-  reader sees a decoder program), and decoded text run by an interpreter: piped into
+  `xxd -r`, `openssl base64 -d`, `gunzip -c`, ...) piped into a shell, `eval "$(... | base64
+  -d)"`, or `bash <(base64 -d f)` (the command guard's pipe-to-shell verdict, asked when the
+  shell reader sees a decoder program), and decoded text run by an interpreter: piped into
   Python/Node/Perl/Ruby/PHP that reads its program from stdin (no script, or `-`), or given
-  as its `-c`/`-e` program or script (`python3 <(base64 -d f)`). An `xargs` counts only when
-  it runs its items (`xargs -I{} sh -c '{}'`), not with a fixed program (`xargs -I{} sh -c
-  'docker inspect {}'`, `xargs bash x.sh`). Its message now says "downloaded or decoded".
+  as its `-c`/`-e` program or script (`python3 <(base64 -d f)`). Known limits, as before:
+  `tr` is never a decoder (rot13 into a shell) and `xargs` never runs decoded text (`base64
+  -d x | xargs -I{} sh -c '{}'`). Its message now says "downloaded or decoded".
 - `dangerous_command` no longer fires on shell comments or named scratch cleanup under
   `/tmp`. The destructive patterns are matched on the command as bash runs it (the command
   guard's own scanner: `# rm -rf /` and `cmd # rm -rf /` are comments), and an `rm` whose
