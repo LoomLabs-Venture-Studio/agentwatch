@@ -135,6 +135,14 @@ numbers refer to the GitHub repository.
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
   network client the command runs must still name only loopback hosts.
+- `check`, `security-scan` and `watch` no longer crash on a Cursor agent transcript
+  (`--log` on its JSONL). Like `tools` and `ledger`, which scanned it as a Moltbot
+  log, they now say it is an unsupported log format. In a supported log, values of the
+  wrong JSON type no longer stop the scan: a path, host, command or message inside a
+  list or object is still checked, and judged no better than the same value written as
+  plain text (of several paths or hosts in one field, the riskiest is the one reported). Lines that can't be read are skipped, and `check` and
+  `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
+  verdict and exit code don't change.
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and
