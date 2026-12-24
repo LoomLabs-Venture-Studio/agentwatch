@@ -152,6 +152,8 @@ def test_no_file_of_a_patch_hides_a_risky_one(tmp_path, path, signal):
 @pytest.mark.parametrize("name, args", [
     ("exec_command", {"command": BAD}), ("write_stdin", {"command": BAD}),
     ("exec_command", {"cmd": {"x": BAD}}), ("exec_command", {"cmd": [["x", BAD]]}),
+    ("exec_command", {"cmd": ["ls", "cat .env"]}), ("exec_command", {"cmd": {"x": "cat .env"}}),
+    ("shell", {"command": [{"cmd": "ls"}, {"cmd": "cat .env"}]}),
     ("mcp_shell", {"cmd": BAD})])
 def test_a_command_under_another_key_or_shape_is_scanned(tmp_path, name, args):
     assert _scan(tmp_path, _call(name, args))[0] != 0

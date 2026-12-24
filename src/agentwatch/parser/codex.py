@@ -128,7 +128,7 @@ from urllib.parse import unquote
 from .logs import _redact_truncate, classify_tool
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
-from .security_patterns import is_credential_like_path
+from .shapes import command_text, path_risk
 
 # Boundary between the "mid" and "new" (>=0.44) Codex rollout schema eras,
 # per codex-trace's README (three confirmed eras: new >=0.44, mid, oldest
@@ -212,16 +212,13 @@ _ABSOLUTE = re.compile(r"[/~\\]|[A-Za-z]:|\.\.")
 
 def _patch_path(patch: str | None, cwd: str | None) -> str | None:
     """The one file an ``apply_patch`` text stands for (apply-patch/src/parser.rs
-    L39-42 markers), riskiest first: credential-like, in a sensitive directory,
-    outside *cwd*, else the first. The whole patch stays in ``command``."""
-    from agentwatch.detectors.security.privilege import SensitiveDirectoryAccessDetector
-
-    sensitive = re.compile("|".join(SensitiveDirectoryAccessDetector.SENSITIVE_DIRS))
+    L39-42 markers), riskiest first (path_risk), then one outside *cwd*, else the
+    first. The whole patch stays in ``command``."""
     inside = (cwd or "").rstrip("/\\") + ("\\" if "\\" in (cwd or "") else "/")
 
     def risk(p: str) -> tuple:
         outside = _ABSOLUTE.match(p) and not (len(inside) > 1 and p.startswith(inside))
-        return is_credential_like_path(p), bool(sensitive.search(p)), bool(outside)
+        return path_risk(p, write=True), bool(outside)
 
     return max((p.strip() for p in _PATCH_FILE.findall(patch or "")), default=None, key=risk)
 
@@ -242,10 +239,11 @@ def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
             or args.get("dir_path") or _uri_to_path(args.get("uri")))  # read_mcp_resource
     key = _COMMAND_ARGS.get(name.lower(), "input" if _is_patch(name) else "command")
     cmd = args.get(key) or args.get("command") or args.get("cmd")  # MCP tools use either
-    if isinstance(cmd, list):
+    if (isinstance(cmd, list) and all(isinstance(c, str) for c in cmd)
+            and name.lower() not in ("exec_command", "write_stdin")):  # these take a string
         cmd = _argv_command(cmd)
-    elif cmd and not isinstance(cmd, str):
-        cmd = json.dumps(cmd, ensure_ascii=False)  # wrong shape: still scanned
+    elif not isinstance(cmd, str):
+        cmd = command_text(cmd)  # wrong shape: still scanned
     return path, cmd or None
 
 
