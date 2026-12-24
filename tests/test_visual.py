@@ -236,7 +236,9 @@ def _page_only(payload):
 
 
 def test_check_json_matches_builder(sandbox):
-    assert _cli_json(["check"]) == _dumps(_page_only(visual.API["check"](False)))
+    cli_out = json.loads(_cli_json(["check"]))
+    assert cli_out.pop("unreadable_lines") == 0  # the command's own field
+    assert _dumps(cli_out) == _dumps(_page_only(visual.API["check"](False)))
 
 
 def test_security_json_matches_builder(sandbox):
@@ -244,6 +246,7 @@ def test_security_json_matches_builder(sandbox):
     # summary (visual does not read ignore.toml; Sprint 50 Wave 3).
     cli_out = json.loads(_cli_json(["security-scan"]))
     assert cli_out.pop("suppressions")["suppressed"] == 0
+    assert cli_out.pop("unreadable_lines") == 0
     assert _dumps(cli_out) == _dumps(_page_only(visual.API["security-scan"](False)))
 
 
