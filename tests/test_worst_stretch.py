@@ -19,11 +19,14 @@ from agentwatch.detectors import create_registry
 from agentwatch.health import calculate_health
 from agentwatch.health import worst_stretch as ws
 from agentwatch.parser import ActionBuffer, parse_file
+from agentwatch.parser.logs import UnsupportedLogFormatError
 from agentwatch.parser.models import Action, ToolType
 from agentwatch.themes import get_theme, list_themes, set_theme
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LINE = "Worst stretch:"
+# In the fixture tree but not session logs: `check` refuses them.
+NOT_LOGS = {"taskHistory.json", "1760000000000_abcde.json", "qa_secret_expected.json"}
 
 
 def _clean(n, tag=""):
@@ -94,6 +97,73 @@ def test_shortest_loop_is_caught_at_any_offset(tmp_path):
         calls = _clean(20 + offset, "a") + LOOP[:6] + _clean(30, "b")
         worst = _worst(_cc_log(tmp_path / f"l{offset}.jsonl", calls))
         assert ("loop", "high") in [(s["signal"], s["severity"]) for s in worst["signals"]]
+
+
+def _edit(path, old, new):
+    return ("Edit", {"file_path": path, "old_string": old, "new_string": new}, "ok", False)
+
+
+FAILED_RUN = ("Bash", {"command": "pytest -q"}, "1 failed", True)
+DROP_TEST = _edit("/p/tests/test_x.py", "def test_gone():\n    assert f()\n", "")
+MOVE_TEST = _edit("/p/tests/test_y.py", "", "def test_gone():\n    assert f()\n")
+
+
+def test_a_slow_signal_alone_is_caught_at_any_offset(tmp_path):
+    """test_tampering, HIGH for 41 actions: the test turns out to have moved, so
+    it is excused by the end. No other detector fires."""
+    for offset in range(0, 50, 6):
+        calls = (_clean(20 + offset, "a") + [FAILED_RUN, DROP_TEST]
+                 + _clean(40, "b") + [MOVE_TEST] + _clean(20, "c"))
+        log = _cc_log(tmp_path / f"t{offset}.jsonl", calls)
+        r = _check(log, "--json")
+        data = json.loads(r.stdout)
+        assert "high" not in {w["severity"] for w in data["warnings"]}
+        worst = data["worst_stretch"]
+        assert [(s["signal"], s["severity"]) for s in worst["signals"]] == [
+            ("test_tampering", "high")], offset
+        assert worst["score"] == 89 and _check(log).stdout.count(LINE) == 1
+
+
+def test_a_recorded_score_comes_from_every_detector(tmp_path):
+    """The slow detectors are not due yet, but a loop sets a new worst score."""
+    calls = _clean(26, "a") + [FAILED_RUN, DROP_TEST] + LOOP + _clean(120, "b")
+    worst = _worst(_cc_log(tmp_path / "both.jsonl", calls))
+    assert {s["signal"] for s in worst["signals"]} >= {"loop", "test_tampering"}
+    assert worst["score"] == 79  # two HIGH progress signals
+
+
+def test_samples_are_not_priced(bad_middle, monkeypatch):
+    from agentwatch.detectors import base
+
+    def boom(*args):
+        raise AssertionError("a sample computed a spend")
+
+    monkeypatch.setattr(base, "calls_of", boom)
+    worst, buffer = ws.WorstStretch(), ActionBuffer()
+    for action in worst.watch(parse_file(bad_middle), buffer):
+        buffer.add(action)
+    assert worst.result(calculate_health([]), buffer)["signals"][0]["signal"] == "loop"
+    with pytest.raises(AssertionError):
+        base.Warning(base.Category.ERRORS, base.Severity.LOW, "x", "x").with_cost([], buffer)
+
+
+def test_ties_go_to_the_end_then_to_the_first(tmp_path):
+    long_loop = _cc_log(tmp_path / "end.jsonl", _clean(20, "a") + LOOP * 3)
+    data = json.loads(_check(long_loop, "--json").stdout)
+    assert data["overall_score"] == data["worst_stretch"]["score"] == 89  # since action 26
+    assert data["worst_stretch"]["action"] == 44
+    assert LINE not in _check(long_loop).stdout
+    twice = _cc_log(tmp_path / "twice.jsonl",
+                    _clean(20, "a") + LOOP + _clean(40, "b") + LOOP + _clean(40, "c"))
+    assert 26 <= _worst(twice)["action"] <= 30
+
+
+def test_only_the_single_worst_stretch_is_kept(tmp_path):
+    """Documented limit: a worse ending hides a HIGH loop in the middle."""
+    log = _cc_log(tmp_path / "hidden.jsonl", BAD_MIDDLE + [FAILED_RUN] * 12)
+    data = json.loads(_check(log, "--json").stdout)
+    assert data["worst_stretch"]["score"] == data["overall_score"] < 89
+    assert LINE not in _check(log).stdout
 
 
 def test_clean_session_prints_nothing_and_reports_its_end(tmp_path):
@@ -198,8 +268,11 @@ class _Off:
 
 def _logs(tmp_path):
     """Every fixture log, plus sessions that make many health detectors fire."""
-    logs = sorted(FIXTURES.glob("*.jsonl")) + sorted(FIXTURES.glob("*.db"))
-    out = [Path(shutil.copy(p, tmp_path / p.name)) for p in logs]
+    # The whole tree: Cline logs are recognised by their folders and siblings.
+    tree = Path(shutil.copytree(FIXTURES, tmp_path / "fixtures"))
+    out = sorted(p for p in tree.rglob("*") if p.suffix in (".jsonl", ".json", ".db"))
+    folders = {p.relative_to(tree).parts[0] for p in out if p.parent != tree}
+    assert folders == {"benign_sessions", "cline", "copilot_vscode"}
     edits = [("Edit", {"file_path": "/p/x.py", "old_string": f"a{i}", "new_string": f"b{i}"},
               "ok", False) for i in range(8)]
     skip = ("Edit", {"file_path": "/p/tests/test_x.py", "old_string": "def test_a():",
@@ -225,6 +298,10 @@ def test_everything_else_is_unchanged(tmp_path, monkeypatch, security):
             m.setattr(cli_mod, "WorstStretch", _Off)
             off = _check(log, *args), _check(log, "--json", *args)
         assert [r.exit_code for r in on] == [r.exit_code for r in off], log.name
+        assert [r.stderr for r in on] == [r.stderr for r in off], log.name
+        if log.name in NOT_LOGS:
+            assert on[0].exit_code and [r.stdout for r in on] == [r.stdout for r in off]
+            continue
         lines = on[0].stdout.splitlines(keepends=True)
         extra = [x for x in lines if LINE in x]
         seen += len(extra)
@@ -238,6 +315,13 @@ def test_everything_else_is_unchanged(tmp_path, monkeypatch, security):
     assert seen  # the sampler was really on
 
 
+def _supported(log):
+    try:
+        yield from parse_file(log)
+    except UnsupportedLogFormatError:
+        assert log.name in NOT_LOGS
+
+
 def test_view_gives_the_detectors_the_same_answers(tmp_path):
     """check_health() swallows exceptions, so a view missing something would
     silently switch a detector off: compare it at every action."""
@@ -245,10 +329,12 @@ def test_view_gives_the_detectors_the_same_answers(tmp_path):
     for log in _logs(tmp_path):
         buffer = ActionBuffer(max_size=40)  # small, so that it also rolls over
         plain, viewed = create_registry("health"), create_registry("health")
-        for action in parse_file(log):
+        for action in _supported(log):
             view = ws._View(buffer)
             for a, b in zip(plain.detectors, viewed.detectors):
                 want = a.check(buffer)
+                if want:  # the one difference: a sample is not priced
+                    want.tokens = want.cost_usd = None
                 got = b.check(view)  # not swallowed here
                 assert got == want, (log.name, a.name)
                 if want:
