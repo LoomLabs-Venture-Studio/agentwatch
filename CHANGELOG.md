@@ -120,6 +120,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `c2_beacon` is medium, not critical, for a poll of a local dev server with a plain
+  `gh pr`, `gh issue` or `gh run` call beside it: at risk, not compromised. A quoted heredoc
+  body is text. Any other `gh` command, a body from a file with credentials, a substitution
+  or a variable, and `gh` output that is piped or redirected on stay critical.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

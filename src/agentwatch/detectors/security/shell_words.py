@@ -1770,6 +1770,7 @@ def _lex(text: str) -> list[SpanStatement]:
 # ---------------------------------------------------------------------------
 
 _LEAD_WORDS = frozenset({"if", "then", "else", "!"})  # before a statement's program
+_GROUP_WORDS = _LEAD_WORDS | {"do", "while", "until", "elif", "{"}  # a `(` may follow
 # Redirections that write no file, longest first.
 _QUIET_REDIRECTIONS = ("&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1",
                        "1>&2", ">&2")
@@ -1804,7 +1805,39 @@ def runs_code(word: SpanWord, text: str) -> bool:
     return any(mark in raw for mark in ("`", "$(", "<(", ">("))
 
 
-def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
+def literal_text(word: SpanWord, text: str) -> bool:
+    """*word* is text as written: no `$` or backtick, one single-quoted
+    string, or a quoted heredoc printed by cat (`"$(cat <<'EOF' ... EOF)"`)."""
+    raw = text[word.start:word.end]
+    if not runs_code(word, text) and "$" not in raw:
+        return True
+    if raw[0] == raw[-1] == "'" and raw.count("'") == 2:
+        return True
+    at = text.find("$(", word.start, word.end)
+    try:
+        return at >= 0 and text[word.end - 1] == '"' and text[at - 1] in "\"=" \
+            and not any(c in text[word.start:at] for c in "`$<>") \
+            and _quoted_cat_heredoc(text, at, [raw.count("\n") + 2]) == word.end - 1
+    except _GiveUpError:
+        return False
+
+
+def without_quoted_heredoc(text: str, statement: SpanStatement) -> str:
+    """*text* with *statement*'s one heredoc blanked, opener to delimiter,
+    when it is quoted (`<<'EOF'`: plain text) and ends its line."""
+    if len(statement.heredocs) != 1 or not statement.words:
+        return text
+    h, opener = statement.heredocs[0], SpanWord(statement.words[-1].end)
+    raw = text[opener.start:h.start].strip()
+    if raw not in {f"<<{dash}{q}{h.delim}{q}" for dash in ("", "-") for q in "'\""}:
+        return text
+    opener.end, body = h.start - 1, SpanWord(h.start)
+    nl = text.find("\n", h.end)
+    body.end = len(text) if nl < 0 else nl
+    return blank_words(text, [opener, body])
+
+
+def gaps_of(text: str, statements: Sequence[SpanStatement]) -> list[str]:
     """Per statement, its text that is not a word (redirections, heredocs,
     the separators up to the next statement's first word)."""
     ends = [s.words[0].start if s.words else s.heredocs[0].start for s in statements[1:]]
@@ -1815,9 +1848,13 @@ def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
     ]
 
 
-def _defines(gaps: Sequence[str]) -> bool:
-    """A statement is a `name()` function's or a `name=(` array's start."""
-    return any(gap.lstrip().startswith("(") for gap in gaps)
+def _defines(statements: Sequence[SpanStatement], gaps: Sequence[str]) -> bool:
+    """A statement is a `name()` function's or a `name=(` array's start (a
+    `(` right after it; after `then` or `do` it is a subshell)."""
+    return any(
+        gap.replace("\\\n", "").lstrip(" \t").startswith("(")
+        and not (s.words and s.words[-1].text in _GROUP_WORDS)
+        for s, gap in zip(statements, gaps))
 
 
 def _name_filter(words: Sequence[SpanWord]) -> bool:
@@ -1839,9 +1876,9 @@ def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[Spa
     or a _name_filter. None when an `exec` may move the shell's own output, a
     function (or array) may be run elsewhere (`bash -c "$(f)"`), or the last
     word printed may be used again (`$_`, `${!x}`, a trap, a coprocess)."""
-    gaps = _gaps(text, statements)
+    gaps = gaps_of(text, statements)
     joined = text.replace("\\\n", "")
-    if _defines(gaps) or any(t in joined for t in ("$_", "${_", "${!")) or any(
+    if _defines(statements, gaps) or any(t in joined for t in ("$_", "${_", "${!")) or any(
             w.text in _CAPTURES for s in statements for w in s.words):
         return []
     out: list[SpanStatement] = []
@@ -1878,7 +1915,7 @@ def may_redefine(text: str, statements: Sequence[SpanStatement]) -> bool:
         (s.program() or (0, ""))[1] in _REDEFINERS
         or any(w.text == "PATH" or w.text.startswith(("PATH=", "PATH+=")) for w in s.words)
         for s in statements
-    ) or _defines(_gaps(text, statements))
+    ) or _defines(statements, gaps_of(text, statements))
 
 
 # Interpreters whose inline program (`-c`, `-e`, ...) or heredoc body is

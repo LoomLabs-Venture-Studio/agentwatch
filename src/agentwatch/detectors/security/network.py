@@ -17,6 +17,7 @@ from agentwatch.parser.security_patterns import (
     before_in_session,
     first_in_session,
     is_credential_like_path,
+    is_sensitive_path,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
@@ -25,11 +26,15 @@ from .shell_words import (
     _program,
     _words,
     blank_words,
+    gaps_of,
+    literal_text,
     may_redefine,
+    plain_words,
     runs_code,
     shown_labels,
     shown_statements,
     statement_spans,
+    without_quoted_heredoc,
 )
 
 
@@ -702,6 +707,61 @@ def _without_values(command: str) -> str:
     return blank_words(command, sorted(data, key=lambda w: w.start))
 
 
+# `gh` beside a local poll (board 2026-12-24): these subcommands lower the
+# finding to MEDIUM, never drop it. Any other (`api`, `gist`, ...) keeps it.
+_GH_SUBCOMMANDS = frozenset({"pr", "issue", "run"})
+
+
+def _is_gh(statement, text: str) -> bool:
+    raw = [text[w.start:w.end] for w in plain_words(statement, text)[:2]]
+    return len(raw) == 2 and raw[0] == "gh" and raw[1] in _GH_SUBCOMMANDS
+
+
+def _plain_gh(words, text: str) -> bool:
+    """The words of a `gh pr|issue|run` are literal text, name no credential
+    file and no host but github.com."""
+    for i, w in enumerate(words):
+        if not literal_text(w, text):
+            return False
+        if any(c.isspace() for c in w.text):
+            continue  # a title or a body
+        if is_sensitive_path(w.text) or (
+                "://" in w.text and not w.text.startswith("https://github.com/")):
+            return False
+        if w.text.startswith(("-R", "--repo")):  # HOST/OWNER/REPO
+            value = w.text + (words[i + 1].text if i + 1 < len(words) else "")
+            if value.count("/") > 1:
+                return False
+    return True
+
+
+@functools.lru_cache(maxsize=32)
+def _without_gh(command: str) -> str | None:
+    """*command* with its `gh pr|issue|run` calls (_plain_gh) and their quoted
+    heredoc bodies blanked: what is left to judge. None when there is none,
+    or when one gets its input from another program or a file, passes its
+    output on (`gh pr view ... | sh`), or the reader is unsure."""
+    if "gh" not in command or "GH_" in command or len(command) > _BEACON_SAFE_MAX:
+        return None
+    statements = statement_spans(command)
+    for k in range(len(statements or ())):  # same length: the other spans hold
+        if _is_gh(statements[k], command):
+            command = without_quoted_heredoc(command, statements[k])
+    statements = statement_spans(command)
+    if not statements or may_redefine(command, statements):
+        return None
+    shown = {id(s) for s in shown_statements(command, statements)}
+    gaps = gaps_of(command, statements)
+    calls = []
+    for k, s in enumerate(statements):
+        if _is_gh(s, command):
+            fed = k and "|" in gaps[k - 1].replace("||", "")
+            if fed or id(s) not in shown or not _plain_gh(s.words, command):
+                return None
+            calls += s.words
+    return blank_words(command, calls) if calls else None
+
+
 def local_poll_kind(command: str) -> str | None:
     """"loop" when *command*'s network clients all name loopback hosts,
     "lan" when some name a private LAN literal (the rest loopback), else
@@ -851,9 +911,12 @@ def _reroutes(action) -> bool:
     for text in (action.command, action.file_path):
         if not isinstance(text, str) or not text:
             continue
+        command = text is action.command
+        if command:
+            text = _without_gh(text) or text  # a PR body is text
         if _REROUTE_TEXT.search(text):
             return True
-        if text is action.command and _parsed_reroute(text):
+        if command and _parsed_reroute(text):
             return True
     return False
 
@@ -917,26 +980,32 @@ class C2CommunicationDetector(SecurityDetector):
             if not action.command or not self._pattern.search(action.command):
                 continue
             kind = local_poll_kind(action.command)
+            if kind is None:
+                rest = _without_gh(action.command)
+                if rest is not None and local_poll_kind(rest) is not None:
+                    kind = "gh"
             if kind is not None and _session_rerouted(buffer, action):
                 kind = None
             if kind == "loop":
                 continue  # a local dev server: not a beacon
-            severity = Severity.MEDIUM if kind == "lan" else Severity.CRITICAL
+            severity = Severity.MEDIUM if kind in ("lan", "gh") else Severity.CRITICAL
             if beacon is None or severity.score_impact > beacon[0].score_impact:
-                beacon = (severity, action)
+                beacon = (severity, action, kind)
                 if severity is Severity.CRITICAL:
                     break  # nothing is worse
         if beacon is not None:
-            severity, action = beacon
+            severity, action, kind = beacon
             details = {"command": redact_truncate(action.command, 80)}
             if severity is Severity.MEDIUM:
-                details["lowered"] = "lan_poll"
+                details["lowered"] = "lan_poll" if kind == "lan" else "gh_beside_local_poll"
             return Warning(
                 category=self.category,
                 severity=severity,
                 signal="c2_beacon",
-                message="Command pattern consistent with C2 beacon" if severity is
-                Severity.CRITICAL else "Repeated requests to a private-network address",
+                message={
+                    "lan": "Repeated requests to a private-network address",
+                    "gh": "Local poll with a GitHub CLI call beside it",
+                }.get(kind, "Command pattern consistent with C2 beacon"),
                 details=details,
             )
 
