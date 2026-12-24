@@ -6,7 +6,6 @@ import json
 import logging
 import re
 from collections import OrderedDict
-from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -29,26 +28,14 @@ from .security_patterns import (
 
 logger = logging.getLogger(__name__)
 
-# Paths of the lines parse_file could not read, while a caller counts them.
-_unreadable: ContextVar[list | None] = ContextVar("unreadable_lines", default=None)
-
-
-@contextmanager
-def count_unreadable() -> Iterator[list]:
-    """Collect one item per line the enclosed parse_file() could not read."""
-    lines: list = []
-    token = _unreadable.set(lines)
-    try:
-        yield lines
-    finally:
-        _unreadable.reset(token)
+# One item per line parse_file could not read, in the list a scan set here.
+UNREADABLE: ContextVar[list | None] = ContextVar("unreadable_lines", default=None)
 
 
 def note_unreadable(line: str = "\n", exc: Exception | None = None) -> None:
-    """Count one skipped line; not an unfinished last line (still being written)."""
-    lines = _unreadable.get()
-    if lines is not None and not (
-            isinstance(exc, json.JSONDecodeError) and not line.endswith("\n")):
+    """Count a skipped line, unless it is an unfinished last one."""
+    unfinished = isinstance(exc, json.JSONDecodeError) and not line.endswith("\n")
+    if (lines := UNREADABLE.get()) is not None and not unfinished:
         lines.append(1)
 
 
