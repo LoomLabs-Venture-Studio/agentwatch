@@ -43,6 +43,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
+from itertools import dropwhile
 
 from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
 
@@ -1760,6 +1761,123 @@ def _lex(text: str) -> list[SpanStatement]:
     if pending:
         raise _GiveUpError  # a heredoc opened on the last line holds no body
     return out
+
+
+# ---------------------------------------------------------------------------
+# Words proven to be only text (shown_labels), blanked so a detector can judge
+# the rest. Each helper answers only for what statement_spans reads; unsure is
+# "not only text".
+# ---------------------------------------------------------------------------
+
+_LEAD_WORDS = frozenset({"if", "then", "else", "!"})  # before a statement's program
+_GROUP_WORDS = _LEAD_WORDS | {"do", "while", "until", "elif", "{"}  # a `(` may follow
+# Redirections that write no file, longest first.
+_QUIET_REDIRECTIONS = ("&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1",
+                       "1>&2", ">&2")
+_NO_SEPARATORS = str.maketrans("", "", " \t\r\n;&()")
+_CAPTURES = frozenset({"exec", "function", "trap", "coproc"})
+_REDEFINERS = frozenset({"alias", "function", "source", ".", "eval", "enable", "hash"})
+
+
+def blank_words(text: str, words: Sequence[SpanWord]) -> str:
+    """*text* with *words* (in order) turned into spaces: same length."""
+    out: list[str] = []
+    pos = 0
+    for w in words:
+        out += [text[pos:w.start], " " * (w.end - w.start)]
+        pos = w.end
+    return "".join(out) + text[pos:]
+
+
+def plain_words(statement: SpanStatement, text: str) -> list[SpanWord]:
+    """*statement*'s words after `if` / `then` / `else` / `!`."""
+    return list(dropwhile(lambda w: text[w.start:w.end] in _LEAD_WORDS, statement.words))
+
+
+def runs_code(word: SpanWord, text: str) -> bool:
+    """*word* holds a command or process substitution."""
+    raw = text[word.start:word.end]
+    return any(mark in raw for mark in ("`", "$(", "<(", ">("))
+
+
+def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
+    """Per statement, its text that is not a word (redirections, heredocs,
+    the separators up to the next statement's first word)."""
+    ends = [s.words[0].start if s.words else s.heredocs[0].start for s in statements[1:]]
+    return [
+        " ".join(text[a.end:b] for a, b in zip(
+            s.words, [w.start for w in s.words[1:]] + [end])) if s.words else "<<"
+        for s, end in zip(statements, [*ends, len(text)])
+    ]
+
+
+def _defines(statements: Sequence[SpanStatement], gaps: Sequence[str]) -> bool:
+    """A statement is a `name()` function's or a `name=(` array's start (a
+    `(` right after it; after `then` or `do` it is a subshell)."""
+    return any(
+        gap.replace("\\\n", "").lstrip(" \t").startswith("(")
+        and not (s.words and s.words[-1].text in _GROUP_WORDS)
+        for s, gap in zip(statements, gaps))
+
+
+def name_filter(words: Sequence[str]) -> bool:
+    """`head`, `tail`, `wc` or `grep PATTERN` reading only its stdin, printing
+    it: no file operand, no long option, no `-f` / `-r`."""
+    prog, args = (words[0], words[1:]) if words else ("", ())
+    operands = [a for a in args if a[:1] != "-" and not a.isdigit()]
+    options = [a for a in args if a[:1] == "-"]
+    return (prog in ("head", "tail", "wc") and not operands
+            or prog == "grep" and len(operands) == 1) and not any(
+        c in "-frRdD" for o in options for c in o[1:])
+
+
+def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[SpanStatement]:
+    """The statements of *text* whose output reaches only the transcript.
+    Output flows forward (a group's, a loop's, a function's), so nothing from
+    the statement on may pipe or redirect it, but to /dev/null, a descriptor
+    or a name_filter. None when an `exec` may move the shell's own output, a
+    function (or array) may be run elsewhere (`bash -c "$(f)"`), or the last
+    word printed may be used again (`$_`, `${!x}`, a trap, a coprocess)."""
+    gaps = _gaps(text, statements)
+    joined = text.replace("\\\n", "")
+    if _defines(statements, gaps) or any(t in joined for t in ("$_", "${_", "${!")) or any(
+            w.text in _CAPTURES for s in statements for w in s.words):
+        return []
+    out: list[SpanStatement] = []
+    for k in range(len(statements) - 1, -1, -1):
+        gap = gaps[k].replace("\\\n", " ")
+        for quiet in _QUIET_REDIRECTIONS:
+            gap = gap.replace(quiet, " ")
+        gap = gap.replace("||", " ").replace("|&", "|").translate(_NO_SEPARATORS)
+        if gap and not (gap == "|" and k + 1 < len(statements)
+                        and name_filter([w.text for w in statements[k + 1].words])):
+            break
+        # `; > f echo x`: a redirection before the program is in the gap before.
+        before = gaps[k - 1] if k else text[:statements[0].words[0].start]
+        if not before[max(before.rfind(c) for c in ";|&\n()") + 1:].strip():
+            out.append(statements[k])
+    return out[::-1]
+
+
+def shown_labels(text: str, statements: Sequence[SpanStatement]) -> list[SpanWord]:
+    """The words `echo` prints to the transcript only (shown_statements):
+    text, not programs."""
+    out: list[SpanWord] = []
+    for s in shown_statements(text, statements):
+        words = plain_words(s, text)
+        if words and words[0].text == "echo":
+            out += [w for w in words[1:] if not runs_code(w, text)]
+    return out
+
+
+def may_redefine(text: str, statements: Sequence[SpanStatement]) -> bool:
+    """*text* may change what a program name runs: _REDEFINERS, a `name()`
+    function, a PATH assignment."""
+    return any(
+        (s.program() or (0, ""))[1] in _REDEFINERS
+        or any(w.text == "PATH" or w.text.startswith(("PATH=", "PATH+=")) for w in s.words)
+        for s in statements
+    ) or _defines(statements, _gaps(text, statements))
 
 
 # Interpreters whose inline program (`-c`, `-e`, ...) or heredoc body is
