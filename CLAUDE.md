@@ -776,11 +776,24 @@ src/agentwatch/
                        `revision` on any change (the dashboard's score cache
                        key); `history_len` counts a merged failure twice
                        (health warm-up gates); `total_*` tokens count once
-                       per message id, at its largest usage
+                       per message id, at its largest usage.
+                       Action.__post_init__ is the one type check for every
+                       parser: a wrongly typed command, path, host or message
+                       becomes text (never dropped), bad names -> None, bad
+                       numbers -> 0, so detectors can rely on the types
+    shapes.py            A path or command of any JSON shape as the one text
+                       detectors read: command_text() (argv quoting kept, one
+                       line per command), path_risk() (of several paths the
+                       riskiest stands for them)
     logs.py              JSONL parsers per agent log format (Claude Code,
                        Moltbot, Codex, Copilot, agy, Gemini), sensitive-path pattern matching,
                        parse_file() extension-based dispatch (.md -> aider,
-                       .vscdb -> cursor_source, else JSONL auto-detect)
+                       .vscdb -> cursor_source, else JSONL auto-detect).
+                       A line that can't be read is skipped and counted
+                       (UNREADABLE; `unreadable_lines` in check/security-scan
+                       --json, a stderr note, exit code unchanged). Cursor
+                       agent transcripts ({role, message: {...}}) are an
+                       unsupported format (exit 1)
                        ClaudeCodeParser keeps state across lines: a
                        `tool_result` is merged into its `tool_use` by
                        `tool_use_id` (`success`, `error_message`,
@@ -798,18 +811,19 @@ src/agentwatch/
                        edit-format coverage
     codex.py             Codex CLI rollout JSONL parsing (CodexParser,
                        call_id-based buffering, era detection) --
-                       fixture-verified only; genuine install confirmed
-                       reachable 2026-07-15 but no live session captured
-                       (no credentials -- see Known Issues).
-                       `_CONFIRMED_CODEX_TOOL_TYPES` maps 8 real tool names
-                       beyond `apply_patch` (`exec_command`, `write_stdin`,
-                       `shell_command`, `view_image`, `list_mcp_resources`,
-                       `list_mcp_resource_templates`, `read_mcp_resource`,
-                       `tool_search`), each cited to a codex-rs source
-                       file/line -- see Known Issues. Also pairs code-mode
-                       `custom_tool_call`/`custom_tool_call_output` (ChatGPT
-                       desktop app); code mode's `exec` tool is deliberately
-                       UNKNOWN (it runs a JS program that calls other tools)
+                       fixture-verified only (see Known Issues); tool and
+                       argument names cite codex-rs file/line. _COMMAND_ARGS:
+                       where a tool keeps its shell text (`exec_command` cmd,
+                       `write_stdin` chars, `unified_exec` input; others
+                       command). Also local_shell_call, list_dir, file://
+                       resources, and apply_patch paths (one per action, the
+                       riskiest; the patch stays in `command`). Action.cwd =
+                       the turn's cwd, None if the call ran elsewhere. Exit
+                       status from exec_command_end / patch_apply_end or
+                       item_completed. Code mode's `exec` is UNKNOWN (a JS
+                       program; its text is the command); its nested command,
+                       patch, MCP, dynamic and image calls come from
+                       item_completed records (_extract_code_mode_nested)
     copilot.py           Copilot CLI events.jsonl parsing (CopilotParser,
                        toolCallId-buffered like codex.py). Tokens from
                        session.usage_record, else session.shutdown totals
@@ -1100,8 +1114,14 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   turns (`NON_TOOL_ROLE_LABELS`).
 - **Codex CLI is not live-verified.** The format is checked against the
   `openai/codex` source and fixtures; no authenticated CLI session has been
-  captured. Not correlated: exec exit codes (`ExecCommandEnd` events). The
-  multi-agent tools (`spawn_agent`, ...) are unmapped on purpose.
+  captured. Until #339 commands run through `exec_command` (argument `cmd`)
+  were never scanned, and the fixtures hid it with invented argument names:
+  check field names against the agent's source. Gaps: legacy-history rollouts
+  hold no exit status; a code-mode script with no nested record (legacy
+  history, or any nested `write_stdin`) is judged on its script text only, so
+  `curl | bash` typed that way is missed; `write_stdin` pieces are read one by
+  one; an MCP `url` is not a network host; paths are not resolved against
+  `workdir`. The multi-agent tools (`spawn_agent`, ...) are unmapped on purpose.
   `CODEX_HOME` holds one root; its SQLite index is not read. The unscoped npm
   package `codex` is unrelated: the real one is `@openai/codex`.
 - **`ActionBuffer` is falsy when empty** (`__len__`, no `__bool__`): test
@@ -1110,8 +1130,7 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   one real code-mode thread. One bundled `codex.exe app-server` serves every
   thread; `ps`/`watch-all` show one entry per open rollout with a stable
   synthetic pid (#105, fixtures only), its folder from `session_meta.cwd`.
-  Gaps: `item_completed`/`CommandExecution` exit codes not correlated; a
-  `CODEX_HOME` set for AgentWatch but not the app points discovery at the
+  That check did not cover command scanning (#339). Gap: a `CODEX_HOME` set for AgentWatch but not the app points discovery at the
   wrong home. Out of scope: Chat/Work views, WSL mode, `.jsonl.zst` rollouts.
   Spec: `docs/superpowers/specs/2026-10-09-chatgpt-desktop-codex-design.md`.
 - **Claude Desktop Cowork: only host-loop sessions are visible.** Current
@@ -1191,6 +1210,13 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
 - #335: `indirect_injection` fires on ordinary docs ("you should see ...")
   and is blind on Claude Code reads (it looks at `raw`, the result is in
   `incoming_message`). Fixing only the blindness spreads the false alarm.
+- #338: `stats --all`/`--blocks` and `audit --all` crash on a line nested too
+  deeply; Cline, OpenCode/Kilo and Cursor stores on some malformed values.
+  Plural `paths` in MCP calls is not checked, and a field holding two risky
+  paths or hosts shows only the riskiest. An unsupported log exits 1, like
+  "at risk".
+- #340: a call that splits its command into `command` + `args` (common for MCP
+  shell tools) is judged on `command` alone: `cat` + `[".env"]` is secure.
 - **Linear regexes:** patterns on untrusted text use
   `_regex.compile_linear`. Without RE2 a match longer than the window (70 KB
   JWT, 20 KB email) is missed; `key_value_secret` takes ~2.6 s/MB either way.
