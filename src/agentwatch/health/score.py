@@ -618,16 +618,19 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     is floored at ``SECURITY_AT_RISK_FLOOR``.
 
     Not escalated: the same deduction, always floored at
-    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings (even CRITICAL) and low
-    compromise-class findings alone can make a session at risk, never
-    compromised. Finding severities themselves are never changed.
+    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings alone (even CRITICAL) can
+    make a session at risk, never compromised. Finding severities themselves
+    are never changed.
+
+    Only LOW findings: 100, secure (board, 2026-12). They are still listed.
+    Next to anything above LOW they deduct as usual.
 
     Returns:
         Score from 0-100 (100 = secure, 0 = compromised)
     """
     security_warnings = [w for w in warnings if w.is_security]
 
-    if not security_warnings:
+    if all(w.severity is Severity.LOW for w in security_warnings):  # or none
         return 100
 
     score = 100

@@ -352,6 +352,16 @@ def _security_tier(security_score: int, floor: int = 0) -> str:
 _TIER_SCORE = {"secure": 100, "at_risk": SECURITY_AT_RISK_FLOOR, "compromised": 0}
 
 
+def _low_only(warnings, tier: str) -> int:
+    """How many LOW security findings a secure verdict rests on: kept findings
+    that do not change it, but must not read as "nothing found"."""
+    return sum(1 for w in warnings if w.is_security) if tier == "secure" else 0
+
+
+def _low_note(n: int) -> str:
+    return f", {n} low finding{'' if n == 1 else 's'} listed below" if n else ""
+
+
 def _waste_line(waste: dict) -> str:
     """'Waste: ~$X on N findings (Y% of session cost)'; tokens when unpriced."""
     def pct(part: float, whole: float) -> str:
@@ -440,7 +450,8 @@ def print_health_report(
     # Overall score - use theme-aware colors
     theme = get_theme()
     if security_score is not None:
-        tier_score = _TIER_SCORE[_security_tier(security_score, security_floor)]
+        tier = _security_tier(security_score, security_floor)
+        tier_score = _TIER_SCORE[tier]
         tier_status = security_status_from_score(tier_score)
         click.echo(
             f"  {'Security:':20} {theme.emoji_for(tier_status)} "
@@ -449,6 +460,7 @@ def print_health_report(
                 fg=click_color(theme.color_for(tier_status)),
                 bold=True,
             )
+            + _low_note(_low_only(report.warnings, tier))
         )
     def score_line(label: str, rep) -> None:
         click.echo(
@@ -773,7 +785,12 @@ def check(
 
         # Extra security output
         if security and report.security_warnings:
-            print_security_alert(report.security_warnings, show_ids=True)
+            # The report above lists 10 warnings, worst first: LOW findings
+            # behind a secure verdict could be cut, so list them here.
+            cut = len(report.warnings) > 10
+            print_security_alert(
+                report.security_warnings, show_ids=True, include_lower=bool(
+                    cut and _low_only(warnings, _security_tier(security_score, floor))))
         if supp is not None:
             _print_suppressions(supp, outcome)
 
@@ -2178,6 +2195,7 @@ def security_scan(
         label = security_label_from_score(_TIER_SCORE[tier])
         click.echo(
             click.style(f"  {emoji} {label} ({security_score}%)", fg=color, bold=True)
+            + _low_note(_low_only(warnings, tier))
         )
 
         click.echo()

@@ -1016,6 +1016,8 @@ function statusParts(s, up) {
   // pending one is the last verdict until the new scan lands
   if (s.security && s.security.verdict) chips.prepend(pill(
     `${label(s.security.verdict)} \u00b7 ` + num(s.security.score) +
+    (s.security.verdict === "secure" && s.security.findings ?
+      ` \u00b7 ${plural(s.security.findings, "low finding")}` : "") +
     (s.security.pending ? " \u2026" : ""), securityTone(s.security.score, s.security.verdict)));
   return [box, chips];
 }

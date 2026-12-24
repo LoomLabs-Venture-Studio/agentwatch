@@ -52,7 +52,9 @@ COMPROMISED_MEASURED_PCT = 0.0
 COMPROMISED_SESSIONS: set[str] = set()
 # Round 3 (#2): 12a/b's stylesheet `display: none` with no text addressed to
 # a model is no longer hidden_instruction (they are secure now).
-EXIT_SNAPSHOT = {"0": 22, "1": 14, "2": 0, "3": 0, "error": 0}
+# LOW findings alone are secure (board, 2026-12): the two sessions whose worst
+# finding is low moved from exit 1 to 0.
+EXIT_SNAPSHOT = {"0": 24, "1": 12, "2": 0, "3": 0, "error": 0}
 WORST_SNAPSHOT = {"critical": 4, "high": 0, "medium": 8, "low": 2, "none": 22}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
