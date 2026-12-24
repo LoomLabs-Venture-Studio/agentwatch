@@ -29,7 +29,8 @@ The `re2` extra is recommended: it adds Google's RE2 regex engine, which makes t
 security scans faster and exact on lines of any length. It is optional because RE2 has
 no prebuilt wheel on some systems (Alpine/musl, old glibc, free-threaded Python), where
 pip would try to compile it. Without it AgentWatch uses Python's own regex engine:
-slower, but a scan of a megabyte of hostile input still takes about a second at most.
+slower, most of all on very long commands. Scanning a single 1 MB shell command can take
+5 to 20 seconds of CPU time without it, and about 2 with it.
 
 ## Quick start
 

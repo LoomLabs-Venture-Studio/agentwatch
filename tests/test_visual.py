@@ -481,7 +481,7 @@ def test_pause_stops_timer_reloads_only():
 
 def test_cards_show_no_team_or_raw_ids_up_front():
     cards = _fn("cards")
-    assert "team_name" not in cards  # "claude-code:zaid" stays out of the card
+    assert "team_name" not in cards  # "claude-code:alex" stays out of the card
     assert "agentName(a.agent_type)" in cards and "folder(a.project" in cards
     assert '"Process details"' in cards  # pid, cpu, memory, path behind a disclosure
 
@@ -535,7 +535,7 @@ def test_js_human_labels(run_js):
                   ) == ["At risk", "Productive", "Smooth sailing", "Unknown"]
     assert run_js('[agentName("claude-code"), agentName("copilot-vscode"), agentName("new-bot")]'
                   ) == ["Claude Code", "Copilot VS Code", "New Bot"]
-    assert run_js('[folder("zaid", "/home/zaid"), folder("app", "/home/zaid/app"), '
+    assert run_js('[folder("alex", "/home/alex"), folder("app", "/home/alex/app"), '
                   'folder("x", "C:\\\\Users\\\\x"), folder("", null)]'
                   ) == ["~", "app", "~", "No project"]
     assert run_js('[uptime("01:53:59"), uptime("2-03:04:05"), uptime("04:10"), uptime("00:09")]'
