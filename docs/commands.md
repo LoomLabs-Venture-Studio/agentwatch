@@ -558,6 +558,7 @@ a JSON object: the scores and `status` are `null` and `error` says why.
 | Key | What it is |
 | --- | --- |
 | `health_score`, `health_status` | The health score and status, as `check` without `--security` gives them. Its exit code part: 0 at 60+, 1 at 40 to 59, 2 below 40 |
+| `status` | The status of `overall_score`, or a worse one when the verdict is worse: the lowest label when compromised, no better than the second lowest when at risk |
 | `security_score` | The security score, 0 to 100 |
 | `security_verdict` | `secure`, `at_risk` or `compromised`: exit 0, 1 or 2. It can be `at_risk` with a score of 100 while a suppressed finding still counts |
 | `combined_score` | The health and security categories weighed together (the `Combined:` line). The same as `overall_score`, which keeps this meaning with `--security` |

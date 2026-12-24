@@ -713,6 +713,7 @@ def check(
         output["ledger_summary"] = ledger_summary
         if security:
             output.update(_score_fields(health, security_score, floor, report))
+            output["status"] = _worse_status(report.status, output["security_verdict"])
         if supp is not None:
             output["warnings"] = _finding_dicts(all_warnings, hidden)
             output["suppressions"] = _suppressions_json(supp, outcome)
@@ -760,6 +761,16 @@ def check(
 def _health_exit_code(score: int) -> int:
     """`check`'s exit code for a health score: 2 below 40, 1 below 60, else 0."""
     return 2 if score < 40 else 1 if score < 60 else 0
+
+
+def _worse_status(status: str, verdict: str) -> str:
+    """`check --security --json`'s `status`: *status*, or the theme label of
+    the security *verdict* when that is worse. The label's exit code is the
+    verdict's: compromised = level_3 (2), at risk = level_2 (1)."""
+    theme = get_theme()
+    levels = [theme.level_0, theme.level_1, theme.level_2, theme.level_3]
+    floor = {"secure": 0, "at_risk": 2, "compromised": 3}[verdict]
+    return levels[max(levels.index(status), floor)]
 
 
 def _score_fields(health, security_score: int | None, floor: int, combined) -> dict:
