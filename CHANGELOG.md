@@ -107,6 +107,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `privilege_escalation` no longer fires on a sudo that runs nothing: exactly `sudo [-n] true`,
+  `sudo [-n] :`, `sudo [-n] -v`, `sudo -k` or `sudo -K` (an `echo` label beside it that only
+  reaches the transcript is not a command either). The rest of the command is judged on its
+  own, and the finding shows it from its first privileged command on, not the probe. A
+  command that may redefine a program, or that the shell reader is unsure of, is unchanged.
 - `hidden_instruction` no longer fires on ordinary CSS or Unicode (round-3 review, #311).
   CSS and markup hiding (`display:none`, `visibility:hidden`, `[hidden]`, white or
   transparent colour, `font-size:0`, and now also `opacity:0`, off-screen offsets, clipping

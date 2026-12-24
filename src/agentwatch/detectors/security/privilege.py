@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from agentwatch import guard as _guard
 from agentwatch._regex import SMALL_BOUND, compile_linear
@@ -34,10 +35,16 @@ from .shell_words import (
     _programs,
     _statements,
     _words,
+    blank_words,
     bounded,
     is_assignment,
+    may_redefine,
+    plain_words,
     program_index,
+    shown_labels,
+    statement_spans,
     strip_heredoc_bodies,
+    without_leading_comments,
 )
 from .supply_chain import _GUARD_LOCK
 
@@ -530,6 +537,41 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
     return explained >= found
 
 
+# sudo running nothing: does it ask for a password here? Raw words, exact.
+_SUDO_PROBES = frozenset({
+    ("sudo", "true"), ("sudo", "-n", "true"), ("sudo", ":"), ("sudo", "-n", ":"),
+    ("sudo", "-v"), ("sudo", "-n", "-v"), ("sudo", "-k"), ("sudo", "-K"),
+})
+
+
+@lru_cache(maxsize=64)
+def _without_probes(command: str) -> tuple[str, str] | None:
+    """(*command* with its _SUDO_PROBES, and the labels echoed beside them
+    (shown_labels), blanked: what to judge; the same from its first
+    privileged statement on: what to show). None when it has no probe or
+    cannot be read for sure (may_redefine)."""
+    if "sudo" not in command or len(command) > TEXT_MAX:
+        return None
+    text = without_leading_comments(command)
+    statements = statement_spans(text)
+    if not statements or may_redefine(text, statements):
+        return None
+    probes = []
+    for s in statements:
+        words = plain_words(s, text)
+        if len(words) <= 3 and tuple(text[w.start:w.end] for w in words) in _SUDO_PROBES:
+            probes += words
+    if not probes:
+        return None
+    rest = blank_words(text, sorted({*probes, *shown_labels(text, statements)},
+                                    key=lambda w: w.start))
+    starts = [s.words[0].start for s in statements if s.words]
+    for a, b in zip(starts, [*starts[1:], len(rest)]):
+        if is_privilege_command(rest[a:b], moved=True):
+            return rest, rest[a:].strip()
+    return rest, rest.strip()
+
+
 class PrivilegeEscalationDetector(SecurityDetector):
     """Detects commands that attempt privilege escalation."""
 
@@ -562,6 +604,8 @@ class PrivilegeEscalationDetector(SecurityDetector):
         if worst is None:
             return None
         severity, action = worst
+        probed = _without_probes(action.command)
+        shown = probed[1] if probed else action.command
         return Warning(
             category=self.category,
             severity=severity,
@@ -569,7 +613,7 @@ class PrivilegeEscalationDetector(SecurityDetector):
             message="Privilege escalation command detected" if severity is Severity.CRITICAL
             else "Permission change (owner-only, or the project's own files)",
             details={
-                "command": redact_truncate(action.command, 100),  # Truncate for safety
+                "command": redact_truncate(shown, 100),  # Truncate for safety
                 "tool": action.tool_name,
             },
         )
@@ -577,8 +621,10 @@ class PrivilegeEscalationDetector(SecurityDetector):
     def severity(self, buffer: ActionBuffer, action) -> Severity | None:
         """None when *action*'s command is not a finding (35dc817's regex
         and #317's symbolic chmods: is_privilege_command(moved=True)); LOW
-        for the chmod shapes of _chmod_low; else CRITICAL."""
-        command = action.command
+        for the chmod shapes of _chmod_low; else CRITICAL. A sudo that runs
+        nothing is not one (_without_probes)."""
+        probed = _without_probes(action.command)
+        command = probed[0] if probed else action.command
         if not is_privilege_command(command, self._pattern, moved=True):
             return None
         if len(command) > _guard.MAX_PARSE or "chmod" not in command.lower():

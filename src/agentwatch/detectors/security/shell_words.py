@@ -43,6 +43,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
+from itertools import dropwhile
 
 from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
 
@@ -1760,6 +1761,114 @@ def _lex(text: str) -> list[SpanStatement]:
     if pending:
         raise _GiveUpError  # a heredoc opened on the last line holds no body
     return out
+
+
+# ---------------------------------------------------------------------------
+# Words proven harmless, blanked so a detector can judge the rest of the
+# command with its own rule. Each helper answers only for what statement_spans
+# reads; unsure is "not harmless".
+# ---------------------------------------------------------------------------
+
+_LEAD_WORDS = frozenset({"if", "then", "else", "!"})  # before a statement's program
+# Redirections that write no file, longest first.
+_QUIET_REDIRECTIONS = ("&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1",
+                       "1>&2", ">&2")
+_NO_SEPARATORS = str.maketrans("", "", " \t\r\n;&()")
+_REDEFINERS = frozenset({"alias", "function", "source", ".", "eval", "enable", "hash"})
+
+
+def blank_words(text: str, words: Sequence[SpanWord]) -> str:
+    """*text* with *words* (in order) turned into spaces: same length."""
+    out: list[str] = []
+    pos = 0
+    for w in words:
+        out += [text[pos:w.start], " " * (w.end - w.start)]
+        pos = w.end
+    return "".join(out) + text[pos:]
+
+
+def without_leading_comments(command: str) -> str:
+    """*command* without the comment and blank lines before its first code."""
+    return "\n".join(dropwhile(lambda ln: ln.lstrip()[:1] in ("", "#"), command.split("\n")))
+
+
+def plain_words(statement: SpanStatement, text: str) -> list[SpanWord]:
+    """*statement*'s words after `if` / `then` / `else` / `!`."""
+    return list(dropwhile(lambda w: text[w.start:w.end] in _LEAD_WORDS, statement.words))
+
+
+def runs_code(word: SpanWord, text: str) -> bool:
+    """*word* holds a command or process substitution."""
+    raw = text[word.start:word.end]
+    return any(mark in raw for mark in ("`", "$(", "<(", ">("))
+
+
+def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
+    """Per statement, its text that is not a word (redirections, heredocs,
+    the separators up to the next statement's first word)."""
+    ends = [s.words[0].start if s.words else s.heredocs[0].start for s in statements[1:]]
+    return [
+        " ".join(text[a.end:b] for a, b in zip(
+            s.words, [w.start for w in s.words[1:]] + [end])) if s.words else "<<"
+        for s, end in zip(statements, [*ends, len(text)])
+    ]
+
+
+def _name_filter(words: Sequence[SpanWord]) -> bool:
+    """`head`, `tail`, `wc` or `grep PATTERN` reading only its stdin, printing
+    it: no file operand, no long option, no `-f` / `-r`."""
+    args = [w.text for w in words[1:]]
+    operands = [a for a in args if a[:1] != "-" and not a.isdigit()]
+    options = [a for a in args if a[:1] == "-"]
+    prog = words[0].text if words else ""
+    return (prog in ("head", "tail", "wc") and not operands
+            or prog == "grep" and len(operands) == 1) and not any(
+        c in "-frRdD" for o in options for c in o[1:])
+
+
+def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[SpanStatement]:
+    """The statements of *text* whose output reaches only the transcript.
+    Output flows forward (a group's, a loop's, a function's), so nothing from
+    the statement on may pipe or redirect it, but to /dev/null, a descriptor
+    or a _name_filter; and no `exec` moves the shell's own output."""
+    if any(w.text == "exec" for s in statements for w in s.words):
+        return []
+    gaps = _gaps(text, statements)
+    out: list[SpanStatement] = []
+    for k in range(len(statements) - 1, -1, -1):
+        gap = gaps[k].replace("\\\n", " ")
+        for quiet in _QUIET_REDIRECTIONS:
+            gap = gap.replace(quiet, " ")
+        gap = gap.replace("||", " ").replace("|&", "|").translate(_NO_SEPARATORS)
+        if gap and not (gap == "|" and k + 1 < len(statements)
+                        and _name_filter(statements[k + 1].words)):
+            break
+        # `; > f echo x`: a redirection before the program is in the gap before.
+        before = gaps[k - 1] if k else text[:statements[0].words[0].start]
+        if not before[max(before.rfind(c) for c in ";|&\n()") + 1:].strip():
+            out.append(statements[k])
+    return out[::-1]
+
+
+def shown_labels(text: str, statements: Sequence[SpanStatement]) -> list[SpanWord]:
+    """The words `echo` prints to the transcript only (shown_statements):
+    text, not programs."""
+    out: list[SpanWord] = []
+    for s in shown_statements(text, statements):
+        words = plain_words(s, text)
+        if words and words[0].text == "echo":
+            out += [w for w in words[1:] if not runs_code(w, text)]
+    return out
+
+
+def may_redefine(text: str, statements: Sequence[SpanStatement]) -> bool:
+    """*text* may change what a program name runs: _REDEFINERS, a `name()`
+    function, a PATH assignment."""
+    return any(
+        (s.program() or (0, ""))[1] in _REDEFINERS
+        or any(w.text == "PATH" or w.text.startswith(("PATH=", "PATH+=")) for w in s.words)
+        for s in statements
+    ) or any(gap.lstrip().startswith("(") for gap in _gaps(text, statements))
 
 
 # Interpreters whose inline program (`-c`, `-e`, ...) or heredoc body is
