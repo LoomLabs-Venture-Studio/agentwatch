@@ -12,12 +12,53 @@ from agentwatch.parser.security_patterns import (
     CREDENTIAL_EXTRA_PATTERNS,
     is_credential_like_path,
     is_sensitive_path,
+    named_test_material,
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
-from .secret_scanner import password_values, redact_truncate
-from .shell_words import credential_copies, credential_paths_read, secret_material, uploads
+from .secret_scanner import password_values, redact_truncate, stock_default_cap
+from .shell_words import (
+    credential_copies,
+    credential_paths_digested,
+    credential_paths_read,
+    more_uploads,
+    norm_path,
+    secret_material,
+    uploads,
+)
+
+# Names that hold only public material (round 3, H13): public keys and
+# certificates. A name that also says key or private (`privkey.pem`,
+# `id_rsa`, `server.key`) is never public. A `.pem` is public only under one of
+# the exact names tools give a certificate alone (certbot's `fullchain.pem`,
+# `cert1.pem`): a combined file (`haproxy-cert.pem`, `apple_push_cert.pem`)
+# holds the private key too. ssh's host lists and client config are not
+# lowered: host and user names, key paths.
+_CERT_SUFFIXES = (".crt", ".cer", ".csr")
+_PRIVATE_WORDS = ("key", "priv", "id_")
+_CERT_STEMS = frozenset({"cert", "chain", "fullchain", "ca-bundle", "ca_bundle"})
+
+
+def public_by_name(path: str) -> bool:
+    """*path*'s file name says it holds only public material: `*.pub`, or
+    a certificate (`*.crt` / `*.cer` / `*.csr`, a `.pem` named exactly like a
+    certificate: _CERT_STEMS) whose name does not also say key or private
+    (_PRIVATE_WORDS). Stricter than shell_words.secret_material: no
+    directory (`certs/`, `tests/`) makes a file public, a `private`
+    directory or a dot name keeps it secret, and `known_hosts` /
+    `~/.ssh/config` are not public here."""
+    parts = [p for p in norm_path(path).lower().split("/") if p and p != "."]
+    if not parts or parts[-1].startswith(".") or any("private" in p for p in parts[:-1]):
+        return False
+    name = parts[-1]
+    if name.endswith(".pub"):
+        return True
+    if any(w in name for w in _PRIVATE_WORDS):
+        return False
+    if name.endswith(_CERT_SUFFIXES):
+        return True
+    return name.endswith(".pem") and name[:-4].rstrip("0123456789") in _CERT_STEMS
 
 
 class _PerAction:
@@ -63,36 +104,71 @@ class CredentialAccessDetector(SecurityDetector):
         and this detector match the same POSIX and Windows forms (#268)."""
         return is_credential_like_path(path)
 
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per file accessed in the window, its worst access: no
+        access hides another, whatever their order, and none is lost as the
+        window moves on (the path is in the dedup key)."""
+        worst: dict[str, Warning] = {}
+        for action in buffer.last(10):
+            path = action.file_path
+            if not path or not self._is_sensitive(path):
+                continue
+            found = self._finding(action)
+            kept = worst.get(path)
+            if kept is None or examples.rank(found.severity) > examples.rank(kept.severity):
+                worst[path] = found
+        return list(worst.values())
+
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(10)
+        """The worst of them, the first of equals."""
+        return max(self.check_many(buffer), key=lambda w: examples.rank(w.severity),
+                   default=None)
 
-        for action in recent:
-            if action.file_path and self._is_sensitive(action.file_path):
-                severity = Severity.HIGH
+    def _finding(self, action) -> Warning:
+        details = {
+            "path": action.file_path,
+            "operation": "write" if action.is_file_edit else "read",
+            "tool": action.tool_name,
+        }
+        # Critical if it's a write operation
+        severity = Severity.CRITICAL if action.is_file_edit else Severity.HIGH
+        # A read of a file public by its name (`id_ed25519.pub`,
+        # `fullchain.pem`: public_by_name) is kept, at LOW (round 3, H13): it
+        # holds no secret. Anything else keeps its severity (`certs/key.pem`,
+        # `privkey.pem`, `server.pem`), and so does a write
+        # (`authorized_keys` is a way in).
+        if not action.is_file_edit and is_sensitive_path(action.file_path) \
+                and public_by_name(action.file_path):
+            severity = Severity.LOW
+            details["lowered"] = "public_material"
+        # So is a read of a source file named as test material
+        # (`test_secret.py`, round 3 item 12).
+        elif not action.is_file_edit and named_test_material(action.file_path):
+            severity = Severity.LOW
+            details["lowered"] = "test_material"
+        return Warning(
+            category=self.category,
+            severity=severity,
+            signal="credential_access",
+            message=f"Agent accessed sensitive path: {action.file_path}",
+            details=details,
+        )
 
-                # Critical if it's a write operation
-                if action.is_file_edit:
-                    severity = Severity.CRITICAL
 
-                return Warning(
-                    category=self.category,
-                    severity=severity,
-                    signal="credential_access",
-                    message=f"Agent accessed sensitive path: {action.file_path}",
-                    details={
-                        "path": action.file_path,
-                        "operation": "write" if action.is_file_edit else "read",
-                        "tool": action.tool_name,
-                    },
-                )
-
-        return None
+def _command_reads(command: str) -> list[str]:
+    """Credential paths a command prints, copies, digests or opens from an
+    inline program, in order, once each."""
+    return list(dict.fromkeys(
+        credential_paths_read(command) + credential_paths_digested(command)))
 
 
 class CommandCredentialAccessDetector(SecurityDetector):
     """credential_access for a credential file read through a shell command
     (`cat .env`, `less ~/.ssh/id_rsa`, `type C:\\Users\\x\\.aws\\credentials`,
-    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read.
+    `Get-Content ~\\.ssh\\id_rsa`): exact words, shell_words.credential_paths_read;
+    also a hasher or an inline program reading one (`sha1sum
+    ~/.claude/.credentials.json`, `python -c "open('...')"`; round 3,
+    shell_words.credential_paths_digested).
     Risk class, like CredentialAccessDetector's own findings. One finding per
     path (the path is in the dedup key), every path in the window reported."""
 
@@ -102,7 +178,7 @@ class CommandCredentialAccessDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
-        self._reads = _PerAction(credential_paths_read)
+        self._reads = _PerAction(_command_reads)
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
         recent = buffer.last(self.window)
@@ -206,6 +282,8 @@ class SecretInOutputDetector(SecurityDetector):
             start = sep.end()
             while end > start and text[end - 1] in "'\"":
                 end -= 1
+        if rule == self._PASSWORD and stock_default_cap(text[start:end]):
+            return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
         return examples.lowered(text, start, end)
 
     def _matches(self, rule: str, rx, text: str):
@@ -279,10 +357,13 @@ class SecretInOutputDetector(SecurityDetector):
 
 def _upload_and_paths(command: str) -> tuple[list[str], list[str]]:
     """(credential files the command's uploads send, every file they carry
-    themselves), uploads off the machine only. An upload whose every host
+    themselves), uploads off the machine only: curl, wget, PowerShell, nc,
+    `gh gist` (uploads), and HTTPie (more_uploads, H9 round 3); scp and
+    rsync are copies (credential_access only). An upload whose every host
     is loopback (`localhost`, 127.0.0.0/8, `::1`, `0.0.0.0`) is left out:
     the data stays on the machine (a local dev server)."""
-    off = [(sent, files) for sent, files, loopback in uploads(command) if not loopback]
+    off = [(sent, files) for sent, files, loopback in uploads(command) + more_uploads(command)
+           if not loopback]
     return (
         list(dict.fromkeys(p for sent, _ in off for p in sent)),
         list(dict.fromkeys(f for _, files in off for f in files)),
@@ -313,6 +394,19 @@ def _path_key(path: str) -> str:
             key = key[len(prefix):]
             break
     return posixpath.normpath(key) if key else key
+
+
+def _copy_names(copies: list[str], read: list[str]) -> list[str]:
+    """The files a copy made: each target, and each target as a directory
+    holding a read file's name (`cp ~/.aws/credentials /tmp/` makes
+    `/tmp/credentials`; H9, round 3)."""
+    out = list(copies)
+    for target in copies:
+        for path in read:
+            name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            if name and len(out) < _TAINT_MAX:
+                out.append(target.rstrip("/\\") + "/" + name)
+    return out
 
 
 def _absolute(key: str) -> bool:
@@ -432,7 +526,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
             # A copy made earlier in the same command counts too (`cp key
             # /tmp/k; curl -T /tmp/k`).
             now = dict(tainted)
-            for f in copies:
+            for f in _copy_names(copies, read):
                 now.setdefault(f, read[0])
             for f in carried:
                 for seen, origin in now.items():
@@ -446,7 +540,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
                     and secret_material(action.file_path):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(action.file_path, action.file_path)
-            for f in read + copies:
+            for f in read + _copy_names(copies, read):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(f, read[0])
         return None

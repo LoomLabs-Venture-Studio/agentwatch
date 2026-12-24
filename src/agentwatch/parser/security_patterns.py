@@ -247,12 +247,18 @@ _SUBJECT_WORDS = frozenset({
     "rotate", "generator", "generate", "manager", "handler", "handlers", "input", "field",
     "strength", "middleware", "schema", "schemas", "checker",
 })
+# Words that say it is test material (round 3, item 12: `_qa_secret_cases.py`):
+# still credential-like, but a Read of it is a low finding (named_test_material).
+_TEST_WORDS = frozenset({
+    "case", "cases", "test", "tests", "fixture", "fixtures", "sample", "samples", "example",
+    "examples", "mock",
+})
 _NAME_WORDS = compile_linear(r"[A-Z]?[a-z0-9]+|[A-Z]+")
 
 
-def _code_file(path: str) -> bool:
+def _code_file(path: str, words: frozenset[str] = _SUBJECT_WORDS) -> bool:
     """*path* is a source-code file whose credential word names its subject
-    (see above): skip the extra word patterns for it."""
+    (see above, *words*): skip the extra word patterns for it."""
     norm = path.replace("\\", "/")
     name = norm.rsplit("/", 1)[-1]
     ext = name.rpartition(".")[2].lower()
@@ -264,7 +270,14 @@ def _code_file(path: str) -> bool:
             name[len(stem):]):
         return False  # a credential word outside the name's first part
     rest = CREDENTIAL_EXTRA_PATTERN.sub(" ", stem)
-    return any(w.lower() in _SUBJECT_WORDS for w in _NAME_WORDS.findall(rest))
+    return any(w.lower() in words for w in _NAME_WORDS.findall(rest))
+
+
+def named_test_material(path: str) -> bool:
+    """*path* is credential-like only by a word in a source file's name that
+    also says test material (`test_secret.py`, `aws_secrets_sample.py`)."""
+    return _code_file(path, _TEST_WORDS) and not is_sensitive_path(path) \
+        and not _named_credential(path)
 
 
 def is_credential_like_path(path: str | None, *, code_files: bool = False) -> bool:
