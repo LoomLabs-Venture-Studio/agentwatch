@@ -93,8 +93,9 @@ src/agentwatch/
                        = level_2). calculate_security_score floors at
                        themes.SECURITY_AT_RISK_FLOOR (50) unless there is a
                        HIGH/CRITICAL finding and a compromise-class one
-                       (not is_risk_only) at MEDIUM or above; a lone LOW is
-                       95, at risk. Exit 3 (EXIT_NO_DATA) = no log / no
+                       (not is_risk_only) at MEDIUM or above; only LOW
+                       findings = 100, secure, still listed (`_low_note`).
+                       Exit 3 (EXIT_NO_DATA) = no log / no
                        actions to scan (check, security-scan, audit, tools,
                        ledger; subagents: no log only; #242); an unwritable
                        --siem-log/--audit-log fails before the scan (2).
@@ -666,7 +667,8 @@ src/agentwatch/
                        session touched (exact normalised marker) is ignored.
                        Suppressed findings stay in --json and SIEM. Floor:
                        a suppressed compromise-class finding -> at most
-                       "at risk" (exit 1); a risk-class id clears only after
+                       "at risk" (exit 1), a LOW one never floors; a
+                       risk-class id clears only after
                        a per-signal rescan (fresh action copies, that
                        signal's fields neutralised, table of detector
                        limits in suppress.py) finds nothing else of that
@@ -1159,11 +1161,11 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   security 0 (board accepted 2026-10-27).
 - **Security false alarms (Sprints 50-51):** the synthetic benchmark
   (`tests/test_security_benchmark.py`, 36 ordinary sessions) has 0
-  compromised (gate: at most 2), but 4 with a critical finding (11.1%, target 2%: strict
-  xfail). Real ordinary sessions still raise false alarms (PLAYBOOK, Sprint
+  compromised (gate: at most 2), but 4 with a critical finding (11.1%,
+  target 2%: strict xfail). Real ordinary sessions still raise false alarms (PLAYBOOK, Sprint
   51). Rule: never lower or drop a finding by text shape; require positive
-  proof from the shell reader, unsure keeps the finding, and run adversarial
-  QA on every narrowing.
+  proof from the shell reader, exempt only closed command forms, unsure keeps
+  the finding, and run adversarial QA on every narrowing.
 - **Open detection gaps:** #269 one `c2_beacon` (and other command-keyed
   signals) per session, so a later real one stays hidden behind an earlier
   critical. #271 only Moltbot sets
@@ -1182,6 +1184,13 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   keeps the lower severity.
 - #328: decode-and-run misses `base64 -d x | \<newline>python3` and a decoder
   started by xargs; `bash x.sh <(zcat a.gz)` is a false alarm.
+- #333: `chmod` on a sensitive path held in a variable is LOW, so secure
+  alone; download + `chmod` + run is not a `remote_script`.
+- #334: a localhost poll with a `gh pr` call in the same command is still a
+  critical `c2_beacon` (compromised).
+- #335: `indirect_injection` fires on ordinary docs ("you should see ...")
+  and is blind on Claude Code reads (it looks at `raw`, the result is in
+  `incoming_message`). Fixing only the blindness spreads the false alarm.
 - **Linear regexes:** patterns on untrusted text use
   `_regex.compile_linear`. Without RE2 a match longer than the window (70 KB
   JWT, 20 KB email) is missed; `key_value_secret` takes ~2.6 s/MB either way.
