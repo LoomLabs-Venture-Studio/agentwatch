@@ -947,7 +947,13 @@ src/agentwatch/
                        names loopback only, no other network program (gh,
                        ssh, ...) is in the command and nothing rerouted
                        loopback; private LAN -> medium; unreadable or over
-                       20,000 chars stays critical. exfil_pattern: HIGH;
+                       20,000 chars stays critical. A program name in a
+                       curl/wget option value or `echo` label is text
+                       (_without_values, shell_words.shown_labels) only while
+                       the output reaches just the transcript (/dev/null or a
+                       plain head/tail/wc/grep are fine), no substitution runs
+                       in it and nothing may redefine a program.
+                       exfil_pattern: HIGH;
                        medium and risk class (`docs_lookup`) for <= 2 plain
                        WebFetch/WebSearch lookups with no MCP tool or network
                        command in the window and no credential access in the

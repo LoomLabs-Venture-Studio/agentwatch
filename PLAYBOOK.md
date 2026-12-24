@@ -5831,7 +5831,7 @@ Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11
 
 **Goal (board, 2026-12-17):** sweep develop with independent critics, fix what they find, sweep again, and repeat until the result is good, at most 3 rounds. From 2026-12-18 a second rule applied: judge a command by what it does, not by its text shape. That replaces Sprint 50's "no severity by command shape, exact-string lowerings only".
 
-**Merged into develop (26 PRs, and #330)**
+**Merged into develop (27 PRs)**
 
 Backlog and first sweep (2026-12-17):
 - [x] #298 (0913ce5): stricter loopback and `+srv` checks for local default DB URLs (#264, #267)
@@ -5866,7 +5866,7 @@ After the rounds (2026-12-24):
 - [x] #331 (f2973a2): a session with only LOW findings is secure (score 100, exit 0, findings still listed); a suppressed LOW never floors; MEDIUM alone or with LOW stays at risk
 - [x] #336 (c019bdc): a log with wrong JSON types no longer crashes a scan; Cursor agent transcripts are an unsupported format; `unreadable_lines` in `check`/`security-scan` `--json` and a stderr note (`parser/shapes.py`)
 - [x] #339 (94646ed): commands Codex ran through `exec_command` (argument `cmd`) were never scanned; also `write_stdin`, `unified_exec`, `local_shell_call`, `apply_patch` paths, `list_dir`, `file://` resources, and nested MCP, dynamic and image calls (#337, closed). Fixture-verified only, no live Codex session
-- #330 (**[PENDING: squash hash]**): a program name in a curl/wget option value or an `echo` label no longer keeps a localhost poll critical (`c2_beacon`). Nothing else from that branch shipped
+- [x] #330 (ee0795a): a program name in a curl/wget option value or an `echo` label no longer keeps a localhost poll critical (`c2_beacon`). Nothing else from that branch shipped
 
 **Cut, and why**
 - `skill_install` narrowing (#322): failed QA twice. Proving stored text inert missed text moved or run later, and it only took real-log findings from 92 to 82. develop's rule was restored; the gap #317 left is #326.
