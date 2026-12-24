@@ -99,6 +99,8 @@ def _file_key(a) -> str:
     ...), a short hash of the tool input: 31 javascript_tool calls with 19
     different scripts are not a loop."""
     target = a.file_path or a.command
+    if a.command and "*** Begin Patch" in a.command:
+        target = a.command  # a patch (Codex): different patches to one file are work
     if not target and a.raw.get("input") is not None:
         # ponytail: only parsers whose raw holds the input dict (Claude Code,
         # Cline) get the hash; others still key on the tool name alone.

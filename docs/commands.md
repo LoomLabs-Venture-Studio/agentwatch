@@ -575,6 +575,8 @@ says so in one line and the report and exit code stay the same.
 Add `--json` to get a machine-readable report alongside the exit code. When
 there's nothing to scan, `check --json` and `security-scan --json` still print
 a JSON object: the scores and `status` are `null` and `error` says why.
+`unreadable_lines` counts log lines that could not be read and were not scanned;
+the text output says so on stderr. They don't change the exit code.
 
 `check --security --json` also has the scores behind its exit code:
 
