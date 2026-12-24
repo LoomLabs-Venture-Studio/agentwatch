@@ -135,6 +135,13 @@ numbers refer to the GitHub repository.
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and
   `tools --calls` targets are shown as they are, secret masks (`…`) included.
+- **Commands Codex ran through its `exec_command` tool were not scanned.** Codex sends
+  them as `cmd`; agentwatch read `command`, so a session that ran `sudo rm -rf /etc` was
+  reported secure. Also scanned now: text typed into a running shell (`write_stdin`),
+  older Codex shell calls (`unified_exec`, `local_shell_call`), the files an `apply_patch`
+  touches, `list_dir` and `file://` resource paths, and MCP, dynamic and image calls made
+  inside a code-mode script. Different Codex commands no longer count as one repeated
+  step. Rescan old Codex sessions: `history sync` does not re-read unchanged logs.
 - `check --security` no longer lists empty details (`file_path: None`).
 - `report --agent` for an agent that is never recorded in the history (Aider,
   Claude Desktop, Cursor, Kilo Code, OpenCode) says so instead of suggesting

@@ -119,13 +119,18 @@ against a live Codex CLI install" note above).
 from __future__ import annotations
 
 import json
+import ntpath
+import posixpath
+import re
 import shlex
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 from .logs import _redact_truncate, classify_tool
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
+from .security_patterns import is_credential_like_path
 
 # Boundary between the "mid" and "new" (>=0.44) Codex rollout schema eras,
 # per codex-trace's README (three confirmed eras: new >=0.44, mid, oldest
@@ -142,6 +147,7 @@ class _FunctionCall:
     name: str
     file_path: str | None
     command: str | None
+    workdir: str | None = None  # as sent: absolute, or relative to the turn's cwd
 
 
 @dataclass
@@ -189,6 +195,67 @@ def _argv_command(cmd: list) -> str:
         if posix or (prog in _WINDOWS_SHELLS and flag in _WINDOWS_SCRIPT_FLAGS):
             return shlex.join(argv)
     return " ".join(argv)
+
+
+# Where a tool keeps the shell text it runs, when that is not ``command``.
+# openai/codex @ c38deaad74 (2026-12-24), codex-rs/core/src/tools/handlers/:
+#   exec_command: ``cmd`` (unified_exec.rs L71-72 ``ExecCommandArgs { cmd }``;
+#     required in shell_spec.rs L107). A ``command`` sent with it is ignored.
+#   write_stdin: ``chars`` (unified_exec/write_stdin.rs L27-29), typed into a
+#     shell exec_command started.
+# rust-v0.44.0, codex-rs/core/src/openai_tools.rs L184-222: unified_exec ran
+# ``input``, an argv. shell / shell_command (gone from current source, still in
+# older rollouts) keep ``command``: rust-v0.80.0 core/src/tools/spec.rs L262, L326.
+_COMMAND_ARGS = {"exec_command": "cmd", "write_stdin": "chars", "unified_exec": "input"}
+
+_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
+_ABSOLUTE = re.compile(r"[/~\\]|[A-Za-z]:|\.\.")
+
+
+def _patch_path(patch: str | None) -> str | None:
+    """The one file an ``apply_patch`` text stands for (apply-patch/src/parser.rs
+    L39-42 markers): a credential-like path first, then one outside the
+    project, else the first. The whole patch stays in ``command``."""
+    return max(_PATCH_FILE.findall(patch or ""), default=None, key=lambda p: (
+        is_credential_like_path(p), _ABSOLUTE.match(p) is not None))
+
+
+def _uri_to_path(uri: Any) -> str | None:
+    """The path of a ``file://`` URI (``PathUri``, a resource uri), else None."""
+    if not isinstance(uri, str) or not uri.lower().startswith("file://"):
+        return None
+    path = unquote(uri[7:])
+    path = path if path.startswith("/") else path[path.find("/"):] if "/" in path else ""
+    return (path[1:] if re.match(r"/[A-Za-z]:", path) else path) or None
+
+
+def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
+    """(file path, command) from a tool call's arguments."""
+    patch = "apply_patch" in name.lower()
+    # read_file / list_dir: rust-v0.80.0 core/src/tools/spec.rs L534, L632.
+    path = (args.get("path") or args.get("file") or args.get("file_path")
+            or args.get("dir_path") or _uri_to_path(args.get("uri")))  # read_mcp_resource
+    key = _COMMAND_ARGS.get(name.lower())
+    if key is None:  # an MCP tool may use either name
+        key = "input" if patch else "command" if args.get("command") else "cmd"
+    cmd = args.get(key)
+    command = _argv_command(cmd) if isinstance(cmd, list) else cmd
+    command = command if isinstance(command, str) and command else None
+    return path or (_patch_path(command) if patch else None), command
+
+
+def _resolve(base: str | None, workdir: str | None) -> str | None:
+    """*workdir* against the turn's cwd *base*."""
+    if not isinstance(workdir, str) or not workdir:
+        return base
+    if _ABSOLUTE.match(workdir) and not workdir.startswith(".."):
+        return workdir
+    if base is None:
+        return None
+    mod = ntpath if re.match(r"[A-Za-z]:|\\\\", base) else posixpath
+    return mod.normpath(mod.join(base, workdir))
+
+
 _OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output")
 
 
@@ -371,28 +438,35 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
     over-branching ahead of confirmed need would just be guessing twice.
     """
     del era  # reserved for future per-era divergence, see docstring
-    if not isinstance(payload, dict) or payload.get("type") not in _CALL_TYPES:
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("type") == "local_shell_call":
+        # models.rs L1210-1219 (persisted: rollout/src/policy.rs L101); action
+        # is ``exec { command: Vec<String>, working_directory }`` (L2208-2216).
+        action = payload.get("action")
+        action = action if isinstance(action, dict) else {}
+        return _FunctionCall(payload.get("call_id") or payload.get("id"), "local_shell", None,
+                             _args_target("shell", action)[1], action.get("working_directory"))
+    if payload.get("type") not in _CALL_TYPES:
         return None
 
     call_id = payload.get("call_id") or payload.get("id")
     name = payload.get("name") or "unknown"
 
     args = _coerce_json(payload.get("arguments"))
-    file_path = None
-    command = None
+    file_path = command = workdir = None
     if payload["type"] == "custom_tool_call":
         # Freeform tool: ``input`` is one raw string (models.rs
         # ``CustomToolCall { input: String }``), kept whole as the command.
         command = payload.get("input") if isinstance(payload.get("input"), str) else None
+        if "apply_patch" in name.lower():
+            file_path = _patch_path(command)
     elif isinstance(args, dict):
-        file_path = args.get("path") or args.get("file") or args.get("file_path")
-        cmd = args.get("command")
-        if isinstance(cmd, list):
-            command = _argv_command(cmd)
-        elif isinstance(cmd, str):
-            command = cmd
+        file_path, command = _args_target(name, args)
+        workdir = args.get("workdir")
 
-    return _FunctionCall(call_id=call_id, name=name, file_path=file_path, command=command)
+    return _FunctionCall(call_id=call_id, name=name, file_path=file_path, command=command,
+                         workdir=workdir)
 
 
 def _extract_function_call_output(payload: dict, era: str) -> _FunctionCallOutput | None:
@@ -536,8 +610,13 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
       rollouts drop both (policy.rs L235-248), so nothing can be recovered
       there without parsing the script, which this deliberately does not do.
 
-    Only these two item types are surfaced; their ``type`` is used verbatim
-    as ``tool_name`` since the nested tool's own name is not on the item.
+    ``type`` is used verbatim as ``tool_name`` for these two, since the nested
+    tool's own name is not on the item. Also surfaced, with their own names
+    (openai/codex @ c38deaad74, ``protocol/src/items.rs``): ``McpToolCall``
+    (L587-597 ``tool``, ``arguments``), ``DynamicToolCall`` (L422-428, same)
+    and ``ImageView`` (L518-524 ``path``, a ``file://`` ``PathUri``). A nested
+    ``write_stdin`` leaves no item (``TerminalInteraction`` is not persisted,
+    ``rollout/src/policy.rs`` L226); its text is only in the ``exec`` script.
     """
     if not isinstance(payload, dict) or payload.get("type") != "item_completed":
         return []
@@ -547,10 +626,11 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
     kind = item.get("type")
     status = item.get("status")
 
-    def action(tool_type: ToolType, success: bool, error: str | None, **kw) -> Action:
+    def action(tool_type: ToolType, success: bool, error: str | None, name: str = kind,
+               **kw) -> Action:
         return Action(
             timestamp=_parse_codex_timestamp(entry),
-            tool_name=kind,
+            tool_name=name,
             tool_type=tool_type,
             success=success,
             error_message=error,
@@ -570,7 +650,8 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
         })
         cmd = item.get("command")
         command = _argv_command(cmd) if isinstance(cmd, list) else None
-        return [action(ToolType.BASH, not result.is_error, result.error_text, command=command)]
+        return [action(ToolType.BASH, not result.is_error, result.error_text, command=command,
+                       cwd=_uri_to_path(item.get("cwd")) or item.get("cwd"))]
     if kind == "FileChange":
         failed = status in ("failed", "declined")
         stderr = (_error_text(item.get("stderr")) or "").strip()
@@ -578,6 +659,17 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
         changes = item.get("changes")
         paths = list(changes) if isinstance(changes, dict) and changes else [None]
         return [action(ToolType.EDIT, not failed, error or None, file_path=p) for p in paths]
+    if kind in ("McpToolCall", "DynamicToolCall"):
+        name = str(item.get("tool") or kind)
+        args = item.get("arguments")
+        path, command = _args_target(name, args) if isinstance(args, dict) else (None, None)
+        failed = status == "failed"
+        error = _redact_truncate(_error_text(item.get("error")) or "", 200) if failed else ""
+        return [action(classify_codex_tool(name), not failed, error or None, name,
+                       file_path=path, command=command)]
+    if kind == "ImageView":
+        return [action(ToolType.READ, True, None, "view_image",
+                       file_path=_uri_to_path(item.get("path")) or item.get("path"))]
     return []
 
 
@@ -725,6 +817,7 @@ class CodexParser:
         self.session_id = session_id
         self._pending: dict[str, _PendingCall] = {}
         self._era: str | None = None  # set on first line seen
+        self._cwd: str | None = None  # session_meta's, then each turn_context's
 
     def parse_line(self, entry: dict) -> list[Action]:
         if self._era is None:
@@ -732,6 +825,10 @@ class CodexParser:
 
         line_type = entry.get("type")
         payload = entry.get("payload", entry)  # era-dependent unwrap
+
+        if line_type in ("session_meta", "turn_context") and isinstance(payload, dict):
+            cwd = payload.get("cwd")
+            self._cwd = cwd if isinstance(cwd, str) and cwd else self._cwd
 
         if line_type == "session_meta":
             if isinstance(payload, dict):
@@ -756,6 +853,7 @@ class CodexParser:
                 tokens_out=0,
                 cost_usd=0.0,  # Codex is subscription-billed, no per-call cost field
                 session_id=self.session_id,
+                cwd=_resolve(self._cwd, call.workdir),
                 raw=entry,
             )
             if not call.call_id:
