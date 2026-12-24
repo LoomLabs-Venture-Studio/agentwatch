@@ -133,8 +133,11 @@ numbers refer to the GitHub repository.
 
 - `check`, `security-scan` and `watch` no longer crash on a Cursor agent transcript
   (`--log` on its JSONL). Like `tools` and `ledger`, which scanned it as a Moltbot
-  log, they now say it is an unsupported log format. In a supported log, a line with
-  values of the wrong JSON type no longer stops the scan.
+  log, they now say it is an unsupported log format. In a supported log, values of the
+  wrong JSON type no longer stop the scan: a path, host, command or message inside a
+  list or object is still checked. Lines that can't be read are skipped, and `check` and
+  `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
+  verdict and exit code don't change.
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and

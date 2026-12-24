@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .logs import _redact_truncate
+from .logs import _redact_truncate, note_unreadable
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -82,7 +82,9 @@ def replay(path: Path) -> dict | None:
             for line in f:
                 try:
                     entry = json.loads(line)
-                except (ValueError, RecursionError):  # as logs._parse_jsonl
+                except (ValueError, RecursionError) as exc:  # as logs._parse_jsonl
+                    if line.strip():
+                        note_unreadable(line, exc)
                     continue
                 if not isinstance(entry, dict):
                     continue

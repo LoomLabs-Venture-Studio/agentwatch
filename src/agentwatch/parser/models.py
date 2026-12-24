@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -11,7 +12,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 from agentwatch.cc_stats import usage_cost_usd
 
@@ -19,6 +20,7 @@ from .security_patterns import (
     is_credential_like_path,
     is_injection_like,
     is_privilege_command,
+    named_test_material,
 )
 
 
@@ -98,20 +100,65 @@ def is_tool_call(action: "Action") -> bool:
 
 # Action fields by type: a log can hold any JSON value where these belong.
 _CONTENT_FIELDS = ("command", "error_message", "incoming_message", "outgoing_data")
-_NAME_FIELDS = ("file_path", "network_host", "skill_name", "session_id", "cwd", "model",
-                "message_id")
+_NAME_FIELDS = ("session_id", "cwd", "model", "message_id")
 _NUMBER_FIELDS = ("tokens_in", "tokens_out", "duration_ms", "cost_usd", "cache_creation_tokens",
                   "cache_read_tokens", "context_window", "cache_creation_1h_tokens")
 
 
 def _content_text(value: Any) -> str | None:
     """Wrongly typed content as text, so detectors still read it: an argv list
-    joined, anything else as JSON. Empty values are None."""
+    joined, text blocks by their text, anything else as JSON. Empty is None."""
     if not value:
         return None
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return " ".join(value)
+    if isinstance(value, list):
+        if all(isinstance(v, str) for v in value):
+            return " ".join(value)
+        return "\n".join(
+            v if isinstance(v, str)
+            else v["text"] if isinstance(v, dict) and set(v) <= {"type", "text"}
+            and isinstance(v.get("text"), str)
+            else json.dumps(v, ensure_ascii=False, default=str)
+            for v in value)
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string in a JSON value, in order (dict keys left out)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
+
+
+def _one_of(value: Any, risk: Callable[[str], int]) -> str | None:
+    """The one string kept for a field whose value has another shape: the
+    riskiest string in it (*risk* above 0, the first of equals), else a list's
+    first string, else the value as text."""
+    found = _strings(value)
+    worst = max(found, key=risk, default=None)
+    if worst is not None and risk(worst):
+        return worst
+    if isinstance(value, list) and found and isinstance(value[0], str):
+        return value[0] or None
+    return _content_text(value)
+
+
+def _path_risk(path: str) -> int:
+    """2 a secret's path, 1 one public or test material by name, else 0."""
+    from agentwatch.detectors.security.credentials import public_by_name
+
+    if not is_credential_like_path(path):
+        return 0
+    return 1 if public_by_name(path) or named_test_material(path) else 2
+
+
+def host_text(value: Any) -> str | None:
+    """A host value of any shape as one host; a suspicious one wins."""
+    from agentwatch.detectors.security.network import NetworkAnomalyDetector
+
+    bad = re.compile("|".join(NetworkAnomalyDetector.SUSPICIOUS_HOSTS), re.IGNORECASE)
+    return _one_of(value, lambda h: int(bad.search(h) is not None))
 
 
 @dataclass
@@ -176,6 +223,12 @@ class Action:
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
                 setattr(self, name, _content_text(value))
+        if self.file_path is not None and not isinstance(self.file_path, str):
+            self.file_path = _one_of(self.file_path, _path_risk)
+        if self.network_host is not None and not isinstance(self.network_host, str):
+            self.network_host = host_text(self.network_host)
+        if self.skill_name is not None and not isinstance(self.skill_name, str):
+            self.skill_name = _one_of(self.skill_name, lambda _: 0)
         for name in _NAME_FIELDS:
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):

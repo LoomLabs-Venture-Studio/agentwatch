@@ -6,12 +6,14 @@ import json
 import logging
 import re
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
-from .models import CONTEXT_WINDOW_1M, Action, ToolType
+from .models import CONTEXT_WINDOW_1M, Action, ToolType, _strings, host_text
 
 # Sensitive path patterns for security detection -- moved to
 # `security_patterns.py` (Sprint 14) so `parser.models.ActionBuffer.add()`'s
@@ -26,6 +28,28 @@ from .security_patterns import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Paths of the lines parse_file could not read, while a caller counts them.
+_unreadable: ContextVar[list | None] = ContextVar("unreadable_lines", default=None)
+
+
+@contextmanager
+def count_unreadable() -> Iterator[list]:
+    """Collect one item per line the enclosed parse_file() could not read."""
+    lines: list = []
+    token = _unreadable.set(lines)
+    try:
+        yield lines
+    finally:
+        _unreadable.reset(token)
+
+
+def note_unreadable(line: str = "\n", exc: Exception | None = None) -> None:
+    """Count one skipped line; not an unfinished last line (still being written)."""
+    lines = _unreadable.get()
+    if lines is not None and not (
+            isinstance(exc, json.JSONDecodeError) and not line.endswith("\n")):
+        lines.append(1)
 
 
 def __getattr__(name: str):
@@ -352,6 +376,7 @@ def _parse_claude_code(
         return None
 
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -387,6 +412,8 @@ def url_hostname(url: Any) -> str | None:
     Never the full URL: query strings carry tokens, and network_host is
     displayed and exported verbatim (issue #24).
     """
+    if isinstance(url, (list, dict)):  # not text: still never lose a host
+        return host_text([h for u in _strings(url) if (h := url_hostname(u))])
     if not isinstance(url, str):
         return None
     try:
@@ -505,6 +532,7 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
             raw=entry,
         )
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -545,7 +573,9 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
         if isinstance(tool_input, dict):
             host = tool_input.get("host")
             if not (isinstance(host, str) and host.strip()):  # non-text/blank: use the URL
-                host = url_hostname(tool_input.get("url"))
+                # first; a host inside a list or dict still counts if suspicious
+                host = host_text([*_strings(url_hostname(tool_input.get("url"))),
+                                  *(h for h in _strings(host) if h.strip())])
             network_host = host
             port = tool_input.get("port")
             if isinstance(port, int) and not isinstance(port, bool):
@@ -586,6 +616,7 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             raw=entry,
         )
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -729,12 +760,9 @@ def detect_log_format(first_entry: dict) -> str:
         return "moltbot"
     if "tool_call" in first_entry and isinstance(first_entry.get("tool_call"), dict):
         return "moltbot"
-    # A role alone is Moltbot only with plain text beside it: Cursor's agent
-    # transcripts ({role, message: {content: [...]}}) are not a format we parse.
-    if "role" in first_entry and all(
-        isinstance(first_entry.get(k), (str, type(None)))
-        for k in ("role", "content", "text", "message")
-    ):
+    # Not Cursor's agent transcripts ({role, message: {content: [...]}}), a
+    # format we don't parse. Any other role line is read, whatever its content.
+    if "role" in first_entry and not isinstance(first_entry.get("message"), dict):
         return "moltbot"
 
     # Codex indicators — a "type" value from the known RolloutLine event
@@ -855,6 +883,7 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
             # As LogWatcher: a malformed line is skipped, the rest is still
             # read. Only the type is logged (lines can hold secrets).
             logger.debug("Skipping unparseable line in %s (%s)", path, type(exc).__name__)
+            note_unreadable()
             return []
         if not isinstance(result, list):
             result = [result] if result else []
@@ -865,15 +894,16 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
     # tail never raises on a line that may still be half written.
     has_text = has_json = False
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if not line:
                 continue
             has_text = True
 
             try:
                 entry = json.loads(line)
-            except (ValueError, RecursionError):  # also: too deep, or a huge number
+            except (ValueError, RecursionError) as exc:  # also: too deep, or a huge number
+                note_unreadable(raw_line, exc)
                 continue
             has_json = True
             if not isinstance(entry, dict):
