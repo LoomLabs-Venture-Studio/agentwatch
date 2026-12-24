@@ -10,7 +10,7 @@ from itertools import islice
 from agentwatch.parser.models import ActionBuffer, is_tool_call
 
 from ..base import Category, Detector, Severity, Warning
-from ..security.secret_scanner import redact_secrets, redact_truncate
+from ..security.secret_scanner import redact_repeated, redact_truncate
 from .fake_green import _args as _tool_args
 
 # Cap for details["last_command"]. Every display slices to <= 100 chars; 200
@@ -203,16 +203,21 @@ class LoopDetector(Detector):
                 # the length so a huge heredoc isn't regex-scanned every tick.
                 last_cmd = redact_truncate(last_cmd, _LAST_COMMAND_MAX_CHARS)
             # Claude Code reports a failure as a separate tool_result action,
-            # linked to its call by tool_use_id.
-            failures = {
-                a.raw.get("tool_use_id"): a.error_message
-                for a in buffer.actions
-                if a.tool_name == "tool_result" and a.error_message and a.raw.get("tool_use_id")
-            }
-            errors = (a.error_message or failures.get(a.raw.get("id")) for a in reversed(matching))
-            last_err = next((e for e in errors if e), None)
+            # linked to its call by tool_use_id. Looked up only when the last
+            # repeat has no error of its own.
+            last_err = matching[-1].error_message
+            if not last_err:
+                failures = {
+                    a.raw.get("tool_use_id"): a.error_message
+                    for a in buffer.actions
+                    if a.tool_name == "tool_result" and a.error_message and a.raw.get("tool_use_id")
+                }
+                errors = (
+                    a.error_message or failures.get(a.raw.get("id")) for a in reversed(matching)
+                )
+                last_err = next((e for e in errors if e), None)
             if last_err:
-                last_err = redact_secrets(last_err)
+                last_err = redact_repeated(last_err)
 
             detail_line = ""
             if last_cmd:

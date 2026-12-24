@@ -125,6 +125,26 @@ categories together. The exit code uses the health score and the verdict, so
 adding `--security` never turns a failing health check into a pass (see
 [Use in CI](#use-in-ci)).
 
+The health score describes the end of the session. `check` also finds the one
+stretch with the lowest health score. If that stretch had a high or critical
+health finding that is gone by the end, or a worse status, one more line says
+where: `Worst stretch: ... at action 412 of 1,300: loop`. `--json` always has it as `worst_stretch`: the lowest
+`score` seen, its `status`, the `action` (counted from 1) and `timestamp` it was seen
+at, and the `signals` behind it (`signal`, `severity`, `message`). When the end is the
+worst point, it describes the end. It is null when there is nothing to scan. It never
+changes the score or the exit code.
+
+No `Worst stretch` line does not prove the session went well throughout:
+
+- Only the single worst stretch is kept. A loop in the middle is not mentioned if
+  something scoring lower happened elsewhere, for example a run of errors at the end.
+- The checks run every 4 actions (less often in sessions over 40,000 actions), so a
+  problem that lasts fewer can be missed. Three failures in a row are checked at once,
+  up to 2,000 times per session.
+- `test_tampering`, `context_rot` and `rediscovery` run less often, up to 28
+  actions apart (more in sessions over 40,000 actions), unless something else is already
+  going wrong, so one of these that clears sooner can be missed.
+
 ### security-scan
 
 Runs only the security checks on one session and prints a verdict: secure, at

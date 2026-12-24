@@ -93,15 +93,10 @@ class ErrorBlindnessDetector(Detector):
         recent = buffer.last(self.window, activity=True)
 
         # Collect and normalize errors
-        errors = []
-        failed = []
-        for action in recent:
-            if not action.success and action.error_message:
-                errors.append(self._normalize_error(action.error_message))
-                failed.append(action)
-
-        if not errors:
-            return None
+        failed = [a for a in recent if not a.success and a.error_message]
+        if len(failed) < max(self.threshold, 1):
+            return None  # too few to repeat: skip the redaction below
+        errors = [self._normalize_error(a.error_message) for a in failed]
 
         # Count repeated errors
         error_counts = Counter(errors)

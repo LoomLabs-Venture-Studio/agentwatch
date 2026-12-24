@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -26,6 +27,7 @@ from agentwatch.discovery import (
 )
 from agentwatch.health import calculate_health, calculate_security_score
 from agentwatch.health.score import calculate_efficiency
+from agentwatch.health.worst_stretch import WorstStretch, tells_more
 from agentwatch.llm import (
     DEFAULT_OLLAMA_MODEL,
     MAX_WARNINGS_TO_ASSESS,
@@ -367,6 +369,24 @@ def _waste_line(waste: dict) -> str:
     return f"  Waste: {amount} on {n} finding{'s' if n != 1 else ''}{share}"
 
 
+def _worst_stretch_line(worst: dict, stats) -> str:
+    """'Worst stretch: STUCK (35%) at action 120 of 900 (<time> UTC): loop, thrash'.
+    Signal names only: a finding's message may not be plain ASCII."""
+    theme = get_theme()
+    when = ""
+    if worst["timestamp"]:
+        when = f" ({datetime.fromisoformat(worst['timestamp']):%Y-%m-%d %H:%M} UTC)"
+    total = f" of {stats.activity_count:,}" if stats is not None else ""
+    names = [s["signal"] for s in worst["signals"]]
+    more = f" +{len(names) - 3} more" if len(names) > 3 else ""
+    return (
+        f"  {'Worst stretch:':20} {theme.emoji_for(worst['status'])} "
+        + click.style(f"{worst['status'].upper()} ({worst['score']}%)",
+                      fg=click_color(theme.color_for(worst["status"])), bold=True)
+        + f" at action {worst['action']:,}{total}{when}: {', '.join(names[:3])}{more}"
+    )
+
+
 def _rule(char: str = "═", width: int = 50) -> str:
     """A horizontal line: `═` (`=`) or `─` (`-`) under the ascii theme."""
     return ascii_safe(char, "-" if char == "─" else "=") * width
@@ -388,6 +408,7 @@ def print_health_report(
     show_ids: bool = False,
     security_floor: int = 0,
     health_report=None,
+    worst_stretch: dict | None = None,
 ) -> None:
     """Print a formatted health report to stdout.
 
@@ -400,7 +421,9 @@ def print_health_report(
     `stats` (a `SessionStats`, optional) surfaces `peak_context_tokens` --
     the high-water mark of any single action's context size, which survives
     compaction and so is a more durable signal than the current window fill.
-    Purely informational: not folded into `report.overall_score`.
+    Purely informational: not folded into `report.overall_score`. So is
+    *worst_stretch* (WorstStretch.result()): one line, only when it says
+    something the end score does not.
     """
     click.echo()
     click.echo(_rule())
@@ -443,6 +466,8 @@ def print_health_report(
         # The health and security categories weighed together (JSON
         # `overall_score`); informational: the exit code uses Health.
         score_line("Combined:", report)
+    if worst_stretch and tells_more(worst_stretch, health_report or report):
+        click.echo(_worst_stretch_line(worst_stretch, stats))
     click.echo()
 
     # Category breakdown
@@ -663,9 +688,11 @@ def check(
     registry = create_registry(mode=mode)
     buffer = ActionBuffer()
     actions: list = []  # the same parse pass, kept for the ledger summary
+    worst = WorstStretch()  # informational: watches the stream, never scored
     try:
         warnings = registry.scan(
-            _kept(parse_file(log, analytics_log=analytics_log), actions), buffer)
+            worst.watch(_kept(parse_file(log, analytics_log=analytics_log), actions), buffer),
+            buffer)
     except (UnsupportedLogFormatError, LogUnreadableError) as e:
         click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
@@ -691,6 +718,7 @@ def check(
     # exit code's health part, with or without --security.
     health = calculate_health(warnings) if security else report
     security_score = calculate_security_score(warnings) if security else None
+    worst_stretch = worst.result(health, buffer)
     # Informational, like the TUI's efficiency bar: not part of the exit code.
     efficiency = calculate_efficiency(warnings, buffer)
 
@@ -709,7 +737,8 @@ def check(
         )
 
     if json_output:
-        output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment)
+        output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment,
+                             worst_stretch=worst_stretch)
         output["ledger_summary"] = ledger_summary
         if security:
             output.update(_score_fields(health, security_score, floor, report))
@@ -728,6 +757,7 @@ def check(
             show_ids=security,
             security_floor=floor,
             health_report=health if security else None,
+            worst_stretch=worst_stretch,
         )
 
         # Extra security output
@@ -967,13 +997,16 @@ def _print_posture_advisory(log: Path) -> None:
     click.echo()
 
 
-def _check_json(report, efficiency, warnings, buffer, note, goal_alignment=None) -> dict:
-    """`check --json` payload (also served by `agentwatch visual`)."""
+def _check_json(report, efficiency, warnings, buffer, note, goal_alignment=None,
+                worst_stretch: dict | None = None) -> dict:
+    """`check --json` payload (also served by `agentwatch visual`).
+    *worst_stretch* is WorstStretch.result(), null when there is no data."""
     output = report.to_dict()
     output["session_fallback"] = note
     output["efficiency"] = efficiency.to_dict()
     output["goal_alignment"] = goal_alignment.to_dict() if goal_alignment else None
     output["waste"] = _waste(warnings, buffer.stats)
+    output["worst_stretch"] = worst_stretch
     return output
 
 

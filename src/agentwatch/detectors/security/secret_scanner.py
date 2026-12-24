@@ -908,6 +908,12 @@ def _redact_window(window: str) -> str:
     return redact_secrets(window)
 
 
+def redact_repeated(text: str) -> str:
+    """``redact_secrets`` for text a detector sees again on the next pass:
+    memoized, unless it is too long to keep in the cache."""
+    return _redact_window(text) if len(text) <= 4096 else redact_secrets(text)
+
+
 # ---------------------------------------------------------------------------
 # SecretLeakScanner
 # ---------------------------------------------------------------------------
