@@ -285,6 +285,16 @@ def test_rescan_unmasks_a_different_finding_of_each_mapped_signal(signal):
     assert out.floor_reasons()["ambiguous_id"] == 0
 
 
+def test_suppressing_a_file_covers_its_other_spellings():
+    acts = [_act(ToolType.READ, tool_name="Read", file_path=p) for p in ("/p//.env", "/p/./.env")]
+    found = [w for w in _scan_actions(acts) if w.signal == "credential_access"]
+    entry = suppress.Entry("user", "r", id=suppress.finding_id(found[0]))
+    out = suppress.resolve(suppress.Suppressions(entries=[entry]), _scan_actions(acts),
+                           acts, _scan_actions)
+    assert not [w for w in out.kept if w.signal == "credential_access"]
+    assert out.floor_reasons()["ambiguous_id"] == 0
+
+
 def test_every_mapped_signal_is_a_detector_signal():
     import re
 

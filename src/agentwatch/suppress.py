@@ -81,7 +81,8 @@ ID_PORT_KEYS = ("port", "network_port")
 # signal not listed here (its finding is not tied to one action: counts,
 # lists, chains, secrets, observed endpoints) floors when suppressed by id.
 # Sources: "command", "file_path", "network_host", "network_port",
-# "skill_name", and "path_or_command" (sensitive_directory reads
+# "skill_name", "lexical_path" (credential_access: the file_path with `//`,
+# `/./` and `x/..` resolved), and "path_or_command" (sensitive_directory reads
 # file_path or command).
 _CMD = ("command",)
 _NET = ("network_host", "network_port")
@@ -95,7 +96,7 @@ SIGNAL_FIELDS: dict[str, tuple[tuple[tuple[str, str, int | None], ...], tuple[st
     "skill_install": ((("command", "command", 80),), _CMD),
     "malicious_skill": ((("skill", "skill_name", None), ("command", "command", 80)), _CMD),
     "sensitive_directory": ((("path", "path_or_command", 200),), ("file_path", "command")),
-    "credential_access": ((("path", "file_path", None),), ("file_path",)),
+    "credential_access": ((("path", "lexical_path", None),), ("file_path",)),
     "skill_credential_access": ((("skill", "skill_name", None), ("path", "file_path", None)),
                                 ("file_path",)),
     "suspicious_host": ((("host", "network_host", None), ("port", "network_port", None)), _NET),
@@ -176,6 +177,10 @@ def _action_value(a: Any, source: str, limit: int | None, redact: Callable) -> A
     """The detail value a detector derives from action *a* (see SIGNAL_FIELDS)."""
     if source == "path_or_command":
         value = a.file_path or a.command or ""
+    elif source == "lexical_path":
+        from agentwatch.detectors.security.shell_words import lexical_path
+
+        value = lexical_path(a.file_path) if a.file_path else a.file_path
     else:
         value = getattr(a, source, None)
     if limit and isinstance(value, str):
