@@ -153,10 +153,13 @@ class TestIsTrivialBash:
         assert is_trivial_bash("rm -rf dist/") is True
         assert is_trivial_bash("cp src/a.py dst/") is True
 
-    def test_testing_invocation_is_trivial(self):
-        assert is_trivial_bash("pytest tests/ -v") is True
-        assert is_trivial_bash("jest --coverage") is True
-        assert is_trivial_bash("npm test") is True
+    def test_testing_invocation_is_not_trivial(self):
+        # Round-2 sweep M5: a test run's result is what the agent works from.
+        assert is_trivial_bash("pytest tests/ -v") is False
+        assert is_trivial_bash("jest --coverage") is False
+        assert is_trivial_bash("npm test") is False
+        assert is_trivial_bash("python -m pytest -q") is False
+        assert is_trivial_bash("make test") is False
 
     def test_server_dev_is_trivial(self):
         assert is_trivial_bash("npm run dev") is True
@@ -217,7 +220,49 @@ class TestIsTrivialBash:
         assert is_trivial_bash("cd /tmp && claude -p 'test'") is False
 
     def test_env_prefix_is_trivial(self):
-        assert is_trivial_bash("NODE_ENV=test npm test") is True
+        assert is_trivial_bash("NODE_ENV=dev npm install") is True
+        assert is_trivial_bash("NODE_ENV=test npm test") is False  # a test run
+
+    def test_setup_prefix_is_skipped(self):
+        """Round-2 sweep M5: `cd X &&` counted the whole command as cd."""
+        assert is_trivial_bash("cd /w/repo && pytest tests/") is False
+        assert is_trivial_bash("cd /w/repo && ruff check .") is False
+        assert is_trivial_bash("cd /w/repo && python3 -c 'print(1)'") is False
+        assert is_trivial_bash("cd /w/repo && git status") is True
+        assert is_trivial_bash("cd /w/repo") is True
+        assert is_trivial_bash("S=/tmp/x/scratchpad; head -5 $S/a.txt") is True
+        assert is_trivial_bash("export X=1; source .venv/bin/activate && pytest") is False
+
+    def test_quoted_operators_are_not_split(self):
+        assert is_trivial_bash("git commit -m 'a; b && c'") is True
+        assert is_trivial_bash('echo "x | awk"') is True
+
+    def test_huge_command_is_bounded(self):
+        """#314 QA: a 1 MB command took 1.2 s to split."""
+        import time
+
+        from agentwatch.cc_stats import MAX_TRIVIAL_CHARS, trivial_label
+
+        for cmd in ("ls a; " * 170_000, "echo " + "a" * 1_000_000):
+            t = time.perf_counter()
+            assert is_trivial_bash(cmd) is False  # nobody types 64 KB
+            trivial_label(cmd)
+            assert time.perf_counter() - t < 0.5
+        edge = "ls a; " * (MAX_TRIVIAL_CHARS // 6)
+        t = time.perf_counter()
+        assert is_trivial_bash(edge) is True
+        assert time.perf_counter() - t < 0.5
+
+    def test_trivial_label_is_the_effective_command(self):
+        from agentwatch.cc_stats import trivial_label
+
+        assert trivial_label("cd /w/repo && git status") == "git"
+        assert trivial_label("S=/tmp/x/scratchpad; head -5 $S/a.txt") == "head"
+        assert trivial_label("GH_TOKEN=x gh pr list") == "gh"
+        assert trivial_label("git log | head -5") == "git"
+        assert trivial_label("ls && git log | head") == "git"
+        assert trivial_label("cd /w/repo") == "cd"
+        assert trivial_label("echo 'unbalanced") == "echo"
 
     def test_empty_is_trivial(self):
         assert is_trivial_bash("") is True
@@ -726,6 +771,25 @@ class TestParseSessionStats:
         assert report.substantive.call_count == 2  # python -c, Edit
         assert "git" in report.top_trivial_commands
         assert "ls" in report.top_trivial_commands
+
+    def test_trivial_labels_skip_setup(self, tmp_path):
+        """Round-2 sweep M5: `cd X && git status` was listed as `cd`, and
+        `S=/tmp/x; head ...` as `scratchpad;`; `cd X && pytest` was trivial."""
+        cmds = ["cd /w && git status", "S=/tmp/x/scratchpad; head -5 $S/a",
+                "cd /w && pytest -q"]
+        lines = [_make_user_line()] + [
+            _make_assistant_line(f"msg-{i}", [
+                {"type": "tool_use", "id": f"t{i}", "name": "Bash",
+                 "input": {"command": c}},
+            ], input_tokens=100)
+            for i, c in enumerate(cmds)
+        ]
+        jsonl = tmp_path / "session.jsonl"
+        jsonl.write_text("\n".join(lines))
+
+        report = parse_session_stats(jsonl)
+        assert report.top_trivial_commands == {"git": 1, "head": 1}
+        assert report.substantive.call_count == 1  # the pytest run
 
     def test_trivial_vs_substantive_tokens(self, tmp_path):
         """Trivial/substantive token sums match total."""

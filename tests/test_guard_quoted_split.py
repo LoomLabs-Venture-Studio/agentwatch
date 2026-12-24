@@ -479,7 +479,10 @@ def test_short_commands_unchanged(engine, no_clock, monkeypatch):
     cmds = [c for c in long_commands.short_corpus() if len(c) <= guard._SMALL]
     assert len(cmds) > 500
     for cmd in cmds:
-        assert guard.check_command(cmd) == develop.check_command(cmd), cmd[:120]
+        old, new = develop.check_command(cmd), guard.check_command(cmd)
+        if old is None and _self_tamper(cmd, new):
+            continue  # an agentwatch control change: asks since #316 / round 3
+        assert new == old, cmd[:120]
     assert not ran
 
 
@@ -628,3 +631,10 @@ def test_hook_asks_on_the_issue_padded_to_1mb(tmp_path):
     cmd = "; ".join(["echo 'a;b' " + "x" * 3000] * 330) + "; bash -c 'cd /tmp; rm -fr ~'"
     assert len(cmd) > 900_000
     _hook_asks(tmp_path, cmd, (R["rm_home"],))
+
+
+def _self_tamper(cmd: str, reason: str | None) -> bool:
+    """A command naming agentwatch that now asks as a control change (the
+    self-tamper fix, #316 and its round-3 follow-up): develop allowed it."""
+    return reason in (guard.REASONS["guard_off"], guard.REASONS["controls"]) and bool(
+        guard._AW_RAW.search(cmd))

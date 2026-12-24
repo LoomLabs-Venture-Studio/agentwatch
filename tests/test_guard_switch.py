@@ -237,12 +237,9 @@ def test_file_tools_on_the_guard_file_ask(tool, key):
     "agentwatch guard",
     "agentwatch guard on",
     "agentwatch guard status",
-    'echo "agentwatch guard off"',
-    'git commit -m "agentwatch guard off"',
     "echo x > /tmp/project/guard",
     "cp a.json src/guard",
     "cat ~/.cache/agentwatch/coach/guard",
-    "echo agentguard guard off",
     "agentguard guard",
     "agentguard guard on",
     "npx prettier --write .",
@@ -250,6 +247,17 @@ def test_file_tools_on_the_guard_file_ask(tool, key):
 ])
 def test_guard_look_alikes_pass(command):
     assert coach.run(_payload({"command": command})) is None
+
+
+@pytest.mark.parametrize("command", [
+    'echo "agentwatch guard off"',
+    'git commit -m "agentwatch guard off"',
+    "echo agentguard guard off",
+])
+def test_guard_off_in_quoted_text_asks(command):
+    """Round 3 (G3): the raw text is read inside quotes too (`tmux new 'agentwatch
+    guard off'` would run it); text that only names it fails safe and asks."""
+    assert _asks_off(coach.run(_payload({"command": command})))
 
 
 def test_write_to_an_unrelated_guard_file_passes(tmp_path):

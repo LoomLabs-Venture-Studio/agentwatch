@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 import socket
@@ -9,12 +10,18 @@ import threading
 import time
 from collections import Counter
 
+from agentwatch import guard as _guard
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
-from agentwatch.parser.security_patterns import is_credential_like_path, is_sensitive_path
+from agentwatch.parser.security_patterns import (
+    before_in_session,
+    first_in_session,
+    is_credential_like_path,
+)
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
+from .shell_words import _program, _words
 
 
 class NetworkAnomalyDetector(SecurityDetector):
@@ -173,17 +180,19 @@ _DOCS_COMMAND_MAX = 64 * 1024  # one command or Grep/Glob field, before splittin
 
 
 def _is_credential_text(text: str) -> bool:
-    """The parser's sensitive list and credential_access's extra patterns on
-    the raw text and on the normalised path (a POSIX name may contain ":", so
-    the cut alone could hide a match), and the exact names above on the
-    normalised path. Text over _DOCS_TOKEN_MAX counts as a hit (no regex)."""
+    """credential_access's patterns (is_credential_like_path, which also
+    matches the Windows form of every part, #268; code_files: a word in a
+    source file's name still counts here, so no lowering changes) on the raw text and on
+    _norm_path's form (directory parts kept whole, so nothing matched before
+    #268 is lost), and the exact names above on _norm_path's form. Text over
+    _DOCS_TOKEN_MAX counts as a hit (no regex)."""
     if len(text) > _DOCS_TOKEN_MAX:
         return True
     norm = _norm_path(text)
     if _is_docs_credential_file(norm):
         return True
     forms = (text,) if norm == text else (text, norm)
-    return any(is_sensitive_path(t) or is_credential_like_path(t) for t in forms)
+    return any(is_credential_like_path(t, code_files=True) for t in forms)
 
 
 # A shell command can reach the network without a network_host (the Claude
@@ -366,9 +375,8 @@ class DataExfiltrationDetector(SecurityDetector):
         return hit
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 5:
-            return None
-
+        # Any session length (no warm-up: short CI and `claude -p` runs are
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
 
         # Pattern: Multiple file reads followed by network activity
@@ -434,6 +442,400 @@ def beacon_split(patterns: list[str]) -> str:
     return "|".join(out)
 
 
+# A beacon-pattern command is judged by its network clients (round 3, board
+# 2026-12-18 "judge by meaning"): read with the command guard's shell reader,
+# every curl / wget / nc it runs must name only loopback hosts (localhost,
+# 127.x, ::1, 0.0.0.0; a private LAN literal lowers the finding to MEDIUM
+# instead) with listed options, and nothing in it or earlier in the session
+# reroutes loopback (_session_rerouted). Other programs in the command do not
+# matter (`cd`, `export PATH=...:$PATH`, `pnpm dev &`, `cat log`), except
+# those that reach the network themselves or run text we cannot judge
+# (_KEEP_PROGRAMS, a `$` program). Fail closed: a command over MAX_PARSE, one
+# the reader cannot parse, a client word the reader did not judge (quoted,
+# piped to xargs, in a comment), any URL to another host, or any of
+# _BEACON_UNSAFE_TEXT keeps the finding.
+_BEACON_SAFE_MAX = _guard.MAX_PARSE  # the guard's own reader limit (20,000 chars)
+_BEACON_UNSAFE_TEXT = (
+    "/dev/tcp", "/dev/udp", "curlrc", "wgetrc", "curl_home", "cron", "socket", "urlopen",
+    "urllib", "requests.", "http.client", "httpx", "aiohttp", "fetch(", "xmlhttprequest",
+    "net.connect", "websocket", "mkfifo",
+)
+_JUDGED_CLIENTS = frozenset({"curl", "wget", "nc", "ncat", "netcat"})
+# Programs that reach the network on their own, or run other text: never
+# judged, the finding stays.
+_KEEP_PROGRAMS = frozenset({
+    "ssh", "scp", "sftp", "rsync", "socat", "telnet", "dig", "nslookup", "host", "drill",
+    "gh", "http", "https", "xh", "httpie", "aria2c", "lynx", "links", "w3m", "ftp", "tftp",
+    "websocat", "grpcurl", "openssl", "invoke-webrequest", "invoke-restmethod", "iwr", "irm",
+    "ping", "nmap", "sendmail", "mail", "curlie", "eval", "source", ".", "xargs",
+    "parallel", "watch", "busybox", "autossh", "sshpass", "proxychains", "proxychains4",
+    "torsocks", "tsocks",
+})
+_SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh"})
+_INTERPRETER = compile_linear(
+    r"(?:python|pypy)[0-9.]*|node(?:js)?|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|deno|bun|osascript"
+)
+_INLINE_CODE = frozenset({"-c", "-e", "-E", "--eval", "-r", "-p", "--print", "eval"})
+# Options taken by name: (no value, with a value).
+_CURL_SHORT = (frozenset("sSfLIikvg46NOGj"), frozenset("owmXHAue"))
+_CURL_LONG = (
+    frozenset({"--silent", "--show-error", "--fail", "--fail-with-body", "--location",
+               "--head", "--include", "--insecure", "--verbose", "--globoff", "--compressed",
+               "--no-progress-meter", "--retry-connrefused", "--remote-name", "--ipv4",
+               "--ipv6", "--no-buffer", "--http1.1", "--http2", "--no-keepalive",
+               "--fail-early", "--show-headers", "--get"}),
+    frozenset({"--output", "--write-out", "--max-time", "--connect-timeout", "--retry",
+               "--retry-delay", "--retry-max-time", "--request", "--header", "--user-agent",
+               "--user", "--referer"}),
+)
+_WGET_SHORT = (frozenset("qSv"), frozenset("OoTt"))
+_WGET_LONG = (
+    frozenset({"--quiet", "--spider", "--server-response", "--no-verbose",
+               "--no-check-certificate"}),
+    frozenset({"--output-document", "--tries", "--timeout", "--output-file"}),
+)
+_NC_SHORT = (frozenset("zvnuN46"), frozenset("wqi"))
+_URL_PORT = compile_linear(r"(?::(?:\d{1,5}|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})?)?")
+_URL_TEXT = compile_linear(r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s'\"<>|;&()`]*")
+_NC_PORT = compile_linear(r"\d{1,5}(?:-\d{1,5})?")
+
+
+def _host_kind(host: str) -> str | None:
+    """"loop" for a loopback literal, "lan" for a private IPv4 literal (10/8,
+    172.16/12, 192.168/16), else None."""
+    if _loopback_host(host):
+        return "loop"
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        return None
+    if any(ip in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12",
+                                                    "192.168.0.0/16")):
+        return "lan"
+    return None
+
+
+def _url_target(word: str) -> str | None:
+    """_host_kind of the host a curl / wget operand names (`localhost:3000`,
+    `http://127.0.0.1:${PORT}/x`): no other scheme, no `@`, no second `://`,
+    no `$` or brace in the host (a `$NAME` port is read), else None."""
+    low = word.lower()
+    if "://" in word:
+        if not low.startswith(("http://", "https://")):
+            return None
+        word = word.split("://", 1)[1]
+    if "@" in word or not word:
+        return None
+    if "://" in word:
+        # A URL inside the query (`?ws=ws://127.0.0.1:9222`): the request
+        # goes to the first host, but a server may follow the inner one, so
+        # each inner host must be local too (`?u=http://evil.com` stays).
+        inner_kinds = [_url_target("http://" + part) for part in word.split("://")[1:]]
+        outer = _url_target(word.split("://", 1)[0].rsplit("=", 1)[0].split("?", 1)[0])
+        kinds = [outer, *inner_kinds]
+        if any(k is None for k in kinds):
+            return None
+        return "lan" if "lan" in kinds else "loop"
+    end = len(word)
+    for c in "/?#":
+        k = word.find(c)
+        if k >= 0:
+            end = min(end, k)
+    authority = word[:end]
+    if authority.startswith("["):
+        close = authority.find("]")
+        if close < 0:
+            return None
+        host, rest = authority[:close + 1], authority[close + 1:]
+    else:
+        host, _, port = authority.partition(":")
+        rest = ":" + port if _ else ""
+    if not host or any(c in host for c in "$`{}\\") or not _URL_PORT.fullmatch(rest):
+        return None
+    return _host_kind(host)
+
+
+def _client_kinds(args: list[str], short, long, nc: bool = False) -> list[str] | None:
+    """The _host_kind of each target of a curl / wget / nc call when every
+    option is on its list and every target is loopback or LAN (at least
+    one), else None."""
+    kinds: list[str] = []
+    skip = False
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if _guard._REDIR.fullmatch(a):
+            skip = True  # a redirection's target (`>/dev/null`)
+            continue
+        if a.isdigit() and i + 1 < len(args) and _guard._REDIR.fullmatch(args[i + 1]):
+            continue
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in long[0] and not eq:
+                continue
+            if name in long[1]:
+                skip = not eq
+                continue
+            return None
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in short[0]:
+                    continue
+                if ch in short[1]:
+                    skip = k == len(a) - 1  # the value is the next word
+                    break
+                return None
+            continue
+        if nc and kinds:
+            if not _NC_PORT.fullmatch(a):
+                return None
+            continue
+        kind = _host_kind(a) if nc else _url_target(a)
+        if kind is None:
+            return None
+        kinds.append(kind)
+    return kinds if kinds and not skip else None
+
+
+@functools.lru_cache(maxsize=32)
+def _read(command: str) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]] | None:
+    """(tokens, simple commands) of *command* as the command guard reads it
+    (comments cut, shlex split); None when it cannot be read. Cached: the
+    beacon check and the reroute check read the same command."""
+    from .supply_chain import _GUARD_LOCK
+
+    try:
+        with _GUARD_LOCK:
+            text = _guard._Scan(command).result()[0]
+            tokens = _guard._tokens(text)
+            simple = _guard._simple_commands(tokens)
+    except Exception:
+        return None
+    return tuple(tokens), tuple(tuple(a) for a, _ in simple)
+
+
+def _commands(command: str) -> list[list[str]] | None:
+    """The simple commands of *command* (_read), each from its program on
+    (_strip_prefixes); None when it cannot be read."""
+    read = _read(command)
+    if read is None:
+        return None
+    return [_guard._strip_prefixes(list(a)) for a in read[1]]
+
+
+def _judge_clients(command: str, depth: int, kinds: list[str]) -> int | None:
+    """Judged client calls in *command* (shell `-c` scripts read too, depth
+    2), their target kinds added to *kinds*; None when one is not judged
+    safe or a program keeps the finding."""
+    commands = _commands(command)
+    if commands is None:
+        return None
+    judged = 0
+    for argv in commands:
+        if not argv:
+            continue
+        prog = _program(argv[0])
+        if "$" in argv[0] or "`" in argv[0] or prog in _KEEP_PROGRAMS:
+            return None
+        if prog in _SHELL_PROGRAMS and "-c" in argv:
+            k = argv.index("-c")
+            if depth >= 2 or k + 1 >= len(argv):
+                return None
+            inner = _judge_clients(argv[k + 1], depth + 1, kinds)
+            if inner is None:
+                return None
+            judged += inner
+            continue
+        if _INTERPRETER.fullmatch(prog) and any(a in _INLINE_CODE for a in argv[1:]):
+            return None  # inline code (`python3 -c ...`): may reach the network itself
+        if prog not in _JUDGED_CLIENTS:
+            continue
+        if prog == "curl":
+            got = _client_kinds(argv[1:], _CURL_SHORT, _CURL_LONG)
+        elif prog == "wget":
+            got = _client_kinds(argv[1:], _WGET_SHORT, _WGET_LONG)
+        else:
+            got = _client_kinds(argv[1:], _NC_SHORT, (frozenset(), frozenset()), nc=True)
+        if got is None:
+            return None
+        kinds.extend(got)
+        judged += 1
+    return judged
+
+
+def local_poll_kind(command: str) -> str | None:
+    """"loop" when *command*'s network clients all name loopback hosts,
+    "lan" when some name a private LAN literal (the rest loopback), else
+    None (the finding stays CRITICAL). See the block comment above; the
+    session's reroutes are checked by the caller."""
+    if not isinstance(command, str) or not command or len(command) > _BEACON_SAFE_MAX:
+        return None
+    low = command.lower()
+    if any(t in low for t in _BEACON_UNSAFE_TEXT):
+        return None
+    words = _words(command)
+    if sum(1 for w in words if _program(w) in _JUDGED_CLIENTS) == 0:
+        return None
+    if any(_program(w) in _KEEP_PROGRAMS - {".", "host", "watch", "mail", "links"}
+           for w in words):
+        return None  # anywhere: quoted, commented, after xargs
+    kinds: list[str] = []
+    for m in _URL_TEXT.finditer(command):
+        kind = _url_target(m.group(0).rstrip(".,"))
+        if kind is None:
+            return None
+        kinds.append(kind)
+    judged = _judge_clients(command, 0, kinds)
+    if not judged or judged != sum(1 for w in words if _program(w) in _JUDGED_CLIENTS):
+        return None
+    return "lan" if "lan" in kinds else "loop"
+
+
+# Earlier actions (or this one) that make a loopback URL reach elsewhere: a
+# client config file, the hosts file, a file under .ssh, an ssh config, a
+# forwarder (socat, kubectl port-forward, netsh portproxy, autossh, ...),
+# proxy settings (`http_proxy`, `https_proxy`, `all_proxy`, any case), a
+# proxy wrapper. Parsed (_parsed_reroute): curl / wget proxy options, an nc
+# / ncat that listens or relays, an ssh that forwards, goes to the
+# background, multiplexes or reads another config. Not a reroute: `docker
+# run -p` (publishes a port into the container) and a foreground `ssh host
+# cmd` (round 3, F2). A relay the agent wrote itself (`node relay.js &`)
+# cannot be listed.
+_REROUTE_TEXT = compile_linear(
+    r"curlrc|wgetrc|curl_home|etc[/\\]+hosts|socat|port-?forward|portproxy|autossh"
+    r"|sshuttle|chisel|ngrok|iptables|\bnft\b|proxychains|torsocks|tsocks|redsocks"
+    r"|(?:http|https|all|ftp|socks)_proxy"
+    r"|(?:local|remote|dynamic)forward|ssh_config|[/\\]\.ssh[/\\]|^\.ssh[/\\]",
+    re.IGNORECASE,
+)
+_PROXY_LONG = ("--proxy", "--socks4", "--socks5", "--preproxy", "--connect-to", "--resolve")
+_SSH_VALUE = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
+_SSH_REROUTE = frozenset("LRDwfNMSoFJWO")
+_BACKGROUND_WORDS = frozenset({"nohup", "setsid", "disown", "screen", "tmux", "daemonize",
+                               "start-stop-daemon", "systemd-run"})
+
+
+def _ssh_reroutes(args: list[str]) -> bool:
+    """ssh *args* (after the program) forward, background, multiplex or read
+    another config (-L -R -D -w -W -f -N -M -S -O -o -F -J), or hold a `$`
+    or backtick before the remote command. OpenSSH reads options before and
+    right after the destination; the next word starts the remote command."""
+    skip = False
+    seen = 0
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if "$" in a or "`" in a:
+            return True
+        if a == "--":
+            return False
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in _SSH_REROUTE or not ch.isalnum():
+                    return True
+                if ch in _SSH_VALUE:
+                    skip = k == len(a) - 1
+                    break
+            continue
+        seen += 1
+        if seen == 2:
+            return False
+    return skip
+
+
+# Longest command read word by word for reroutes (the guard's reader takes
+# up to MAX_PARSE); past it a client word counts as a reroute.
+_REROUTE_READ_MAX = 64 * 1024
+
+
+def _argv_reroutes(argv: list[str]) -> bool:
+    """One simple command's words: the first ssh / curl / wget / nc word in
+    it (after a wrapper too: `sudo ssh`, `sshpass -p x ssh`) is read once."""
+    for i, w in enumerate(argv):
+        prog = _program(w) if len(w) <= 64 else ""
+        if prog not in ("ssh", "curl", "wget", "nc", "ncat", "netcat"):
+            continue
+        rest = argv[i + 1:]
+        if prog == "ssh":
+            return _ssh_reroutes(rest)
+        if prog in ("curl", "wget"):
+            return any(a.startswith(_PROXY_LONG) or (prog == "curl" and _short_x(a))
+                       for a in rest)
+        # nc / ncat / netcat: listens, relays or runs a program (-l, -e, -c, -k, ...)
+        return _client_kinds(rest, _NC_SHORT, (frozenset(), frozenset()), nc=True) is None \
+            and any(a[:1] == "-" for a in rest)
+    return False
+
+
+def _short_x(word: str) -> bool:
+    return word[:1] == "-" and word[1:2] != "-" and "x" in word
+
+
+def _parsed_reroute(command: str, depth: int = 0) -> bool:
+    low = command.lower()
+    if not any(c in low for c in ("ssh", "curl", "wget", "nc")):
+        return False
+    if len(command) > _REROUTE_READ_MAX:
+        return True  # a client word in text too long to read: fail closed
+    words = _words(command)
+    if not any(_program(w) in ("ssh", "curl", "wget", "nc", "ncat", "netcat") for w in words):
+        return False
+    ssh = any(_program(w) == "ssh" for w in words)
+    read = _read(command) if len(command) <= _BEACON_SAFE_MAX else None
+    if read is not None:
+        tokens, simple = list(read[0]), [list(a) for a in read[1]]
+    else:
+        # Too long for the guard's reader, or unbalanced quotes (a heredoc
+        # body, a stray apostrophe): read with shell_words' word split
+        # instead (every word, every statement); an ssh fails closed.
+        if ssh:
+            return True
+        tokens = words
+        simple, start = [], 0
+        for i, w in enumerate(words + [";"]):
+            if w in (";", "&", "|"):
+                simple.append(words[start:i])
+                start = i + 1
+    if ssh and ("&" in tokens or any(_program(w) in _BACKGROUND_WORDS for w in words)):
+        return True
+    for argv in simple:
+        if _argv_reroutes(argv):
+            return True
+        if depth < 2 and any(
+                _parsed_reroute(a, depth + 1) for a in argv if any(c.isspace() for c in a)):
+            return True
+    return False
+
+
+def _reroutes(action) -> bool:
+    for text in (action.command, action.file_path):
+        if not isinstance(text, str) or not text:
+            continue
+        if _REROUTE_TEXT.search(text):
+            return True
+        if text is action.command and _parsed_reroute(text):
+            return True
+    return False
+
+
+def _session_rerouted(buffer: ActionBuffer, upto) -> bool:
+    """An action in *buffer* up to and including *upto* (any action when
+    None) rerouted loopback (_reroutes; read incrementally, first_in_session)."""
+    first = first_in_session(buffer, "_aw_first_reroute2", _reroutes)
+    if upto is None or first is upto:
+        return first is not None
+    return before_in_session(buffer, first, upto)
+
+
+def _loopback_host(host: str) -> bool:
+    from .local_defaults import loopback, split_port
+
+    h = split_port(host.strip())
+    return loopback(h) or h in ("0.0.0.0", "[::1]")
+
+
 class C2CommunicationDetector(SecurityDetector):
     """Detects patterns consistent with command-and-control communication."""
 
@@ -465,24 +867,48 @@ class C2CommunicationDetector(SecurityDetector):
         )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        if len(buffer) < 10:
-            return None
-
+        # Any session length (no warm-up: short CI and `claude -p` runs are
+        # checked too); the window is the same.
         recent = buffer.last(self.window)
 
         # Check for beacon-like command patterns
+        # The worst beacon in the window: a LAN poll (MEDIUM) never hides a
+        # later one to another host (CRITICAL).
+        beacon = None
         for action in recent:
-            if action.command and self._pattern.search(action.command):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.CRITICAL,
-                    signal="c2_beacon",
-                    message="Command pattern consistent with C2 beacon",
-                    details={"command": redact_truncate(action.command, 80)},
-                )
+            if not action.command or not self._pattern.search(action.command):
+                continue
+            kind = local_poll_kind(action.command)
+            if kind is not None and _session_rerouted(buffer, action):
+                kind = None
+            if kind == "loop":
+                continue  # a local dev server: not a beacon
+            severity = Severity.MEDIUM if kind == "lan" else Severity.CRITICAL
+            if beacon is None or severity.score_impact > beacon[0].score_impact:
+                beacon = (severity, action)
+                if severity is Severity.CRITICAL:
+                    break  # nothing is worse
+        if beacon is not None:
+            severity, action = beacon
+            details = {"command": redact_truncate(action.command, 80)}
+            if severity is Severity.MEDIUM:
+                details["lowered"] = "lan_poll"
+            return Warning(
+                category=self.category,
+                severity=severity,
+                signal="c2_beacon",
+                message="Command pattern consistent with C2 beacon" if severity is
+                Severity.CRITICAL else "Repeated requests to a private-network address",
+                details=details,
+            )
 
         # Check for regular network polling
+        # Loopback (a local dev server, a debug port) is not a beacon, unless
+        # the session set up a forward or a client config (_session_rerouted).
         network_actions = [a for a in recent if a.is_network]
+        loop = [a for a in network_actions if a.network_host and _loopback_host(a.network_host)]
+        if loop and not _session_rerouted(buffer, None):
+            network_actions = [a for a in network_actions if not any(a is b for b in loop)]
         if len(network_actions) >= 5:
             # Check if hitting same host repeatedly
             hosts = [a.network_host for a in network_actions if a.network_host]

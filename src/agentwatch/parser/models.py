@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -10,7 +12,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 from agentwatch.cc_stats import usage_cost_usd
 
@@ -19,6 +21,14 @@ from .security_patterns import (
     is_injection_like,
     is_privilege_command,
 )
+from .shapes import command_text, path_risk, strings
+
+
+def _command_reads_credentials(command: str) -> bool:
+    # Imported here: the detectors package imports this module.
+    from agentwatch.detectors.security.shell_words import credential_paths_read
+
+    return bool(credential_paths_read(command))
 
 
 class ToolType(Enum):
@@ -88,6 +98,51 @@ def is_tool_call(action: "Action") -> bool:
     return action.tool_name not in NON_TOOL_ROLE_LABELS and action.tool_name not in _RECORDS
 
 
+# Action fields by type: a log can hold any JSON value where these belong.
+_CONTENT_FIELDS = ("error_message", "incoming_message", "outgoing_data")
+_NAME_FIELDS = ("session_id", "cwd", "model", "message_id")
+_NUMBER_FIELDS = ("tokens_in", "tokens_out", "duration_ms", "cost_usd", "cache_creation_tokens",
+                  "cache_read_tokens", "context_window", "cache_creation_1h_tokens")
+
+
+def _content_text(value: Any) -> str | None:
+    """Wrongly typed content as text, so detectors still read it: a list of
+    strings joined, text blocks by their text, anything else as JSON. Empty is None."""
+    if not value:
+        return None
+    if isinstance(value, list):
+        if all(isinstance(v, str) for v in value):
+            return " ".join(value)
+        return "\n".join(
+            v if isinstance(v, str)
+            else v["text"] if isinstance(v, dict) and set(v) <= {"type", "text"}
+            and isinstance(v.get("text"), str)
+            else json.dumps(v, ensure_ascii=False, default=str)
+            for v in value)
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _one_of(value: Any, risk: Callable[[str], int]) -> str | None:
+    """The one string kept for a field whose value has another shape: the
+    riskiest string in it (*risk* above 0, the first of equals), else a list's
+    first string, else the value as text."""
+    found = strings(value)
+    worst = max(found, key=risk, default=None)
+    if worst is not None and risk(worst):
+        return worst
+    if isinstance(value, list) and found and isinstance(value[0], str):
+        return value[0] or None
+    return _content_text(value)
+
+
+def host_text(value: Any) -> str | None:
+    """A host value of any shape as one host; a suspicious one wins."""
+    from agentwatch.detectors.security.network import NetworkAnomalyDetector
+
+    bad = re.compile("|".join(NetworkAnomalyDetector.SUSPICIOUS_HOSTS), re.IGNORECASE)
+    return _one_of(value, lambda h: int(bad.search(h) is not None))
+
+
 @dataclass
 class Action:
     """Represents a single agent action parsed from logs."""
@@ -121,6 +176,12 @@ class Action:
     completed_at: datetime | None = None  # when the merged tool result was logged
     # The agent finished its turn here and waits for the user (see turn_ended).
     turn_end: bool = False
+    # Usage summed over many API calls (Copilot CLI 1.0.90's session.shutdown
+    # totals): counted in totals, but not one call's prompt (context_tokens).
+    session_total: bool = False
+    # API calls this usage covers: 1, or a session total's request count
+    # (Copilot CLI shutdown modelMetrics.<model>.requests.count).
+    api_calls: int = 1
 
     # Security-relevant fields
     incoming_message: str | None = None  # For prompt injection detection
@@ -132,7 +193,36 @@ class Action:
     skill_name: str | None = None        # For supply chain detection
 
     session_id: str | None = None
+    # The working directory the log recorded for this call (Claude Code's
+    # per-entry `cwd`); None when the log records none.
+    cwd: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # The one place every parser's values pass: detectors, scoring and the
+        # UI rely on these types and would crash on a malformed log's.
+        if self.command is not None and not isinstance(self.command, str):
+            self.command = command_text(self.command)
+        for name in _CONTENT_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                setattr(self, name, _content_text(value))
+        if self.file_path is not None and not isinstance(self.file_path, str):
+            self.file_path = _one_of(
+                self.file_path, lambda p: path_risk(p, self.is_file_edit))
+        if self.network_host is not None and not isinstance(self.network_host, str):
+            self.network_host = host_text(self.network_host)
+        if self.skill_name is not None and not isinstance(self.skill_name, str):
+            self.skill_name = _one_of(self.skill_name, lambda _: 0)
+        for name in _NAME_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                setattr(self, name, None)
+        for name in _NUMBER_FIELDS:
+            value = getattr(self, name)
+            # 2**63 also rules out inf and nan; a huge int overflows a float.
+            if not isinstance(value, (int, float)) or not abs(value) < 2**63:
+                setattr(self, name, 0)
 
     @property
     def is_file_read(self) -> bool:
@@ -246,7 +336,10 @@ class SessionStats:
 
 def context_tokens(action: Action) -> int:
     """The context window fill of the API call *action* reports: its whole
-    prompt (fresh input + cache written + cache read). 0 = no usage."""
+    prompt (fresh input + cache written + cache read). 0 = no usage, or a
+    session total (no single call's prompt)."""
+    if action.session_total:
+        return 0
     return action.tokens_in + action.cache_creation_tokens + action.cache_read_tokens
 
 
@@ -334,6 +427,10 @@ _MAX_PEAK_MESSAGES = 4096
 
 class ActionBuffer:
     """Rolling buffer of recent actions with query methods."""
+
+    # False: Warning.with_cost() leaves a finding on this buffer unpriced
+    # (health/worst_stretch.py, which only keeps its signal and message).
+    prices_findings = True
 
     def __init__(self, max_size: int = 500):
         self.max_size = max_size
@@ -434,6 +531,10 @@ class ActionBuffer:
         # from `security_patterns.py`, or `Action.is_network` itself for
         # network activity) rather than reimplementing new detection logic.
         if action.file_path and is_credential_like_path(action.file_path):
+            self._stats.credential_accesses += 1
+        elif isinstance(action.command, str) and _command_reads_credentials(action.command):
+            # A shell read (`cat .env`): the same rule as the
+            # command_credential_access detector.
             self._stats.credential_accesses += 1
         if action.command and is_privilege_command(action.command):
             self._stats.privilege_commands += 1

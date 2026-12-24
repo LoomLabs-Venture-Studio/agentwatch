@@ -193,6 +193,9 @@ def test_windows_never_ask_where_the_piece_does_not(no_clock, monkeypatch, conte
     monkeypatch.setattr(guard, "_CONTEXT", context)
     monkeypatch.setattr(guard, "_HEAD", max(8, context // 5))
     monkeypatch.setattr(guard, "_REGION", 6 * context)
+    # Round 3's raw read (_launch_raw) runs once on the whole outermost command,
+    # long ones included, never per window: left out of this comparison.
+    monkeypatch.setattr(guard, "_launch_raw", lambda command: None)
     pieces = []
     for cmd in long_commands.short_corpus():
         pieces += [p for p in guard._SPLIT.split(cmd) if guard._RELEVANT.search(p)]
@@ -227,7 +230,10 @@ def test_short_commands_unchanged(engine, no_clock):
     cmds = [c for c in long_commands.short_corpus() if len(c) <= guard._SMALL]
     assert len(cmds) > 500
     for cmd in cmds:
-        assert guard.check_command(cmd) == develop.check_command(cmd), cmd[:120]
+        old, new = develop.check_command(cmd), guard.check_command(cmd)
+        if old is None and _self_tamper(cmd, new):
+            continue  # an agentwatch control change: asks since #316 / round 3
+        assert new == old, cmd[:120]
 
 
 def test_longer_commands_under_max_parse_unchanged(no_clock, monkeypatch):
@@ -383,3 +389,10 @@ def test_window_under_max_parse():
     """A window is parsed in full: never long enough to be split again."""
     assert guard._REGION + 2 * guard._HEAD + 2 < guard.MAX_PARSE
     assert guard._CONTEXT * 2 < guard._REGION
+
+
+def _self_tamper(cmd: str, reason: str | None) -> bool:
+    """A command naming agentwatch that now asks as a control change (the
+    self-tamper fix, #316 and its round-3 follow-up): develop allowed it."""
+    return reason in (guard.REASONS["guard_off"], guard.REASONS["controls"]) and bool(
+        guard._AW_RAW.search(cmd))

@@ -52,9 +52,13 @@ def _agent(log, pid=1):
 
 @pytest.fixture(autouse=True)
 def _clean_cache():
-    agent_status._CACHE.clear()
+    agent_status.wait_security(10)
+    for cache in (agent_status._CACHE, agent_status._SECURITY, agent_status._JOBS):
+        cache.clear()
     yield
-    agent_status._CACHE.clear()
+    agent_status.wait_security(10)
+    for cache in (agent_status._CACHE, agent_status._SECURITY, agent_status._JOBS):
+        cache.clear()
 
 
 def test_builder_output(log):
@@ -86,7 +90,7 @@ def test_old_log_is_not_active(log):
 def test_unchanged_log_is_not_reparsed(log, monkeypatch):
     calls = []
     real = agent_status._score
-    monkeypatch.setattr(agent_status, "_score", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(agent_status, "_score", lambda p, k: calls.append(p) or real(p, k))
     agent_status.build([_agent(log)])
     agent_status.build([_agent(log)])
     assert len(calls) == 1
@@ -147,7 +151,7 @@ def test_program_is_a_bare_name_or_a_command(command, want):
 
 def test_concurrent_builds_do_not_raise(log, tmp_path, monkeypatch):
     monkeypatch.setattr(agent_status, "_score",
-                        lambda p: {"last": None, "health": None, "cost_usd": None})
+                        lambda p, k: {"last": None, "health": None, "cost_usd": None})
     logs = []
     for i in range(20):
         p = tmp_path / f"{i}.jsonl"
@@ -226,3 +230,70 @@ def test_page_words_differ_for_no_log_cases():
     assert "Activity isn't tracked for this agent type" in visual.PAGE
     assert "Waiting for its session log. It appears after the agent's first message." \
         in visual.PAGE
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.mark.parametrize("name, verdict", [("compromised", "compromised"),
+                                           ("medium", "at_risk"), ("clean", "secure")])
+def test_security_verdict_matches_check_security(name, verdict):
+    """Sweep D: the agent card and /api/agents had no security result. It is
+    `check --security --json`'s security score and verdict for the log."""
+    from click.testing import CliRunner
+
+    from agentwatch.cli import cli
+
+    log = FIXTURES / f"check_security_{name}.jsonl"
+    first = agent_status.build([_agent(log)])["agents"][0]
+    assert first["security"] == {"score": None, "verdict": None, "findings": None,
+                                 "pending": True}  # scanned off the request path
+    assert agent_status.wait_security(10)
+    row = agent_status.build([_agent(log)])["agents"][0]
+    assert row["security"]["pending"] is False
+    check = json.loads(CliRunner().invoke(
+        cli, ["check", "--security", "--json", "--log", str(log)]).output)
+    assert row["security"]["verdict"] == check["security_verdict"] == verdict
+    assert row["security"]["score"] == check["security_score"]
+    assert row["health"]["score"] == check["health_score"]
+    # LOW findings alone are secure too: test_low_only_secure.py
+    assert (row["security"]["findings"] > 0) == (verdict != "secure")
+
+
+def test_card_shows_the_security_verdict():
+    from agentwatch import visual
+
+    assert "securityTone(s.security.score, s.security.verdict)" in visual.PAGE
+
+
+def test_security_stays_off_the_request_and_follows_a_grown_log(log, monkeypatch):
+    """QA on #314: scanning security in the request made a cold /api/agents
+    on 5 large logs take 7.4 s. The request queues it; a grown log keeps its
+    last verdict, marked pending, until the new scan lands."""
+    started = []
+    real = agent_status._security
+    gate = threading.Event()
+
+    def slow(path, actions):
+        started.append(len(actions))
+        gate.wait(5)
+        return real(path, actions)
+
+    monkeypatch.setattr(agent_status, "_security", slow)
+    gate.set()
+    agent_status.build([_agent(log)])
+    assert agent_status.wait_security(10)
+    done = agent_status.build([_agent(log)])["agents"][0]["security"]
+    assert done["pending"] is False and done["verdict"]
+    gate.clear()
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(_call(3, "Read", {"file_path": "/w/a.py"}, "2026-11-01T10:05:00Z"))
+                + "\n")
+    t = time.perf_counter()
+    grown = agent_status.build([_agent(log)])["agents"][0]["security"]
+    assert time.perf_counter() - t < 2  # never waits for the scan
+    assert grown == {**done, "pending": True}
+    gate.set()
+    assert agent_status.wait_security(10)
+    assert agent_status.build([_agent(log)])["agents"][0]["security"]["pending"] is False
+    assert started[1] > started[0]  # the grown log's actions were scanned

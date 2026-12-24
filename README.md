@@ -91,6 +91,26 @@ before a catastrophic command or a read of your secrets files
 /plugin install agentwatch@agentwatch
 ```
 
+The plugin runs the `agentwatch` command, so install AgentWatch first (see
+Install). Without it on your PATH the plugin can't do anything, and says so
+in Claude Code once a day (where `sh` is available: macOS, Linux, Git Bash on
+Windows). `agentwatch guard status` shows whether the plugin
+looks installed.
+
+The guard also asks before the agent changes agentwatch's own controls:
+`agentwatch guard off`, `budget off`, `budget set`, `notify on|off` or `hook`
+run through Bash, or a write to or delete of agentwatch's settings and state
+files (`~/.cache/agentwatch/coach`, `%LOCALAPPDATA%\agentwatch\coach`, the
+plugin's data dir) or its suppression files (`~/.config/agentwatch/ignore.toml`,
+`<project>/.agentwatch/ignore.toml`). Run those commands yourself, in a terminal. The guard is a
+seatbelt, not a sandbox: an agent that wants to get around it can (a
+`python -c` write, a program name built at run time). Use Claude Code
+permissions or a sandbox to contain an agent.
+
+`agentwatch notify on` adds an alert (desktop, plus a Slack-style webhook with
+`--webhook URL`) when a session needs your permission or input, or has
+finished; `agentwatch notify off` turns it off.
+
 ### Spend caps
 
 Claude Code's `--max-budget-usd` works only with `claude -p`. With the
@@ -132,7 +152,7 @@ Every session gets a **health score** from 0 to 100:
 | 40-59 | spinning | Wasting effort, time to step in |
 | 0-39 | stuck | Not getting anywhere |
 
-The score blends three things:
+It looks at three things:
 
 - **Health checks**: going in circles, failing over and over, no progress,
   editing the same file over and over.
@@ -142,12 +162,19 @@ The score blends three things:
 - **Efficiency**: estimated cost, and how much went on steps that led
   nowhere.
 
+`agentwatch check` (and `subagents`, `report` and the `visual` page) scores
+the health checks alone, shown as `Health (detectors)`; its exit code uses
+that score. The live dashboards (`watch`, `watch-all`) blend all three (40%
+health checks, 30% efficiency, 30% context), shown as `Overall (detectors +
+efficiency + rot)`. So the same session can score differently in each; see
+[how the score works](https://agentwatch.info/what-it-checks/).
+
 With `--security`, you also get a verdict (secure, at risk or compromised)
 from checks for leaked keys, prompt injection, dangerous commands and data
 sent somewhere unexpected. Only a high or critical finding can make a session
 compromised; low and medium findings alone stop at at risk. Destructive or
-access findings (`rm -rf`, `sudo`, `chmod`, credential file reads) alone also
-stop at at risk; compromised needs a leak, injection or exfiltration finding of
+access findings (`rm -rf`, `sudo`, `chmod`, credential file reads, `curl ... |
+sh`, the agent running `agentwatch budget off`) alone also stop at at risk; compromised needs a leak, injection or exfiltration finding of
 medium or above too. Reverse shells, listeners, log wiping and disabling
 security can still make a session compromised on their own. All checks are plain rules, not AI: free to run and the
 same answer every time.

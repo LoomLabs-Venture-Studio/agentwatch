@@ -22,9 +22,9 @@ def test_scan_log_matches_security_scan_and_names_rules():
     res = fc.scan_log(str(FIXTURE), examples=1)
     assert res["exit"] == "2"
     rules = {(f["signal"], f["rule"]) for f in res["findings"]}
-    assert ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*") in rules
+    assert ("prompt_injection", "ignore (?:all )?(?:previous |prior )?instructions") in rules
     assert ("secret_leak", "aws_access_key@file_write") in rules
-    assert ("credential_access", "token") in rules
+    assert ("dns_exfil", r"dig\s+.*\.") in rules
     assert all(f["rule"] != "?" for f in res["findings"])
     # evidence is one redacted line: the example key never appears in full
     assert not any("AKIAIOSFODNN7EXAMPLE" in f["evidence"] for f in res["findings"])

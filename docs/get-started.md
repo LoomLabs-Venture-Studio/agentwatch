@@ -155,7 +155,7 @@ working, then ran the same failing test six times in a row.
   HEALTH REPORT
 ══════════════════════════════════════════════════
 
-  Overall:   😓 STRUGGLING (71%)
+  Health (detectors):  😓 STRUGGLING (71%)
 
   Progress     😓 70%
   Errors       🔄 40%
@@ -180,7 +180,10 @@ working, then ran the same failing test six times in a row.
 
 How to read it:
 
-- **Overall** is the health score, from 0 to 100, and its word.
+- **Health (detectors)** is the health score, from 0 to 100, and its word.
+  It comes from the health checks alone. The live dashboard's score, labelled
+  **Overall (detectors + efficiency + rot)**, also blends in efficiency and
+  context health, so the two can differ for the same session.
 - **Progress 70%** and **Errors 40%** are the scores, out of 100, of the areas
   that lost points. They aren't percentages of steps. Areas with no problems
   aren't listed.

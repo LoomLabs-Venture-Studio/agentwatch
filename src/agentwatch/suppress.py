@@ -28,6 +28,9 @@ of at least at risk):
 - an id that may name more than one finding floors: the id took nothing
   beyond the signal name, or its ``details.command`` was cut at the
   detector's limit or holds a redaction mask;
+- a LOW finding never floors: counted, it could not make the session at risk
+  (health.score.calculate_security_score), so suppressing it must not. Nothing
+  worse hides behind it: the scan keeps the worst finding per dedup key;
 - otherwise an id-suppressed command is checked by a rescan with that
   command neutralised: a different command of the same signal that the
   session scan had merged into it comes back as its own finding and counts.
@@ -465,6 +468,7 @@ def resolve(supp: Suppressions, warnings: Iterable[Any], actions: list[Any],
     all; past a cap, that signal's id-suppressed findings floor
     (``RESCAN_LIMIT``), never clear.
     """
+    from agentwatch.detectors.base import Severity
     from agentwatch.detectors.security.secret_scanner import redact_truncate
 
     all_w = list(warnings)
@@ -474,7 +478,10 @@ def resolve(supp: Suppressions, warnings: Iterable[Any], actions: list[Any],
         return out
     risk_only = _risk_only_signals()
 
-    def floor(w: Any, reason: str) -> None:
+    def floor(w: Any, reason: str, seen: Any = None) -> None:
+        # *seen*: what a rescan still found under *w*'s id; LOW never floors.
+        if all(f.severity is Severity.LOW for f in (w, seen or w)):
+            return
         out.floored.setdefault(id(w), set()).add(reason)
 
     # signal -> {id(action): fields to clear}, for that signal's rescans only
@@ -546,7 +553,7 @@ def resolve(supp: Suppressions, warnings: Iterable[Any], actions: list[Any],
                     # Still found with its actions neutralised: not just them.
                     for w in by_id:
                         if finding_id(w) == nid:
-                            floor(w, AMBIGUOUS_ID)
+                            floor(w, AMBIGUOUS_ID, nw)
                     continue
                 if nid in shown:
                     continue

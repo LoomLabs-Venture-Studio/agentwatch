@@ -439,15 +439,33 @@ def _is_false_positive(
 
 
 _HOST_RE = compile_linear(r"[^/?#\\\s;]*")
+# What may follow a bracketed IPv6 host's "]": an optional port, then the
+# end of the URL (/, ?, #, whitespace or the end of the text). Not a quote:
+# a shell joins [::1]".evil.com" into [::1].evil.com.
+_AFTER_BRACKET_RE = compile_linear(r"(?::[0-9]{1,5})?(?=[/?#\s]|\Z)")
 
 
 def _url_host(rest: str) -> str:
     """Lower-case host of the URL whose userinfo ends just before *rest*
-    (``@db.host:5432/app...``), without port or brackets."""
-    authority = _HOST_RE.match(rest.lstrip("@")).group(0)
+    (``@db.host:5432/app...``), without port or brackets.
+
+    A bracketed host counts only when its ``]`` ends the authority (an
+    optional ``:port``, then the end of the URL): ``[::1].evil.com``,
+    ``[::1]:5432,evil.com``, ``[::1]".evil.com"`` or ``[::1];x`` is returned with its brackets
+    and the rest, so it is never a local host (#264). Nor is a host
+    followed by ``\\`` (``localhost\\<newline>.evil.com``)."""
+    body = rest.lstrip("@")
+    authority = _HOST_RE.match(body).group(0)
     host = authority.rsplit("@", 1)[-1].lower()
     if host.startswith("["):
-        return host[1:].split("]", 1)[0]
+        close = host.find("]")
+        # Judged on the text itself: _HOST_RE also stops at "\\" and ";".
+        after = len(authority) - len(host) + close + 1
+        if close > 0 and _AFTER_BRACKET_RE.match(body, after):
+            return host[1:close]
+        return host
+    if body.startswith("\\", len(authority)):
+        return host + "\\"  # an escape or line continuation: more host may follow
     head, _, port = host.rpartition(":")
     return head if head and port.isdigit() else host
 
@@ -890,6 +908,12 @@ def _redact_window(window: str) -> str:
     return redact_secrets(window)
 
 
+def redact_repeated(text: str) -> str:
+    """``redact_secrets`` for text a detector sees again on the next pass:
+    memoized, unless it is too long to keep in the cache."""
+    return _redact_window(text) if len(text) <= 4096 else redact_secrets(text)
+
+
 # ---------------------------------------------------------------------------
 # SecretLeakScanner
 # ---------------------------------------------------------------------------
@@ -909,6 +933,8 @@ def _example_cap(m: MatchLike, label: str) -> Severity | None:
     if label in _KEY_LABELS:
         return None
     start, end = _value_span(m, label)
+    if label == "password_assignment" and stock_default_cap(m.string[start:end]):
+        return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
     if label in _LOCAL_DB_LABELS:
         # A stock password on a loopback or compose host (local_defaults).
         cap = _local.url_lowered(m.string, start, end)
@@ -1235,11 +1261,216 @@ def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[Match
     A DB URL's host tail stops only at whitespace, so it can run over the
     next URL: in raw JSON a newline is the two chars ``\\n``, and URLs may be
     glued with ``;``. Resuming after the whole match would skip that URL.
+    A password_assignment match without a value (password_value: prompt
+    text) resumes at its quote, so a real assignment that quote opens
+    (``read -p "Password: " PW; DB_PASSWORD="..."``) is still matched.
     """
+    if label == "password_assignment":
+        yield from (m for m, _ in _password_scan(pattern, text))
+        return
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
         yield m
         pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
+
+
+def _password_scan(pattern: PatternLike, text: str) -> Iterator[tuple[MatchLike, bool]]:
+    """(match, password_value(match)) for each password_assignment match,
+    as _iter_matches finds them; the quote state of a line is carried from
+    one match to the next (_QuoteReader), so a line is read once."""
+    reader = _QuoteReader(text)
+    pos = 0
+    while (m := pattern.search(text, pos)) is not None:
+        value = password_value(m, reader)
+        yield m, value
+        pos = m.end() if value else _password_quote(m)
+
+
+# How far back on its line a password value's quote is read (password_value).
+_PASSWORD_LOOKBACK = 256
+# What follows a prompt string's closing quote in code: `"Password: ")`,
+# `"Password:", ""`, `"Password: " + name`, `"Password: "; ...`.
+# Not `.`: in a shell `"Password: ".x` is one word (#317 QA round 2).
+_AFTER_PROMPT = frozenset("),;+]}&|<>")
+# A value that only names where a password comes from: an environment or
+# command read (${DB_PASSWORD}, $DB_PASSWORD, $(cat pw)), a template
+# ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
+# lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
+# reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
+# (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
+# a `$(...)` printing a literal (_substitution_reference), and `{...}`
+# holding a digit (`{x9fQz7kk9}`; a format field is a name: `{password}`,
+# `{db.password}`).
+_PASSWORD_REFERENCE_RE = compile_linear(
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=])?\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}"
+    r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
+)
+_REFERENCE_CHARS = frozenset("${%")
+# `$(...)` (R4, round 3) is a value only when its first command prints a
+# literal: echo / printf, also behind a wrapper (`command echo x`, `timeout 5
+# echo x`, `/bin/echo x`, `busybox echo x`), or a program that prints its
+# stdin given a literal here-string (`cat <<<x`, `base64 -d <<<x`). Any other
+# program (`date +%s`, `node gen.js`, `psql ...`) is a reference.
+_PRINTS = frozenset({"echo", "printf"})
+_PRINTS_STDIN = frozenset({
+    "cat", "tac", "head", "tail", "rev", "tr", "cut", "sed", "awk", "base64", "base32",
+    "basenc", "xxd",
+})
+_COMMAND_END_RE = compile_linear(r"[|;&\n]")
+
+def _password_quote(m: MatchLike) -> int:
+    """Index of the quote that opens a password_assignment match's value:
+    the value holds no quote, so it is the last one before the closing
+    quote."""
+    text, start, end = m.string, m.start(), m.end() - 1
+    return max(text.rfind("'", start, end), text.rfind('"', start, end))
+
+
+def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
+    """The password_assignment matches of *pattern* in *text* that hold a
+    value (password_value), found as the scanner finds them."""
+    return (m for m, value in _password_scan(pattern, text) if value)
+
+
+def _prints_literal(operands: list[str]) -> bool:
+    """An operand of echo / printf is a literal, read up to the first
+    redirection or substitution (`2>/dev/null`, `$(pass show x)`: not text
+    it prints as written)."""
+    for w in operands:
+        if any(c in w for c in "<>`") or "$(" in w:
+            return False
+        if _literal_word(w):
+            return True
+    return False
+
+
+def _literal_word(word: str) -> bool:
+    """*word* is text written here: not an option, a variable or a printf
+    format (`%s`)."""
+    return not word.startswith("-") and not any(c in word for c in "$%`") \
+        and any(c.isalnum() for c in word)
+
+
+def _substitution_reference(inner: str) -> bool:
+    """The command of a `$(...)` password value does not print a literal (see
+    _PRINTS)."""
+    from .shell_words import program_index
+
+    end = _COMMAND_END_RE.search(inner)
+    first, here, after = (inner[:end.start()] if end else inner).partition("<<<")
+    words, rest = first.split(), after.split()
+    if words and words[0] in _PRINTS:
+        return False
+    words += rest[1:]
+    k = program_index(words)
+    if k is not None and words[k].rsplit("/", 1)[-1] == "busybox":
+        k = k + 1 if k + 1 < len(words) else None
+    if k is None:
+        return True
+    program = words[k].rsplit("/", 1)[-1]
+    if program in _PRINTS:
+        return not _prints_literal(words[k + 1:])
+    return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
+
+
+def _reference(value: str) -> bool:
+    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE,
+    narrowed as described there)."""
+    if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
+            value):
+        return False
+    if value.startswith("$("):
+        return value.endswith(")") and _substitution_reference(value[2:-1])
+    if value[0] == "{" and value[1] != "{":
+        if any(c.isdigit() for c in value):
+            return False  # `{x9fQz7kk9}`: a field names a thing, not a digit string (#317)
+    return True
+
+
+# Stock local defaults (F1, round 3): `${NAME:-postgres}` is a password that
+# applies only when nothing is set, and is a well-known default. The finding
+# is kept, at LOW. Exact, lowercase.
+STOCK_DEFAULT_PASSWORDS = frozenset({
+    "postgres", "changeme", "password", "secret", "admin", "root", "example", "test", "dev",
+    "local", "mysql", "pass", "passwd", "changeit", "development",
+})
+_STOCK_DEFAULT_RE = compile_linear(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([a-z]+)\}")
+
+
+def stock_default_cap(value: str) -> Severity | None:
+    """LOW when *value* is exactly `${NAME:-<stock default>}` (also `-`,
+    `:=`, `=`) with a default in STOCK_DEFAULT_PASSWORDS; else None (keep)."""
+    m = _STOCK_DEFAULT_RE.fullmatch(value)
+    if m is None or m.group(1) not in STOCK_DEFAULT_PASSWORDS:
+        return None
+    return Severity.LOW
+
+
+class _QuoteReader:
+    """Which quote is open at a position of *text*, read left to right from
+    the start of the line (quotes and backslash escapes) and carried from
+    one call to the next on the same line, so each char is read once."""
+
+    __slots__ = ("text", "cr", "line", "pos", "inside")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.cr = "\r" in text
+        self.line = -2
+        self.pos = 0
+        self.inside: str | None = None
+
+    def open_at(self, line: int, quote: int) -> str | None:
+        text = self.text
+        if line != self.line or self.pos > quote:
+            self.line, self.pos, self.inside = line, line + 1, None
+        i, inside = self.pos, self.inside
+        while i < quote:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if inside is None:
+                if c == "'" or c == '"':
+                    inside = c
+            elif c == inside:
+                inside = None
+            i += 1
+        self.pos, self.inside = i, inside
+        return inside
+
+
+def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
+    """A password_assignment match holds an actual value: the quote after
+    the label is not the end of a prompt string (the string the label is in,
+    closed by that same quote char and followed by code: ``read -rsp
+    "Password: " PW``, ``getpass("Password: ")``), the value stays on one
+    line and is not a variable, template or format reference. The quote is
+    judged by reading the line up to it (quotes and backslash escapes, at
+    most _PASSWORD_LOOKBACK chars back); a line start further back is not
+    read and the value counts. Only a value that starts with a space or one
+    of _AFTER_PROMPT, and holds no `<` (a redirection or here-string feeding
+    the prompt), can be prompt text; any other is a value at once."""
+    text = m.string
+    quote = _password_quote(m)
+    value = text[quote + 1 : m.end() - 1]
+    if "\n" in value or "\r" in value or _reference(value):
+        return False
+    first = value[0]
+    if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:
+        return True  # `"Password: " PW <<< "x9f!Qz7#kk"`: a literal fed to it
+    if reader is None:
+        reader = _QuoteReader(text)
+    lo = max(0, quote - _PASSWORD_LOOKBACK)
+    line = text.rfind("\n", lo, quote)
+    if reader.cr:
+        line = max(line, text.rfind("\r", lo, quote))
+    if line < 0 and lo > 0:
+        return True  # the line starts out of view
+    inside = reader.open_at(line, quote)
+    # The quote closes the string the label is in: what follows is a prompt's
+    # own code (a space, `)`, `,`, `+`, ...), not a value.
+    return inside != text[quote]
 
 
 def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
@@ -1251,11 +1482,16 @@ def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> b
     """
     if label in _URL_LABELS or label == "url_credentials":
         start, end = _value_span(m, label)
-        rest = m.string[end : m.end() if label in _URL_LABELS else end + 512]
-        local = _url_host(rest) in _LOCAL_HOSTS
+        # One char past a DB URL's match: its tail stops at "@" and "\\",
+        # which _url_host must see (``@[::1]@evil.com`` is not local).
+        rest = m.string[end : m.end() + 1 if label in _URL_LABELS else end + 512]
+        # One scheme, no +srv: mongodb+srv://u:root@localhost/ is not local.
+        local = _url_host(rest) in _LOCAL_HOSTS and _local.one_scheme(m.string, start - 1)
         return _is_false_positive(m.string[start:end], file_path, stock_ok=local)
     validator = _PII_VALIDATORS.get(label)
     if validator is not None and not validator(_match_value(m)):
+        return True
+    if label == "password_assignment" and not password_value(m):
         return True
     return _is_false_positive(_match_value(m), file_path)
 

@@ -150,7 +150,11 @@ def test_deny_mode_blocks_every_call(tmp_path):
         out = _out(_pre(tool_id))
         assert out["permissionDecision"] == "deny"
         assert "about $6.00 (cap $5.00" in out["permissionDecisionReason"]
-        assert "agentwatch budget set" in out["permissionDecisionReason"]
+        # Addressed to the user, fixed text: it never tells the agent how to lift
+        # the cap (the guard asks before `budget set|off`).
+        assert out["permissionDecisionReason"].endswith(
+            "Stop and ask the user to raise or remove the cap.")
+        assert "agentwatch budget" not in out["permissionDecisionReason"]
 
 
 def test_80_percent_advisory_once_per_cap(tmp_path):
@@ -320,13 +324,43 @@ def test_cli_rejects_bad_input():
     assert runner.invoke(cli, ["budget", "set"]).exit_code == 2
     assert runner.invoke(cli, ["budget", "set", "--session", "-1"]).exit_code == 2
     assert runner.invoke(cli, ["budget", "set", "--session", "nan"]).exit_code == 2
-    assert runner.invoke(cli, ["budget", "set", "--session", "0"]).exit_code == 2  # no cap left
+    # Removing a cap that is not set leaves no caps: budget off, not an error. (It used to
+    # be refused with "give --session", and a set cap stayed in force; see
+    # test_cli_zero_on_the_last_cap_turns_the_budget_off.)
+    result = runner.invoke(cli, ["budget", "set", "--session", "0"])
+    assert result.exit_code == 0 and not budget.budget_path().exists()
+    assert result.output == "agentwatch budget: off\n"
+    # --action alone, with no cap set, is still refused.
+    result = runner.invoke(cli, ["budget", "set", "--action", "deny"])
+    assert result.exit_code == 2 and "no cap set" in result.output
     result = runner.invoke(cli, ["budget", "set", "--block", "0.004"])
     assert result.exit_code == 2 and "the smallest cap is $0.01" in result.output
     assert runner.invoke(cli, ["budget", "set", "--day", "0.01"]).exit_code == 0
     assert "day $0.01" in runner.invoke(cli, ["budget", "status"]).output
     budget.save_budget(None)
     assert not budget.budget_path().exists()
+
+
+def test_cli_zero_on_the_last_cap_turns_the_budget_off(tmp_path):
+    runner = CliRunner()
+    runner.invoke(cli, ["budget", "set", "--session", "0.01", "--action", "deny"])
+    _spend(tmp_path, 1.0)
+    assert _out(_pre("a"))["permissionDecision"] == "deny"
+
+    result = runner.invoke(cli, ["budget", "set", "--session", "0"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "agentwatch budget: off (that was the last cap)\n"
+    assert not budget.budget_path().exists()
+    assert _pre("b") is None  # the deny cap is gone
+    assert runner.invoke(cli, ["budget", "status"]).output.startswith("agentwatch budget: off")
+
+
+def test_cli_zero_keeps_the_other_caps():
+    runner = CliRunner()
+    runner.invoke(cli, ["budget", "set", "--session", "5", "--day", "9", "--action", "deny"])
+    result = runner.invoke(cli, ["budget", "set", "--session", "0"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(budget.budget_path().read_text()) == {"day": 9.0, "action": "deny"}
 
 
 def test_cli_status_shows_session_spend(tmp_path):

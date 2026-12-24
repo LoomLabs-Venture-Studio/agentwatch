@@ -430,7 +430,7 @@ class TeamHealthReport:
     team_id: int
     team_name: str
     overall_score: int  # 0-100 weighted average of members
-    member_scores: dict[int, int]  # pid -> score
+    member_scores: dict  # member key (pid, or watch-all's log path) -> score
     member_count: int
     subagent_count: int
     cross_agent_warnings: list["Warning"]  # team-level patterns
@@ -445,7 +445,7 @@ class TeamHealthReport:
             "team_name": self.team_name,
             "overall_score": self.overall_score,
             "status": self.status,
-            "member_scores": self.member_scores,
+            "member_scores": {str(k): v for k, v in self.member_scores.items()},
             "member_count": self.member_count,
             "subagent_count": self.subagent_count,
             "cross_agent_warnings": [w.to_dict() for w in self.cross_agent_warnings],
@@ -453,16 +453,24 @@ class TeamHealthReport:
 
 
 def calculate_team_health(
-    member_reports: dict[int, HealthReport],
+    member_reports: dict,
     root_pid: int,
     team_name: str = "",
+    root_key=None,
 ) -> TeamHealthReport:
     """Calculate aggregate health for a team of agents.
 
     The root agent's score is weighted more heavily (50%), while
     sub-agents split the remaining 50% equally.  If multiple sub-agents
     are struggling, a cross-agent warning is emitted.
+
+    *member_reports* is keyed by member: by pid, or by anything else that
+    tells members apart (watch-all keys by log path, because Claude Code
+    subagent logs share their session's pid); *root_key* is the root's key
+    (default *root_pid*).
     """
+    if root_key is None:
+        root_key = root_pid
     from agentwatch.detectors.base import Category, Severity
     from agentwatch.detectors.base import Warning as Warn
 
@@ -477,13 +485,13 @@ def calculate_team_health(
             cross_agent_warnings=[],
         )
 
-    member_scores: dict[int, int] = {
-        pid: r.overall_score for pid, r in member_reports.items()
+    member_scores = {
+        key: r.overall_score for key, r in member_reports.items()
     }
-    subagent_pids = [pid for pid in member_reports if pid != root_pid]
+    subagent_pids = [key for key in member_reports if key != root_key]
 
     # Weighted average: root gets 50%, subagents split 50%
-    root_score = member_scores.get(root_pid, 100)
+    root_score = member_scores.get(root_key, 100)
     if subagent_pids:
         sub_avg = sum(member_scores[p] for p in subagent_pids) / len(subagent_pids)
         overall = int(root_score * 0.5 + sub_avg * 0.5)
@@ -563,21 +571,25 @@ SECURITY_RISK_ONLY_SIGNALS: frozenset[str] = frozenset({
     "new_skill",  # new_skill
     "skill_chain",  # skill_chain
     "skill_install",  # skill_install
+    "remote_script",  # remote_script (download-and-run outside skills)
+    "monitor_tamper",  # monitor_tamper (agentwatch's own controls changed)
 })
 
 _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
 
 
 def is_risk_only(warning: "Warning") -> bool:
-    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, or an exfil_pattern
+    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, an exfil_pattern
     the detector lowered as a plain docs lookup (details.lowered ==
-    "docs_lookup", network.py). An unlowered exfil_pattern stays compromise
-    class."""
+    "docs_lookup", network.py), or a credential_exfil lowered because only
+    public or test material was read (details.lowered == "public_material",
+    credentials.py). Unlowered, both stay compromise class."""
     if warning.signal in SECURITY_RISK_ONLY_SIGNALS:
         return True
+    lowered = warning.details.get("lowered")
     return (
-        warning.signal == "exfil_pattern"
-        and warning.details.get("lowered") == "docs_lookup"
+        (warning.signal == "exfil_pattern" and lowered == "docs_lookup")
+        or (warning.signal == "credential_exfil" and lowered == "public_material")
     )
 
 
@@ -606,16 +618,19 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     is floored at ``SECURITY_AT_RISK_FLOOR``.
 
     Not escalated: the same deduction, always floored at
-    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings (even CRITICAL) and low
-    compromise-class findings alone can make a session at risk, never
-    compromised. Finding severities themselves are never changed.
+    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings alone (even CRITICAL) can
+    make a session at risk, never compromised. Finding severities themselves
+    are never changed.
+
+    Only LOW findings: 100, secure (board, 2026-12). They are still listed.
+    Next to anything above LOW they deduct as usual.
 
     Returns:
         Score from 0-100 (100 = secure, 0 = compromised)
     """
     security_warnings = [w for w in warnings if w.is_security]
 
-    if not security_warnings:
+    if all(w.severity is Severity.LOW for w in security_warnings):  # or none
         return 100
 
     score = 100

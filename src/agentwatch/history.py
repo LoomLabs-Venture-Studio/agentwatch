@@ -3,7 +3,9 @@
 One SQLite file per user, ``history.db`` in the data dir (``data_dir()``):
 ``%LOCALAPPDATA%\\agentwatch`` on Windows, else ``$XDG_DATA_HOME/agentwatch``
 or ``~/.local/share/agentwatch``, created 0700 on POSIX. Kept until
-``history prune``; the default retention is unlimited.
+``history prune``; the default retention is unlimited. A pruned session's log
+is not read again while it stays unchanged (``pruned``: its path hash, size
+and mtime); a log written to after the prune is a live session again.
 
 What is stored, and nothing else (no transcript text, prompts, commands,
 tool output or full paths):
@@ -40,7 +42,7 @@ import sys
 import time
 from datetime import timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ACTIVE_S = 60  # a log written this recently is still being written
 _POOL_MIN = 8  # parse in worker processes from this many changed logs
@@ -108,6 +110,26 @@ _MIGRATIONS: list[list[str]] = [[
     # Rows synced before this version have no breakdown: make the next sync
     # re-read their logs (a log no longer on disk keeps none).
     "UPDATE sessions SET size = -1",
+], [
+    # Logs `history prune` removed, as they were then: sync skips one until
+    # it changes, so a prune is not undone by the next sync (size -1: a row
+    # migration 2 marked for a re-read; then the mtime alone must match).
+    """
+    CREATE TABLE IF NOT EXISTS pruned (
+        log_hash TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL
+    )""",
+], [
+    # Parser fixes since (Copilot CLI tokens, Gemini/Cline model, Claude Code
+    # call-started records counted twice): re-read every log once, as
+    # migration 2 did. Pruned logs have no row, so they stay out; a row whose
+    # log is gone keeps its numbers.
+    "UPDATE sessions SET size = -1",
+], [
+    # A Claude Code subagent log is now stored under its parent session's id
+    # (it was `agent-<id>`): re-read those rows on the next sync.
+    "UPDATE sessions SET size = -1 WHERE agent = 'claude-code' AND session_id LIKE 'agent-%'",
 ]]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -364,7 +386,7 @@ class _Tap:
                 "cache_write_1h_tokens": 0, "cache_read_tokens": 0, "cost_usd": 0.0,
                 "cache_saved_usd": 0.0,
             })
-            m["calls"] += 1
+            m["calls"] += max(a.api_calls, 1)  # a session total covers several
             m["input_tokens"] += a.tokens_in
             m["output_tokens"] += a.tokens_out
             m["cache_write_tokens"] += a.cache_creation_tokens
@@ -461,7 +483,7 @@ def _store(conn, h, agent, sid, project, st, res, now) -> None:
         first = dict(conn.execute(
             "SELECT key_hash, first_seen FROM findings WHERE log_hash = ?", (h,)
         ))
-        for table in ("findings", "session_models", "session_errors"):
+        for table in ("findings", "session_models", "session_errors", "pruned"):
             conn.execute(f"DELETE FROM {table} WHERE log_hash = ?", (h,))
         conn.execute(
             """INSERT INTO sessions VALUES
@@ -511,6 +533,8 @@ def sync(
     days: float | None = None,
     include_active: bool = False,
     now: float | None = None,
+    full: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
     """Bring the store up to date with every agent's logs on disk.
 
@@ -518,7 +542,10 @@ def sync(
     matches its row is skipped; a changed one is re-scanned whole and its
     findings replaced (first_seen kept). Logs written in the last ACTIVE_S
     seconds wait unless *include_active*; *days* skips logs not written in
-    that many days. Returns counts.
+    that many days; a log `prune` removed is skipped until it changes.
+    *full* re-reads every log, changed or not (after a parser fix); the
+    other rules still apply. *progress*(done, total) is called once the
+    logs to read are known and after each one is stored. Returns counts.
     """
     from agentwatch.agents import ADAPTERS
 
@@ -526,7 +553,10 @@ def sync(
     known = {h: (size, mt) for h, size, mt in conn.execute(
         "SELECT log_hash, size, mtime_ns FROM sessions"
     )}
-    counts = {"new": 0, "updated": 0, "unchanged": 0, "active": 0, "older": 0}
+    pruned = {h: (size, mt) for h, size, mt in conn.execute(
+        "SELECT log_hash, size, mtime_ns FROM pruned"
+    )}
+    counts = {"new": 0, "updated": 0, "unchanged": 0, "active": 0, "older": 0, "pruned": 0}
     todo: list[tuple[Any, Path, str, os.stat_result]] = []
     seen: set[str] = set()
     for adapter in ADAPTERS:
@@ -543,9 +573,12 @@ def sync(
                 st = path.stat()
             except OSError:
                 continue
+            tomb = pruned.get(h)
             if days is not None and now - st.st_mtime > days * 86400:
                 counts["older"] += 1
-            elif known.get(h) == (st.st_size, st.st_mtime_ns):
+            elif tomb and tomb[1] == st.st_mtime_ns and tomb[0] in (st.st_size, -1):
+                counts["pruned"] += 1
+            elif not full and known.get(h) == (st.st_size, st.st_mtime_ns):
                 counts["unchanged"] += 1
             elif not include_active and now - st.st_mtime < ACTIVE_S:
                 counts["active"] += 1
@@ -556,6 +589,11 @@ def sync(
     def store(i: int, res: dict[str, Any]) -> None:
         adapter, path, h, st = todo[i]
         _store(conn, h, adapter.name, *adapter.history_meta(path), st, res, now)
+        if progress is not None:
+            progress(i + 1, len(todo))
+
+    if progress is not None:
+        progress(0, len(todo))
 
     jobs = [(a.name, str(p)) for a, p, _, _ in todo]
     done = 0
@@ -580,7 +618,13 @@ def sync(
 
 
 def prune(conn: sqlite3.Connection, older_than_days: float, now: float | None = None) -> int:
-    """Delete sessions (and their findings) last active before the cutoff."""
+    """Delete sessions (and their findings) last active before the cutoff.
+
+    Each one's log is remembered as it is now (``pruned``), so a later sync
+    does not add it back; once the log changes it is read again."""
     cutoff = (time.time() if now is None else now) - older_than_days * 86400
     with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO pruned SELECT log_hash, size, mtime_ns FROM sessions"
+            " WHERE ended < ?", (cutoff,))
         return conn.execute("DELETE FROM sessions WHERE ended < ?", (cutoff,)).rowcount

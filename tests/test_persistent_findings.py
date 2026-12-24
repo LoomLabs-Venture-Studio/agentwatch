@@ -124,7 +124,9 @@ def test_secret_scanner_reports_unchanged_buffer_every_time():
 def test_security_score_stable_when_buffer_checked_twice():
     registry = create_registry(mode="all")
     buffer = ActionBuffer()
-    buffer.add(_bash(f"export AWS_ACCESS_KEY_ID={AWS_KEY}"))
+    # Not AWS_KEY: the documented example key is LOW, which alone is secure.
+    key = "AKIA" + "Q7ZK3MXW5T2LHN4B"
+    buffer.add(_bash(f"export AWS_ACCESS_KEY_ID={key}"))
     scores = [calculate_security_score(registry.check_all(buffer)) for _ in range(2)]
     assert scores[0] == scores[1] < 100
 

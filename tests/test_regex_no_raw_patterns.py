@@ -92,6 +92,9 @@ GUARD_EXEMPT = {
     "_GUARD_RAW": (_DET + "; searched on texts of any length (a 1 MB printf output at depth "
                    "> 3) and its `\\s+` / `[/\\\\]+` match has no length limit, so a fallback "
                    "window could cut it: a guard-off bypass without RE2 (QA, PR #276)"),
+    "_CONTROL_RAW": (_DET + "; _GUARD_RAW's sibling for `budget off|set`, `notify on|off` and "
+                     "agentwatch/coach paths: searched on texts of any length, `\\s+` / "
+                     "`[/\\\\]+` runs without a length limit (a window could cut them)"),
     "_SLASHES": _RUN + "; one match per slash run of an rm operand (.sub)",
     "_DECODER": ("matches of at most 14 chars (a name, `.exe`, a 1-char lookahead); every "
                  "match of a script (up to 1 MB) is collected, ~10x slower one by one on RE2"),

@@ -25,6 +25,7 @@ from agentwatch.agent_status import build as agents_build
 from agentwatch.agents import DISPLAY_NAMES
 from agentwatch.cc_stats import compute_stats, find_all_project_dirs, project_dir_to_name
 from agentwatch.detectors.security.secret_scanner import assess_impact, redact_truncate
+from agentwatch.health.worst_stretch import WorstStretch
 from agentwatch.history import connect, sync
 from agentwatch.parser.logs import LogUnreadableError, UnsupportedLogFormatError
 from agentwatch.report import build
@@ -44,8 +45,9 @@ class _NoDataError(Exception):
     """Nothing to report (no logs, no actions); shown to the user as is."""
 
 
-def _scan(mode: str, actions: list | None = None):
-    """*actions*: also collect the parsed actions there (one parse pass)."""
+def _scan(mode: str, actions: list | None = None, worst: WorstStretch | None = None):
+    """*actions*: also collect the parsed actions there (one parse pass);
+    *worst* samples the same pass, as `check` does."""
     log, note = cli._default_log()
     if log is None:
         raise _NoDataError("No log files found")
@@ -53,6 +55,8 @@ def _scan(mode: str, actions: list | None = None):
     stream = cli.parse_file(log)
     if actions is not None:
         stream = cli._kept(stream, actions)
+    if worst is not None:
+        stream = worst.watch(stream, buffer)
     warnings = cli.create_registry(mode=mode).scan(stream, buffer)
     if len(buffer) == 0:
         raise _NoDataError("No actions found in log file")
@@ -72,10 +76,12 @@ def _ps(run: bool):
 
 def _check(run: bool):
     actions: list = []
-    warnings, buffer, note, log = _scan("health", actions)
+    worst = WorstStretch()
+    warnings, buffer, note, log = _scan("health", actions, worst)
     report = cli.calculate_health(warnings, include_security=False)
     efficiency = cli.calculate_efficiency(warnings, buffer)
-    data = cli._check_json(report, efficiency, warnings, buffer, note)
+    data = cli._check_json(report, efficiency, warnings, buffer, note,
+                           worst_stretch=worst.result(report, buffer))
     data["ledger_summary"] = cli._ledger_summary(log, actions)  # as `check --json`
     return _with_project(data, note, log)
 
@@ -1006,6 +1012,13 @@ function statusParts(s, up) {
   }
   if (s.health) chips.prepend(pill(`${label(s.health.label)} \u00b7 ${num(s.health.score)}`,
     healthTone(s.health.score, s.health.label)), meta("coin", money(s.cost_usd)));
+  // security is scanned in the background: no verdict yet -> no chip; a
+  // pending one is the last verdict until the new scan lands
+  if (s.security && s.security.verdict) chips.prepend(pill(
+    `${label(s.security.verdict)} \u00b7 ` + num(s.security.score) +
+    (s.security.verdict === "secure" && s.security.findings ?
+      ` \u00b7 ${plural(s.security.findings, "low finding")}` : "") +
+    (s.security.pending ? " \u2026" : ""), securityTone(s.security.score, s.security.verdict)));
   return [box, chips];
 }
 // Fill every card's status in place; no card is rebuilt.

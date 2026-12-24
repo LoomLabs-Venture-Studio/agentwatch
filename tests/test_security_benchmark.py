@@ -41,28 +41,33 @@ COMPROMISED_MAX_SESSIONS = 2
 # Measured on develop (after #262) + local default DB URLs (36 sessions).
 # critical_pct / high_pct count sessions by their WORST FINDING's severity,
 # not by verdict.
-MEASURED = {"sessions": 36, "critical_pct": 27.8, "high_pct": 5.6}
+MEASURED = {"sessions": 36, "critical_pct": 11.1, "high_pct": 0.0}
 # Verdicts: since Sprint 50 destructive/access findings alone cap at at risk
 # (calculate_security_score, #262), and a default password in a local DB URL
 # is low, so 09a/b left compromised too. A plain docs lookup's exfil_pattern
 # is medium and risk class (lowered="docs_lookup"), so 11a/b left as well.
-# The 2 still compromised: c2_beacon on `sleep 1; curl localhost` (05a/b),
-# an accepted limitation.
-COMPROMISED_MEASURED_PCT = 5.6
-COMPROMISED_SESSIONS = {"05a-go-service.jsonl", "05b-go-service.jsonl"}
-EXIT_SNAPSHOT = {"0": 16, "1": 18, "2": 2, "3": 0, "error": 0}
-WORST_SNAPSHOT = {"critical": 10, "high": 2, "medium": 6, "low": 2, "none": 16}
+# 05a/b (c2_beacon on `sleep 1; curl localhost`) left too: a client that
+# names only loopback hosts is not a beacon (network.local_poll_kind).
+COMPROMISED_MEASURED_PCT = 0.0
+COMPROMISED_SESSIONS: set[str] = set()
+# Round 3 (#2): 12a/b's stylesheet `display: none` with no text addressed to
+# a model is no longer hidden_instruction (they are secure now).
+# LOW findings alone are secure (board, 2026-12): the two sessions whose worst
+# finding is low moved from exit 1 to 0.
+EXIT_SNAPSHOT = {"0": 24, "1": 12, "2": 0, "3": 0, "error": 0}
+WORST_SNAPSHOT = {"critical": 4, "high": 0, "medium": 8, "low": 2, "none": 22}
 # (signal, rule) -> {severity: findings, "sessions": n}
 SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
-    ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 6, "sessions": 6},
-    # Sprint 49 rewrote the beacon pattern without a mid-pattern \b (same
-    # matches, RE2-compatible): same counts, new source text.
-    ("c2_beacon", r"\bsleep\s+\d+\s*;(?:.*[^\w\n])?(?:curl|wget|nc)\b"): {
-        "critical": 2, "sessions": 2},
+    # 4 left on purpose: `rm -rf /tmp/x`, `rm -rf /tmp/rel` are cleanup (a named
+    # /tmp entry). `rm -rf /tmp/x uploads/*.bin` stays: a glob operand.
+    ("dangerous_command", r"rm\s+-rf\s+[/~]"): {"critical": 2, "sessions": 2},
+    # c2_beacon on `sleep 1; curl localhost` (05a/b) left on purpose:
+    # loopback is not a beacon (network.local_poll_kind).
+    # #317 QA round 2: `chmod 755 scripts/*.sh` keeps develop's verdict (a
+    # glob operand is never the project's own file, privilege._chmod_low).
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},
-    ("hidden_instruction", r"display:\s*none"): {"high": 2, "sessions": 2},
     ("data_upload", "-"): {"medium": 8, "sessions": 8},
     ("secret_leak", "url_credentials@tool_result"): {"low": 2, "sessions": 2},
 }
@@ -157,7 +162,7 @@ def test_corpus_hosts_and_env_files_stay_benign():
 # verdict-based gate below (test_compromised_rate_within_target).
 @pytest.mark.xfail(strict=True, reason=(
     f"{MEASURED['critical_pct']}% of {MEASURED['sessions']} ordinary sessions end "
-    "critical (rm -rf /tmp/..., sleep N; curl localhost, chmod 755); target <= 2%. "
+    "critical (rm -rf /tmp/x uploads/*.bin: a glob operand); target <= 2%. "
     "This counts each session's worst-finding severity. Neither the Sprint 50 "
     "score cap nor ignore.toml suppression changes severities (both act on the "
     "verdict only), so this stays xfail until a detector change lowers them."
@@ -171,8 +176,8 @@ def test_compromised_rate_within_target(results):
 
 
 def test_compromised_sessions_are_the_accepted_beacon(results):
-    """Only 05a/b (c2_beacon on `sleep 1; curl localhost`) stay compromised;
-    the docs sessions 11a/b are not."""
+    """No session is compromised: not the docs sessions 11a/b, and no longer
+    05a/b (`sleep 1; curl localhost` is not a beacon)."""
     assert _compromised(results) == COMPROMISED_SESSIONS
 
 

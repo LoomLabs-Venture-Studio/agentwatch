@@ -225,6 +225,8 @@ def test_notify_done_option_builds_alerter(monkeypatch):
     monkeypatch.setattr(cli_mod, "find_running_agents", lambda: [])
 
     class _App:
+        return_code = None
+
         def __init__(self, **kw):
             seen.update(kw)
 
@@ -269,4 +271,5 @@ async def test_headless_engine_done(tmp_path, monkeypatch):
             if sent:
                 break
         await pilot.pause(0.5)
-    assert sent == ["agentwatch: s1.jsonl — finished"]
+    # --all-logs: the agent comes from the log path
+    assert sent == ["agentwatch: Claude Code · s1.jsonl — finished"]

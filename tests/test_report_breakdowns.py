@@ -314,7 +314,7 @@ def test_sync_then_report_json(env):
     assert kinds["test_failure"]["sessions"] == 2
     assert kinds["test_failure"]["sessions_pct"] == round(2 / 3 * 100, 1)
     assert set(kinds) == set(history.ERROR_KINDS)
-    assert all(k["previous"] == 0 and k["delta"] == k["count"] for k in e["by_kind"])
+    assert all(k["previous"] == 0 and k["delta"] is None for k in e["by_kind"])
     assert e["failed_calls"] == len(FAILURES) + 1 and e["sessions"] == 2
     assert {t["tool"]: t["count"] for t in e["by_tool"]}["Bash"] == 8
 
@@ -429,7 +429,7 @@ def test_migration_from_schema_1_rescans_old_rows(env):
     old.close()
 
     conn = history.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION == 5
     assert conn.execute("SELECT size FROM sessions").fetchone()[0] == -1
     counts = history.sync(conn)
     assert counts["updated"] == 1 and counts["unchanged"] == 0

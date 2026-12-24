@@ -314,6 +314,27 @@ def get_status_emoji(status: str) -> str:
     return get_theme().emoji_for(status)
 
 
+# Colour names click.style() accepts; themes also use names Textual knows
+# but click does not ("orange"), which made click.style() raise ValueError.
+_CLICK_COLORS = frozenset(
+    {"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "reset"}
+    | {f"bright_{c}" for c in ("black", "red", "green", "yellow", "blue", "magenta",
+                                "cyan", "white")}
+)
+# Non-click theme colours -> the nearest click colour. 208 is orange in the
+# 256-colour palette (click passes an int through as a 256-colour code).
+_CLICK_FALLBACK: dict[str, str | int] = {"orange": 208}
+
+
+def click_color(color: str | None) -> str | int | None:
+    """A theme colour as a click.style() ``fg``: as is when click knows it,
+    mapped when it is a Textual-only name, else None (no colour), never an
+    error. The Textual UI keeps the theme's own names."""
+    if color in _CLICK_COLORS:
+        return color
+    return _CLICK_FALLBACK.get(color) if isinstance(color, str) else None
+
+
 def get_status_color(status: str) -> str:
     """Get color for status using current theme."""
     return get_theme().color_for(status)
@@ -348,7 +369,7 @@ def get_status_colors() -> dict[str, str]:
 
 # The one security threshold. Every verdict surface (headline, label, JSON
 # status, exit code, dashboard widget) derives from security_tier_from_score():
-#   score == 100  -> "secure"      (exit 0)
+#   score == 100  -> "secure"      (exit 0; no finding above LOW)
 #   50 <= score   -> "at_risk"     (exit 1)
 #   score < 50    -> "compromised" (exit 2)
 # Only a HIGH or CRITICAL finding, in a session with a compromise-class
@@ -370,9 +391,9 @@ def security_tier_from_score(score: float) -> str:
 # Lowest score in the "at_risk" tier, derived from security_tier_from_score()
 # so the threshold lives in one place. calculate_security_score() never goes
 # below it unless there is a HIGH or CRITICAL finding and a compromise-class
-# finding at MEDIUM or above: low and medium findings, and destructive/access
-# findings, alone can make a session at risk, never compromised (board,
-# Sprint 50).
+# finding at MEDIUM or above: medium findings, and destructive/access findings,
+# alone can make a session at risk, never compromised (board, Sprint 50). Low
+# findings alone leave it secure.
 SECURITY_AT_RISK_FLOOR = min(s for s in range(101) if security_tier_from_score(s) == "at_risk")
 
 
@@ -418,3 +439,20 @@ def ascii_safe(default_glyph: str, ascii_fallback: str) -> str:
     if get_current_theme_name() == "ascii":
         return ascii_fallback
     return default_glyph
+
+
+_ASCII_PUNCT = str.maketrans({"\u2014": "-", "\u2192": "->", "\u2026": "..."})
+
+
+def ascii_text(text: str) -> str:
+    """*text* unchanged, or under the ``ascii`` theme with the punctuation
+    agentwatch itself writes (em dash, arrow, ellipsis) as ASCII.
+
+    For detector messages, descriptions and masked values, at display time
+    only: the stored text keeps its glyphs (dedup keys, finding ids and the
+    secret-mask checks read them). Other characters come from user data and
+    are left alone. A path or command quoted inside a finding message is
+    converted with it. Not for a field that is the user's own text (`ledger`
+    and `tools --calls` targets, file paths): it would show a wrong path.
+    """
+    return text.translate(_ASCII_PUNCT) if get_current_theme_name() == "ascii" else text
