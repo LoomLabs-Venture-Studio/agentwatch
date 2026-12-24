@@ -547,7 +547,8 @@ below) of medium or above. Destructive or access findings alone stop at at risk
 and exit 1, even when they are critical: `sudo` and other privilege changes,
 `rm -rf` and other dangerous commands, mass deletes or overwrites, sensitive
 folder and credential file access, suspicious hosts or ports, uploads,
-undeclared connections, and new, networked, chained or installed skills. So
+undeclared connections, downloaded or decoded scripts run unread, changes to
+agentwatch's own controls, and new, networked, chained or installed skills. So
 `sudo rm -rf` on its own exits 1, while a leaked key in a written file
 exits 2. Low and medium findings alone also exit 1 at most. Reverse shells,
 listeners, log wiping and disabling security can make a session compromised
