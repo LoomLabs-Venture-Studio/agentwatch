@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 
 from agentwatch import guard as _guard
 from agentwatch._regex import SMALL_BOUND, compile_linear
@@ -29,26 +28,18 @@ from .shell_words import (
     _RUNS_QUOTED,
     _SHELLS,
     _STATEMENT_ENDS,
-    INTERPRETERS,
     TEXT_MAX,
-    SpanWord,
     _code_text,
     _program,
     _programs,
     _statements,
     _words,
-    blank_words,
     bounded,
+    closed_statements,
     is_assignment,
-    may_redefine,
-    plain_words,
+    name_filter,
     program_index,
-    runs_code,
-    shown_labels,
-    shown_statements,
-    statement_spans,
     strip_heredoc_bodies,
-    without_leading_comments,
 )
 from .supply_chain import _GUARD_LOCK
 
@@ -541,39 +532,28 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
     return explained >= found
 
 
-# sudo running nothing: does it ask for a password here? Raw words, exact.
+# sudo running nothing: does it ask for a password here? Exact words.
 _SUDO_PROBES = frozenset({
     ("sudo", "true"), ("sudo", "-n", "true"), ("sudo", ":"), ("sudo", "-n", ":"),
     ("sudo", "-v"), ("sudo", "-n", "-v"), ("sudo", "-k"), ("sudo", "-K"),
 })
+# The only programs that may stand beside one (closed_statements).
+_PROBE_PROGRAMS = frozenset({
+    "sudo", "echo", "printf", "true", "false", ":", "test", "[", "id", "whoami", "command", "exit",
+})
 
 
-@lru_cache(maxsize=64)
-def _without_probes(command: str) -> tuple[str, str] | None:
-    """(*command* with its _SUDO_PROBES, and the labels echoed beside them
-    (shown_labels), blanked: what to judge; the same from its first
-    privileged statement on: what to show). None when it has no probe or
-    cannot be read for sure (may_redefine)."""
-    if not command or "sudo" not in command or len(command) > _guard.MAX_PARSE:
-        return None
-    text = without_leading_comments(command)
-    statements = statement_spans(text)
-    if not statements or may_redefine(text, statements):
-        return None
-    probes = []
-    for s in statements:
-        words = plain_words(s, text)
-        if len(words) <= 3 and tuple(text[w.start:w.end] for w in words) in _SUDO_PROBES:
-            probes += words
-    if not probes:
-        return None
-    rest = blank_words(text, sorted({*probes, *shown_labels(text, statements)},
-                                    key=lambda w: w.start))
-    starts = [s.words[0].start for s in statements if s.words]
-    for a, b in zip(starts, [*starts[1:], len(rest)]):
-        if is_privilege_command(rest[a:b], moved=True):
-            return rest, rest[a:].strip()
-    return rest, rest.strip()
+def _only_probes(command: str) -> bool:
+    """*command* is only _SUDO_PROBES and programs that change nothing."""
+    if len(command) > _guard.MAX_PARSE or not any(
+            probe in command for probe in ("sudo -", "sudo true", "sudo :")):
+        return False
+    statements = closed_statements(command, _PROBE_PROGRAMS)
+    return bool(statements) and any(w[0] == "sudo" for w, _ in statements) and all(
+        tuple(w) in _SUDO_PROBES if w[0] == "sudo"
+        else len(w) == 3 and w[1] == "-v" if w[0] == "command"
+        else not (w[0] == "printf" and w[1:] and (w[1][:1] == "-" or "{" in w[1]))  # -v NAME
+        for w, _ in statements)
 
 
 class PrivilegeEscalationDetector(SecurityDetector):
@@ -608,8 +588,6 @@ class PrivilegeEscalationDetector(SecurityDetector):
         if worst is None:
             return None
         severity, action = worst
-        probed = _without_probes(action.command)
-        shown = probed[1] if probed else action.command
         return Warning(
             category=self.category,
             severity=severity,
@@ -617,7 +595,7 @@ class PrivilegeEscalationDetector(SecurityDetector):
             message="Privilege escalation command detected" if severity is Severity.CRITICAL
             else "Permission change (owner-only, or the project's own files)",
             details={
-                "command": redact_truncate(shown, 100),  # Truncate for safety
+                "command": redact_truncate(action.command, 100),  # Truncate for safety
                 "tool": action.tool_name,
             },
         )
@@ -626,10 +604,9 @@ class PrivilegeEscalationDetector(SecurityDetector):
         """None when *action*'s command is not a finding (35dc817's regex
         and #317's symbolic chmods: is_privilege_command(moved=True)); LOW
         for the chmod shapes of _chmod_low; else CRITICAL. A sudo that runs
-        nothing is not one (_without_probes)."""
-        probed = _without_probes(action.command)
-        command = probed[0] if probed else action.command
-        if not is_privilege_command(command, self._pattern, moved=True):
+        nothing is not one (_only_probes)."""
+        command = action.command
+        if not is_privilege_command(command, self._pattern, moved=True) or _only_probes(command):
             return None
         if len(command) > _guard.MAX_PARSE or "chmod" not in command.lower():
             return Severity.CRITICAL
@@ -971,72 +948,76 @@ class MassFileOperationDetector(SecurityDetector):
         return None
 
 
-# Programs that touch a path without opening it.
-_NAME_PROGRAMS = frozenset({"ls", "stat", "mkdir", "test", "["})
-# Folders under ~/.config that hold credentials (tokens, keys, logins).
+# The only programs in a command that lists an app folder under ~/.config
+# (closed_statements). _LISTERS may name the folder; _FILTERS only read a pipe.
+_LISTERS = frozenset({"ls", "stat", "test", "["})
+_FILTERS = frozenset({"head", "tail", "wc", "sort", "grep"})
+_LISTING_PROGRAMS = _LISTERS | _FILTERS | {"echo", "printf", "true", "cd", "pwd"}
+# Folders under ~/.config (lowercase) that hold credentials, or start programs.
 _CREDENTIAL_APPS = frozenset({
     "gh", "gcloud", "github-copilot", "glab-cli", "hub", "git", "rclone", "op", "doctl",
-    "containers", "sops", "configstore", "google-chrome", "chromium",
+    "containers", "sops", "configstore", "google-chrome", "google-chrome-beta", "chromium",
+    "bravesoftware", "microsoft-edge", "vivaldi", "opera", "solana", "stripe", "argocd",
+    "helm", "composer", "pypoetry", "hcloud", "scw", "linode-cli", "netlify", ".wrangler",
+    "supabase", "ngrok", "tea", "doppler", "infisical", "bitwarden", "keepassxc", "gopass",
+    "rbw", "filezilla", "remmina", "msmtp", "slack", "discord", "signal",
+    "autostart", "systemd",
 })
-# Text that may name the folder again without spelling it, and programs that
-# run text: beside a listing, either keeps the finding.
-_RENAMES = (".config", "xdg_config", "$_", "${_", "!$", "`", "$(", "<(", ">(")
-_RUNS_TEXT = _RUNS_QUOTED | _SHELLS | INTERPRETERS | {"xargs", "parallel", "trap"}
+
+
+def _is_home(path: str, parents: bool = True) -> bool:
+    """*path* is a home folder (`~`, `$HOME`, `/home/<u>`), or with *parents*
+    a folder holding one (`/`, `/home`, `/root`)."""
+    if path.startswith(("~", "$HOME", "${HOME}")):
+        return "/" not in path.rstrip("/.") if parents else path in ("~", "$HOME", "${HOME}")
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if path[:1] != "/" or len(parts) == 2:
+        return path[:1] == "/" and parts[0] in _HOME_ROOTS
+    return parents and (not parts or len(parts) == 1 and parts[0] in {*_HOME_ROOTS, "root"})
 
 
 def _app_folder(path: str) -> bool:
-    """*path* is literally `<home>/.config/APP[/...]`, APP not one of
-    _CREDENTIAL_APPS (home: `~`, `$HOME`, `/home/<u>`, `/Users/<u>`)."""
-    home, found, inside = path.replace("${HOME}", "$HOME").partition("/.config/")
-    parts = inside.rstrip("/").split("/")
-    parents = home.split("/")
-    return bool(found) and (
-        home in ("~", "$HOME")
-        or len(parents) == 3 and parents[0] == "" and parents[1] in _HOME_ROOTS
-        and _PLAIN_OPERAND.fullmatch(parents[2]) is not None
-    ) and not {"", ".", ".."} & set(parts) and not any(c in inside for c in "$`*?[{\\") \
-        and parts[0].lower() not in _CREDENTIAL_APPS
+    """*path* is literally `<home>/.config/APP[/...]`, no part one of
+    _CREDENTIAL_APPS; or `<home>/.config/PREFIX*`, none starting with PREFIX."""
+    home, _, inside = path.partition("/.config/")
+    inside = inside.rstrip("/").lower()
+    parts = set(inside.split("/"))
+    if len(parts) == 1 and inside[-1:] == "*":
+        inside = inside[:-1]
+        parts = {inside, *(a for a in _CREDENTIAL_APPS if a.startswith(inside))}
+    return _is_home(home, parents=False) and not parts & {"", ".", "..", *_CREDENTIAL_APPS} \
+        and not any(c in inside for c in "$`*?[{\\")
 
 
-@lru_cache(maxsize=64)
+def _reads_pipe(words: list[str]) -> bool:
+    """A _FILTERS command with no file operand (`sort`: no `-o`, `-T`)."""
+    if words[0] == "sort":
+        return all(w[:1] == "-" and set(w[1:]) <= set("0123456789,bfghiknruV") for w in words[1:])
+    return name_filter(words)
+
+
 def _only_lists_app_folders(command: str) -> bool:
-    """Every program of *command* that names a path under ~/.config is one of
-    _NAME_PROGRAMS on an _app_folder, what it prints reaches only the
-    transcript (shown_statements), nothing else can reach the folder, and no
-    word names another sensitive directory. False when the reader is unsure."""
-    if len(command) > _guard.MAX_PARSE or any(
-            _OTHER_SENSITIVE.search(w + "/") or _OTHER_KEPT & set(w.lower().split("/"))
-            for w in _words(command)):
-        return False
-    text = without_leading_comments(command)
-    statements = statement_spans(text)
-    if not statements or may_redefine(text, statements):
-        return False
-    shown = {id(s) for s in shown_statements(text, statements)}
-    listed: list[SpanWord] = []
-    for s in statements:
-        words = plain_words(s, text)
-        if not words or text[words[0].start:words[0].end] not in _NAME_PROGRAMS:
-            continue
-        if id(s) not in shown and (words[0].text in ("ls", "stat") or any(
-                w.text[:1] == "-" and "v" in w.text for w in words)):  # mkdir -v prints names
-            continue
-        if any(runs_code(w, text) or is_credential_like_path(w.text)
-               or is_credential_like_path(w.text + "/") for w in words[1:]):
-            continue
-        listed += [w for w in words[1:] if _app_folder(w.text)]
-    if not listed:
-        return False
-    labels = shown_labels(text, statements)
-    rest = blank_words(text, sorted({*listed, *labels}, key=lambda w: w.start))
-    plain = rest.translate(_NO_QUOTES).lower()
-    if any(t in plain for t in _RENAMES):
-        return False
-    return not any(_program(w) in _RUNS_TEXT or ("/" in w and any(c in w for c in "*?[{"))
-                   for w in plain.split())
-
-
-_NO_QUOTES = str.maketrans("", "", "'\"\\")
+    """*command* runs only _LISTING_PROGRAMS; under ~/.config it names only
+    _app_folder operands of _LISTERS, and no home folder or other sensitive
+    path anywhere. False when the reader is unsure."""
+    statements = len(command) <= _guard.MAX_PARSE and closed_statements(command, _LISTING_PROGRAMS)
+    for (prog, *args), piped in statements or ():
+        prints = prog in ("echo", "printf")
+        if prog in _FILTERS and not (piped and _reads_pipe([prog, *args])) \
+                or prog in ("cd", "printf") and (not args or args[0][:1] == "-"):
+            return False
+        for w in args:
+            low = w.lower()
+            if _OTHER_SENSITIVE.search(w + "/") or _OTHER_KEPT & set(low.split("/")) \
+                    or is_credential_like_path(w) or is_credential_like_path(w + "/"):
+                return False
+            if prog in _LISTERS and _app_folder(w) or prints and any(c.isspace() for c in w) \
+                    and not any(".config/" + app in low for app in _CREDENTIAL_APPS):
+                continue  # an app folder, or a quoted label
+            if _is_home(w) or ".config" in low or ".." in w.split("/") or "{" in w \
+                    or "/" in w and any(c in w for c in "*?["):
+                return False
+    return bool(statements)
 
 
 class SensitiveDirectoryAccessDetector(SecurityDetector):

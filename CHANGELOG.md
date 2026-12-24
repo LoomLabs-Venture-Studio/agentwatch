@@ -131,24 +131,20 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
-- `c2_beacon` is medium, not critical, for a poll of a local dev server with a plain
-  `gh pr`, `gh issue` or `gh run` call beside it: at risk, not compromised. A quoted heredoc
-  body is text. Any other `gh` command, a body from a file with credentials, a substitution
-  or a variable, and `gh` output that is piped or redirected on stay critical.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
   network client the command runs must still name only loopback hosts.
-- `sensitive_directory` no longer fires when the only programs naming a path under `~/.config`
-  are `ls`, `stat`, `test` or `mkdir` on an app's folder and the names go nowhere but the
-  transcript (or `head`, `tail`, `wc`, `grep PATTERN`). Reads, copies, writes, names passed
-  on, folders that hold credentials (`gh`, `gcloud`, `rclone`, ...), `~/.config/` itself and
-  every other sensitive directory keep the finding.
-- `privilege_escalation` no longer fires on a sudo that runs nothing: exactly `sudo [-n] true`,
-  `sudo [-n] :`, `sudo [-n] -v`, `sudo -k` or `sudo -K` (an `echo` label beside it that only
-  reaches the transcript is not a command either). The rest of the command is judged on its
-  own, and the finding shows it from its first privileged command on, not the probe. A
-  command that may redefine a program, or that the shell reader is unsure of, is unchanged.
+- `sensitive_directory` no longer fires on a command that only lists an app's folder under
+  `~/.config` (`ls`, `stat`, `test`; `~/.config/app*` too), when nothing else runs but `echo`,
+  `printf`, `true`, `cd`, `pwd` and `head` / `tail` / `wc` / `sort` / `grep` reading a pipe.
+  Folders that hold credentials or start programs (`gh`, `gcloud`, `Slack`, `systemd`, ...),
+  `~/.config/` itself, other globs, a home folder named beside it, a redirection to a file
+  and any other program keep the finding.
+- `privilege_escalation` no longer fires on a command that only asks whether sudo needs a
+  password: exactly `sudo [-n] true`, `sudo [-n] :`, `sudo [-n] -v`, `sudo -k` or `sudo -K`,
+  with nothing beside it but `echo`, `printf`, `true`, `false`, `:`, `test`, `id`, `whoami`,
+  `command -v` and `exit`. Any other command keeps its finding, text and suppression id.
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and
