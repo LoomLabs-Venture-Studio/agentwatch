@@ -914,7 +914,7 @@ src/agentwatch/
                        iex via the guard's pipe_shell verdict, plus decoded
                        text run by a shell or interpreter (_DECODERS). `tr`
                        is never a decoder, xargs never a runner (gaps:
-                       #328). skill_install: develop's regex, dropped only
+                       #328). skill_install: a regex, dropped only
                        when every match is in a quoted heredoc written to a
                        relative document (#326)
       privilege.py       privilege_escalation: critical, except chmod to an
@@ -931,7 +931,11 @@ src/agentwatch/
                        names loopback only, no other network program (gh,
                        ssh, ...) is in the command and nothing rerouted
                        loopback; private LAN -> medium; unreadable or over
-                       20,000 chars stays critical
+                       20,000 chars stays critical. exfil_pattern: HIGH;
+                       medium and risk class (`docs_lookup`) for <= 2 plain
+                       WebFetch/WebSearch lookups with no MCP tool or network
+                       command in the window and no credential access in the
+                       session
       injection.py       hidden_instruction (HIGH): CSS/markup hiding only
                        with text addressed to a model anywhere in the same
                        content (or obfuscated letters, base64 decoding to an
@@ -1155,7 +1159,7 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   security 0 (board accepted 2026-10-27).
 - **Security false alarms (Sprints 50-51):** the synthetic benchmark
   (`tests/test_security_benchmark.py`, 36 ordinary sessions) has 0
-  compromised, but 4 with a critical finding (11.1%, target 2%: strict
+  compromised (gate: at most 2), but 4 with a critical finding (11.1%, target 2%: strict
   xfail). Real ordinary sessions still raise false alarms (PLAYBOOK, Sprint
   51). Rule: never lower or drop a finding by text shape; require positive
   proof from the shell reader, unsure keeps the finding, and run adversarial
