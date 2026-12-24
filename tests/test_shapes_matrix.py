@@ -72,7 +72,17 @@ def _check(tmp_path, fmt, tool, key, risky, ordinary):
     return plain_code
 
 
-FORMATS = pytest.mark.parametrize("fmt", [_claude, _moltbot, _gemini])
+def _codex(name, args):
+    name = {"Bash": "exec_command", "Read": "read_file", "Write": "write_file"}[name]
+    args = {"cmd" if k == "command" else k: v for k, v in args.items()}
+    return [{"timestamp": TS, "type": kind, "payload": payload} for kind, payload in (
+        ("session_meta", {"id": "s", "cwd": "/p"}),
+        ("response_item", {"type": "function_call", "name": name,
+                           "arguments": json.dumps(args), "call_id": "c"}),
+        ("response_item", {"type": "function_call_output", "call_id": "c", "output": "ok"}))]
+
+
+FORMATS = pytest.mark.parametrize("fmt", [_claude, _moltbot, _gemini, _codex])
 
 
 @FORMATS
