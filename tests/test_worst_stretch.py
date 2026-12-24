@@ -147,6 +147,19 @@ def test_samples_are_not_priced(bad_middle, monkeypatch):
         base.Warning(base.Category.ERRORS, base.Severity.LOW, "x", "x").with_cost([], buffer)
 
 
+def test_long_errors_are_classified_but_not_cached():
+    from agentwatch.detectors.health import stuck
+
+    stuck._classify_cached.cache_clear()
+    for error, want in (("TypeError: boom", "TypeError"), ("odd", "UnknownError")):
+        for text in (error, "x" * 5000 + " " + error, error + " " + "x" * 5000):
+            assert stuck._classify_error(text) == stuck._classify(text) == want
+    assert stuck._classify_cached.cache_info().currsize == 2  # the two short ones
+    at_limit = "TypeError".ljust(4096)
+    assert stuck._classify_error(at_limit) == stuck._classify_error(at_limit + " ") == "TypeError"
+    assert stuck._classify_cached.cache_info().currsize == 3
+
+
 def test_ties_go_to_the_end_then_to_the_first(tmp_path):
     long_loop = _cc_log(tmp_path / "end.jsonl", _clean(20, "a") + LOOP * 3)
     data = json.loads(_check(long_loop, "--json").stdout)

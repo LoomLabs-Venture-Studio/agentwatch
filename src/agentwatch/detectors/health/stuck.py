@@ -44,13 +44,22 @@ _ERROR_CLASS_PATTERNS = [
 ]
 
 
-@lru_cache(maxsize=256)  # each error is classified again on every pass
 def _classify_error(error_msg: str) -> str:
-    """Classify an error message into a broad error class."""
+    """Classify an error message into a broad error class. Memoized, as each
+    error is classified again on every pass, unless it is too long to keep."""
+    if len(error_msg) <= 4096:
+        return _classify_cached(error_msg)
+    return _classify(error_msg)
+
+
+def _classify(error_msg: str) -> str:
     for pattern, error_class in _ERROR_CLASS_PATTERNS:
         if pattern.search(error_msg):
             return error_class
     return "UnknownError"
+
+
+_classify_cached = lru_cache(maxsize=256)(_classify)
 
 
 class SameOutcomeDetector(Detector):
