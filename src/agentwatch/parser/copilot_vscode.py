@@ -107,7 +107,8 @@ def _refusal(confirmed: Any) -> str | None:
     if confirmed is False:
         return "denied"
     if isinstance(confirmed, dict):
-        return {0: "denied", 5: "skipped"}.get(confirmed.get("type"))
+        kind = confirmed.get("type")
+        return {0: "denied", 5: "skipped"}.get(kind) if isinstance(kind, int) else None
     return None
 
 

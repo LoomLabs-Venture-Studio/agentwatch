@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import OrderedDict
 from datetime import datetime
@@ -23,6 +24,8 @@ from .security_patterns import (
     SENSITIVE_PATHS,  # noqa: F401 -- re-exported, see comment above
     is_sensitive_path,  # noqa: F401 -- re-exported, see comment above
 )
+
+logger = logging.getLogger(__name__)
 
 
 def __getattr__(name: str):
@@ -726,7 +729,12 @@ def detect_log_format(first_entry: dict) -> str:
         return "moltbot"
     if "tool_call" in first_entry and isinstance(first_entry.get("tool_call"), dict):
         return "moltbot"
-    if "role" in first_entry and "skill" not in first_entry:
+    # A role alone is Moltbot only with plain text beside it: Cursor's agent
+    # transcripts ({role, message: {content: [...]}}) are not a format we parse.
+    if "role" in first_entry and all(
+        isinstance(first_entry.get(k), (str, type(None)))
+        for k in ("role", "content", "text", "message")
+    ):
         return "moltbot"
 
     # Codex indicators — a "type" value from the known RolloutLine event
@@ -836,12 +844,18 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
     claude_parser = ClaudeCodeParser()
 
     def parse(entry: dict) -> list[Action]:
-        if log_format == "moltbot":
-            result = parse_moltbot_entry(entry)
-        elif log_format in ("codex", "copilot", "agy", "gemini"):
-            result = codex_parser.parse_line(entry)
-        else:
-            result = claude_parser.parse_entry(entry)
+        try:
+            if log_format == "moltbot":
+                result = parse_moltbot_entry(entry)
+            elif log_format in ("codex", "copilot", "agy", "gemini"):
+                result = codex_parser.parse_line(entry)
+            else:
+                result = claude_parser.parse_entry(entry)
+        except Exception as exc:
+            # As LogWatcher: a malformed line is skipped, the rest is still
+            # read. Only the type is logged (lines can hold secrets).
+            logger.debug("Skipping unparseable line in %s (%s)", path, type(exc).__name__)
+            return []
         if not isinstance(result, list):
             result = [result] if result else []
         return [a for a in result if session_id is None or a.session_id == session_id]
@@ -859,7 +873,7 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
 
             try:
                 entry = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):  # also: too deep, or a huge number
                 continue
             has_json = True
             if not isinstance(entry, dict):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -95,6 +97,24 @@ def is_tool_call(action: "Action") -> bool:
     return action.tool_name not in NON_TOOL_ROLE_LABELS and action.tool_name not in _RECORDS
 
 
+# Action fields by type: a log can hold any JSON value where these belong.
+_CONTENT_FIELDS = ("command", "error_message", "incoming_message", "outgoing_data")
+_NAME_FIELDS = ("file_path", "network_host", "skill_name", "session_id", "cwd", "model",
+                "message_id")
+_NUMBER_FIELDS = ("tokens_in", "tokens_out", "duration_ms", "cost_usd", "cache_creation_tokens",
+                  "cache_read_tokens", "context_window", "cache_creation_1h_tokens")
+
+
+def _content_text(value: Any) -> str | None:
+    """Wrongly typed content as text, so detectors still read it: an argv list
+    joined, anything else as JSON. Empty values are None."""
+    if not value:
+        return None
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return " ".join(value)
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
 @dataclass
 class Action:
     """Represents a single agent action parsed from logs."""
@@ -149,6 +169,22 @@ class Action:
     # per-entry `cwd`); None when the log records none.
     cwd: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # The one place every parser's values pass: detectors, scoring and the
+        # UI rely on these types and would crash on a malformed log's.
+        for name in _CONTENT_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                setattr(self, name, _content_text(value))
+        for name in _NAME_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                setattr(self, name, None)
+        for name in _NUMBER_FIELDS:
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                setattr(self, name, 0)
 
     @property
     def is_file_read(self) -> bool:
