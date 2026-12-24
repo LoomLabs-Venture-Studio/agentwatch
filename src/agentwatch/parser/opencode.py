@@ -117,7 +117,7 @@ def _tool_action(part: dict, session_id: str, interrupted: bool = False) -> Acti
         tool_type=_TOOL_TYPES.get(name) or classify_tool(name),
         success=state["status"] == "completed",
         file_path=args.get("filePath") or args.get("path"),
-        command=args.get("command") if isinstance(args.get("command"), str) else None,
+        command=args.get("command"),
         network_host=url_hostname(args.get("url")),
         session_id=session_id,
         raw=raw,

@@ -135,7 +135,8 @@ numbers refer to the GitHub repository.
   (`--log` on its JSONL). Like `tools` and `ledger`, which scanned it as a Moltbot
   log, they now say it is an unsupported log format. In a supported log, values of the
   wrong JSON type no longer stop the scan: a path, host, command or message inside a
-  list or object is still checked. Lines that can't be read are skipped, and `check` and
+  list or object is still checked, and judged no better than the same value written as
+  plain text (of several paths or hosts in one field, the riskiest is the one reported). Lines that can't be read are skipped, and `check` and
   `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
   verdict and exit code don't change.
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,

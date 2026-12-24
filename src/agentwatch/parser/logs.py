@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
-from .models import CONTEXT_WINDOW_1M, Action, ToolType, _strings, host_text
+from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text
 
 # Sensitive path patterns for security detection -- moved to
 # `security_patterns.py` (Sprint 14) so `parser.models.ActionBuffer.add()`'s
@@ -25,6 +25,7 @@ from .security_patterns import (
     SENSITIVE_PATHS,  # noqa: F401 -- re-exported, see comment above
     is_sensitive_path,  # noqa: F401 -- re-exported, see comment above
 )
+from .shapes import strings
 
 logger = logging.getLogger(__name__)
 
@@ -400,7 +401,7 @@ def url_hostname(url: Any) -> str | None:
     displayed and exported verbatim (issue #24).
     """
     if isinstance(url, (list, dict)):  # not text: still never lose a host
-        return host_text([h for u in _strings(url) if (h := url_hostname(u))])
+        return host_text([h for u in strings(url) if (h := url_hostname(u))])
     if not isinstance(url, str):
         return None
     try:
@@ -561,8 +562,8 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             host = tool_input.get("host")
             if not (isinstance(host, str) and host.strip()):  # non-text/blank: use the URL
                 # first; a host inside a list or dict still counts if suspicious
-                host = host_text([*_strings(url_hostname(tool_input.get("url"))),
-                                  *(h for h in _strings(host) if h.strip())])
+                host = host_text([*strings(url_hostname(tool_input.get("url"))),
+                                  *(h for h in strings(host) if h.strip())])
             network_host = host
             port = tool_input.get("port")
             if isinstance(port, int) and not isinstance(port, bool):

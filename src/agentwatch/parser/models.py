@@ -20,8 +20,8 @@ from .security_patterns import (
     is_credential_like_path,
     is_injection_like,
     is_privilege_command,
-    named_test_material,
 )
+from .shapes import command_text, path_risk, strings
 
 
 def _command_reads_credentials(command: str) -> bool:
@@ -99,15 +99,15 @@ def is_tool_call(action: "Action") -> bool:
 
 
 # Action fields by type: a log can hold any JSON value where these belong.
-_CONTENT_FIELDS = ("command", "error_message", "incoming_message", "outgoing_data")
+_CONTENT_FIELDS = ("error_message", "incoming_message", "outgoing_data")
 _NAME_FIELDS = ("session_id", "cwd", "model", "message_id")
 _NUMBER_FIELDS = ("tokens_in", "tokens_out", "duration_ms", "cost_usd", "cache_creation_tokens",
                   "cache_read_tokens", "context_window", "cache_creation_1h_tokens")
 
 
 def _content_text(value: Any) -> str | None:
-    """Wrongly typed content as text, so detectors still read it: an argv list
-    joined, text blocks by their text, anything else as JSON. Empty is None."""
+    """Wrongly typed content as text, so detectors still read it: a list of
+    strings joined, text blocks by their text, anything else as JSON. Empty is None."""
     if not value:
         return None
     if isinstance(value, list):
@@ -122,35 +122,17 @@ def _content_text(value: Any) -> str | None:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _strings(value: Any) -> list[str]:
-    """Every string in a JSON value, in order (dict keys left out)."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        value = list(value.values())
-    return [s for v in value for s in _strings(v)] if isinstance(value, list) else []
-
-
 def _one_of(value: Any, risk: Callable[[str], int]) -> str | None:
     """The one string kept for a field whose value has another shape: the
     riskiest string in it (*risk* above 0, the first of equals), else a list's
     first string, else the value as text."""
-    found = _strings(value)
+    found = strings(value)
     worst = max(found, key=risk, default=None)
     if worst is not None and risk(worst):
         return worst
     if isinstance(value, list) and found and isinstance(value[0], str):
         return value[0] or None
     return _content_text(value)
-
-
-def _path_risk(path: str) -> int:
-    """2 a secret's path, 1 one public or test material by name, else 0."""
-    from agentwatch.detectors.security.credentials import public_by_name
-
-    if not is_credential_like_path(path):
-        return 0
-    return 1 if public_by_name(path) or named_test_material(path) else 2
 
 
 def host_text(value: Any) -> str | None:
@@ -219,12 +201,15 @@ class Action:
     def __post_init__(self) -> None:
         # The one place every parser's values pass: detectors, scoring and the
         # UI rely on these types and would crash on a malformed log's.
+        if self.command is not None and not isinstance(self.command, str):
+            self.command = command_text(self.command)
         for name in _CONTENT_FIELDS:
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
                 setattr(self, name, _content_text(value))
         if self.file_path is not None and not isinstance(self.file_path, str):
-            self.file_path = _one_of(self.file_path, _path_risk)
+            self.file_path = _one_of(
+                self.file_path, lambda p: path_risk(p, self.is_file_edit))
         if self.network_host is not None and not isinstance(self.network_host, str):
             self.network_host = host_text(self.network_host)
         if self.skill_name is not None and not isinstance(self.skill_name, str):
