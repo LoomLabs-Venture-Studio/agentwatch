@@ -87,7 +87,8 @@ class TestSudoProbe:
         "cd /etc; sudo -n true; chmod 600 shadow", "sudo -n true; source x.sh",
         # QA #330: a program outside the closed set may do anything
         "sudo -n true; echo 'x ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/x",
-        "sudo -n true; echo x | tee /etc/sudoers.d/x", "sudo -n true; cp x /etc/sudoers.d/x",
+        "sudo -n true; echo x | tee /etc/sudoers.d/x", "sudo -n true; ${HOME}id",
+        "sudo -n true; $?echo x", "sudo -n true; cp x /etc/sudoers.d/x",
         "sudo -n true; su root", "sudo -n true; su", "sudo -n true; run0 id",
         "sudo -n true; docker run -v /:/m --privileged x", "sudo -n true; nsenter -t 1 -m sh",
         "sudo -n true; crontab x", "sudo -n true; ./install.sh", "sudo -n true; visudo",
@@ -199,6 +200,7 @@ class TestConfigListing:
             "~", "~/", "~dev", "$HOME", "/", "/home", "/home/u/", "//home//u", "/Users/u",
             "/root", "/home/*/x", "{~,x}", "$HOMEX", "$X", "../..")),
         "cd && ls ~/.config/app", "cd ~ && ls ~/.config/app/", "cd - && ls ~/.config/app",
+        "ls ~/.config/app; ${HOME}pwd",
         # globs
         "ls ~/.config/app/*", "ls ~/.config/a*p", "ls ~/.config/app?", "ls ~/.config/[a]pp",
         "ls ~/.config/*", "ls ~/.config/g*", "ls ~/.config/SL*", "ls ~/.config/auto*",

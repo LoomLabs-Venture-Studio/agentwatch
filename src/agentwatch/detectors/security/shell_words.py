@@ -1848,7 +1848,7 @@ def closed_statements(
                 mark in w for w in raw for mark in ("$", "`", "<(", ">(")):
             return None
         if raw and raw != ["fi"]:
-            if raw[0] not in programs:
+            if text[words[0].start:words[0].end] not in programs:
                 return None
             out.append(([w.text for w in words], piped))
         piped = "|" in gap
@@ -1866,13 +1866,13 @@ def _defines(statements: Sequence[SpanStatement], gaps: Sequence[str]) -> bool:
 
 def name_filter(words: Sequence[str]) -> bool:
     """`head`, `tail`, `wc` or `grep PATTERN` reading only its stdin, printing
-    it: no file operand, no long option, no `-e` / `-f` / `-r`."""
+    it: no file operand, no long option, no `-f` / `-r`."""
     prog, args = (words[0], words[1:]) if words else ("", ())
     operands = [a for a in args if a[:1] != "-" and not a.isdigit()]
     options = [a for a in args if a[:1] == "-"]
     return (prog in ("head", "tail", "wc") and not operands
             or prog == "grep" and len(operands) == 1) and not any(
-        c in "-efrRdD" for o in options for c in o[1:])
+        c in "-frRdD" for o in options for c in o[1:])
 
 
 def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[SpanStatement]:

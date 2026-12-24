@@ -990,10 +990,11 @@ def _app_folder(path: str) -> bool:
 
 
 def _reads_pipe(words: list[str]) -> bool:
-    """A _FILTERS command with no file operand (`sort`: no `-o`, `-T`)."""
+    """A _FILTERS command with no file operand (`sort`: no `-o`, `-T`;
+    `grep`: no `-e`, whose operand would be a file)."""
     if words[0] == "sort":
         return all(w[:1] == "-" and set(w[1:]) <= set("0123456789,bfghiknruV") for w in words[1:])
-    return name_filter(words)
+    return name_filter(words) and not any(w[:1] == "-" and "e" in w for w in words[1:])
 
 
 def _only_lists_app_folders(command: str) -> bool:
