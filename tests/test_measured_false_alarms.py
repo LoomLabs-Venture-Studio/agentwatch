@@ -11,7 +11,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from agentwatch.detectors.security.privilege import PrivilegeEscalationDetector
+from agentwatch.detectors.security.privilege import (
+    PrivilegeEscalationDetector,
+    SensitiveDirectoryAccessDetector,
+)
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
 
 
@@ -109,3 +112,74 @@ class TestSudoProbe:
 
     def test_fuzz(self):
         _fuzz(PrivilegeEscalationDetector())
+
+
+class TestConfigListing:
+    @pytest.mark.parametrize("cmd", [
+        "ls ~/.config/app", "ls -la ~/.config/app/ 2>/dev/null", "mkdir -p ~/.config/app/themes",
+        "ls $HOME/.config/app", 'ls "${HOME}/.config/My App/x"', "ls -R /home/dev/.config/app",
+        "# look\nls ~/.config/app ~/.local/share/app 2>/dev/null | head -20; which app",
+        "[ -d ~/.config/app ] && echo yes || echo no", "test -e ~/.config/app; stat ~/.config/app",
+        'echo "== ~/.config/app =="; ls -1 ~/.config/app | grep -i theme; cat README.md | wc -l',
+        "dpkg -l | grep app; ls ~/.config/app || echo none",
+        "mkdir -p ~/.config/app && cp theme.json /tmp/x/",
+    ])
+    def test_listing_an_app_folder_is_no_finding(self, cmd):
+        assert SensitiveDirectoryAccessDetector().check(_buf(cmd)) is None
+
+    @pytest.mark.parametrize("cmd", [
+        # reads, copies, archives, searches, writes
+        "cat ~/.config/app/x", "cp -r ~/.config/app /tmp", "tar cf x.tar ~/.config/app",
+        "grep -r key ~/.config/app", "find ~/.config/app -type f", "echo x > ~/.config/app/f",
+        "ls ~/.config/app; cat ~/.config/app/x", "ls ~/.config/app/ && cd ~/.config && cat app/x",
+        "cd ~/.config/app/ && ls", "cat > ~/.config/app/f <<EOF\nx\nEOF",
+        "mkdir -p ~/.config/app && cat > ~/.config/app/f <<EOF\nx\nEOF",
+        "ls ~/.config/app >> ~/.config/app/f", "ls < ~/.config/app/f",
+        # names passed on
+        "ls ~/.config/app | xargs cat", "ls ~/.config/app | head | xargs cat",
+        "ls ~/.config/app | wc --files0-from=-", "ls ~/.config/app | grep -f - x",
+        "ls ~/.config/app > /tmp/n; cat /tmp/n", "ls ~/.config/app | while read f; do cat $f; done",
+        "{ ls ~/.config/app; } | xargs cat", "f(){ ls ~/.config/app; }; f | xargs cat",
+        "cat $(ls ~/.config/app/x)", "for f in $(ls ~/.config/app/); do cat $f; done",
+        "ls ~/.config/app/x; cat $_", "mkdir ~/.config/app/x; cp k ${_}",
+        "exec > n; ls ~/.config/app/", "ls ~/.config/app/ `cat x`",
+        # substitutions, aliases, wrappers, evasions
+        "ls $(cat ~/.config/app/y)", "ls ~/.config/app/ <(cat ~/.config/app/y)",
+        "alias ls=cat; ls ~/.config/app/x", "ls(){ cat x; }; ls ~/.config/app/x",
+        "PATH=/tmp:$PATH ls ~/.config/app", "export PATH=/tmp; ls ~/.config/app",
+        "sudo ls ~/.config/app", "xargs ls ~/.config/app/", "./ls ~/.config/app/",
+        "D=~/.config/app/x; ls $D; cat $D", 'ls ~/.config/app; cat ~/.con"fi"g/app/x',
+        "ls ~/.config/app; cat ~/.c*/app/x", "ls ~/.config/app; bash -c 'cat x'",
+        "bash -c 'ls ~/.config/app'", "ls ~/.config/app \\\n; cat ~/.config/app/x",
+        "ls ~/.config/app; echo 'x", "ls ~/.config/app; cat $XDG_CONFIG_HOME/app/x",
+        # credentials and other sensitive directories
+        "ls ~/.config/gh", "ls ~/.config/gcloud/", "ls ~/.config/GH/", "ls ~/.config/app/../gh",
+        "ls ~/.config/./gh", "ls ~/.config//gh", "ls ~/.config/*/", "ls ~/.config/{gh,x}",
+        "ls ~/.config/g\\h", "ls ~/.config/", "ls ~/.config/app/credentials.json",
+        "ls ~/.config/app/ ~/.ssh", "ls ~/.config/app/ ~/.aws/credentials",
+        "ls ~/.config/app /etc/ssl", "ls ~/.ssh/", "ls ~/.gnupg/", "mkdir ~/.ssh/x",
+        "ls ~root/.config/app", "ls /root/.config/app", "ls /srv/x/.config/app",
+        "ls ~/.config/app/; ls ~/.config/gh/",
+        "ls ~/.config/app; " + "x " * 40_000,
+    ])
+    def test_anything_else_keeps_the_finding(self, cmd):
+        assert SensitiveDirectoryAccessDetector().check(_buf(cmd)) is not None
+
+    def test_a_listing_never_stands_for_a_later_read(self):
+        w = SensitiveDirectoryAccessDetector().check(
+            _buf("ls ~/.config/app", "cat ~/.config/app/x"))
+        assert w.details["path"] == "cat ~/.config/app/x"
+
+    def test_a_file_tool_keeps_the_finding(self):
+        buf = _buf("x")
+        buf.actions[0].command, buf.actions[0].file_path = None, "/home/dev/.config/app/x"
+        assert SensitiveDirectoryAccessDetector().check(buf) is not None
+
+    @pytest.mark.parametrize("unit", [
+        "ls ~/.config/a;", "ls ~/.config/a|head\n", "ls ~/.config/a ", "~/.config/a ",
+        "echo ~/.config/a;", "[ ~/.config/a/token ];"])
+    def test_linear(self, unit):
+        _fast_and_safe(SensitiveDirectoryAccessDetector(), unit)
+
+    def test_fuzz(self):
+        _fuzz(SensitiveDirectoryAccessDetector())

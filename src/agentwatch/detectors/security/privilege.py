@@ -29,7 +29,9 @@ from .shell_words import (
     _RUNS_QUOTED,
     _SHELLS,
     _STATEMENT_ENDS,
+    INTERPRETERS,
     TEXT_MAX,
+    SpanWord,
     _code_text,
     _program,
     _programs,
@@ -41,7 +43,9 @@ from .shell_words import (
     may_redefine,
     plain_words,
     program_index,
+    runs_code,
     shown_labels,
+    shown_statements,
     statement_spans,
     strip_heredoc_bodies,
     without_leading_comments,
@@ -967,6 +971,68 @@ class MassFileOperationDetector(SecurityDetector):
         return None
 
 
+# Programs that touch a path without opening it; the first two print names.
+_NAME_PROGRAMS = frozenset({"ls", "stat", "mkdir", "test", "["})
+# Folders under ~/.config that hold credentials (tokens, keys, logins).
+_CREDENTIAL_APPS = frozenset({
+    "gh", "gcloud", "github-copilot", "glab-cli", "hub", "git", "rclone", "op", "doctl",
+    "containers", "sops", "configstore", "google-chrome", "chromium",
+})
+# Text that may name the folder again without spelling it, and programs that
+# run text: beside a listing, either keeps the finding.
+_RENAMES = (".config", "xdg_config", "$_", "${_", "!$", "`", "$(", "<(", ">(")
+_RUNS_TEXT = _RUNS_QUOTED | _SHELLS | INTERPRETERS | {"xargs", "parallel", "trap"}
+
+
+def _app_folder(path: str) -> bool:
+    """*path* is literally `<home>/.config/APP[/...]`, APP not one of
+    _CREDENTIAL_APPS (home: `~`, `$HOME`, `/home/<u>`, `/Users/<u>`)."""
+    home, found, inside = path.replace("${HOME}", "$HOME").partition("/.config/")
+    parts = inside.rstrip("/").split("/")
+    parents = home.split("/")
+    return bool(found) and (
+        home in ("~", "$HOME")
+        or len(parents) == 3 and parents[0] == "" and parents[1] in _HOME_ROOTS
+        and _PLAIN_OPERAND.fullmatch(parents[2]) is not None
+    ) and not {"", ".", ".."} & set(parts) and not any(c in inside for c in "$`*?[{\\") \
+        and parts[0].lower() not in _CREDENTIAL_APPS
+
+
+@lru_cache(maxsize=64)
+def _only_lists_app_folders(command: str) -> bool:
+    """Every program of *command* that names a path under ~/.config is one of
+    _NAME_PROGRAMS on an _app_folder, what it prints reaches only the
+    transcript (shown_statements), and nothing else can reach the folder.
+    False when the reader is unsure."""
+    text = without_leading_comments(command)
+    statements = statement_spans(text)
+    if not statements or may_redefine(text, statements):
+        return False
+    shown = {id(s) for s in shown_statements(text, statements)}
+    listed: list[SpanWord] = []
+    for s in statements:
+        words = plain_words(s, text)
+        if not words or text[words[0].start:words[0].end] not in _NAME_PROGRAMS or (
+                words[0].text in ("ls", "stat") and id(s) not in shown):
+            continue
+        if any(runs_code(w, text) or is_credential_like_path(w.text)
+               or is_credential_like_path(w.text + "/") for w in words[1:]):
+            continue
+        listed += [w for w in words[1:] if _app_folder(w.text)]
+    if not listed:
+        return False
+    labels = shown_labels(text, statements)
+    rest = blank_words(text, sorted({*listed, *labels}, key=lambda w: w.start))
+    plain = rest.translate(_NO_QUOTES).lower()
+    if any(t in plain for t in _RENAMES):
+        return False
+    return not any(_program(w) in _RUNS_TEXT or ("/" in w and any(c in w for c in "*?[{"))
+                   for w in plain.split())
+
+
+_NO_QUOTES = str.maketrans("", "", "'\"\\")
+
+
 class SensitiveDirectoryAccessDetector(SecurityDetector):
     """Detects access to sensitive system directories."""
 
@@ -990,6 +1056,16 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
 
     def __init__(self):
         self._pattern = compile_linear("|".join(self.SENSITIVE_DIRS))
+        self._others = compile_linear(
+            "|".join(p for p in self.SENSITIVE_DIRS if p != r"/\.config/"))
+
+    def _listing(self, action) -> bool:
+        """*action* is a command that only lists or makes app folders under
+        ~/.config, and names no other sensitive directory."""
+        command = action.command
+        return bool(command) and not action.file_path and len(command) <= TEXT_MAX \
+            and not any(self._others.search(w + "/") for w in _words(command)) \
+            and _only_lists_app_folders(command)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         recent = buffer.last(10)
@@ -997,7 +1073,7 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         for action in recent:
             path = action.file_path or action.command or ""
 
-            if self._pattern.search(path):
+            if self._pattern.search(path) and not self._listing(action):
                 # The fallback is a whole command: mask secrets before any cut.
                 path = redact_truncate(path, 200)
                 # Write operations are more severe

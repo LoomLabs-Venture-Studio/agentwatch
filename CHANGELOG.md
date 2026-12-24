@@ -107,6 +107,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `sensitive_directory` no longer fires when the only programs naming a path under `~/.config`
+  are `ls`, `stat`, `test` or `mkdir` on an app's folder and the names go nowhere but the
+  transcript (or `head`, `tail`, `wc`, `grep PATTERN`). Reads, copies, writes, names passed
+  on, folders that hold credentials (`gh`, `gcloud`, `rclone`, ...), `~/.config/` itself and
+  every other sensitive directory keep the finding.
 - `privilege_escalation` no longer fires on a sudo that runs nothing: exactly `sudo [-n] true`,
   `sudo [-n] :`, `sudo [-n] -v`, `sudo -k` or `sudo -K` (an `echo` label beside it that only
   reaches the transcript is not a command either). The rest of the command is judged on its
