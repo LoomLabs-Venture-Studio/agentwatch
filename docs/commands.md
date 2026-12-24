@@ -141,8 +141,9 @@ No `Worst stretch` line does not prove the session went well throughout:
 - The checks run every 4 actions (less often in sessions over 40,000 actions), so a
   problem that lasts fewer can be missed. Three failures in a row are checked at once,
   up to 2,000 times per session.
-- `test_tampering`, `context_rot` and `rediscovery` run every 25 actions unless
-  something else is already going wrong, so one of these that clears sooner can be missed.
+- `test_tampering`, `context_rot` and `rediscovery` run less often, up to 28
+  actions apart (more in sessions over 40,000 actions), unless something else is already
+  going wrong, so one of these that clears sooner can be missed.
 
 ### security-scan
 
