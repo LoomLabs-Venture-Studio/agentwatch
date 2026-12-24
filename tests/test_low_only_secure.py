@@ -239,6 +239,15 @@ def test_an_id_made_for_a_low_still_floors_when_it_hides_more(tmp_path, project)
     assert out["suppressions"]["floor"] is not None
 
 
+@pytest.mark.parametrize("commands", [
+    [f"{CHMOD}; chmod 777 /etc/x"], [f"chmod 777 /etc/x; {CHMOD}"],
+    [CHMOD, "chmod 777 /etc/x"], ["chmod 777 /etc/x", CHMOD]])
+def test_suppressed_low_never_hides_a_worse_match(tmp_path, project, commands):
+    fid = _scan_json(_log(tmp_path, project, [CHMOD], name="low.jsonl"))["warnings"][0]["id"]
+    _write(suppress.project_file(project), _entry(f'id = "{fid}"'))
+    assert _scan(_log(tmp_path, project, commands)).exit_code == 1
+
+
 def test_combined_score_is_the_same_as_before(low_log):
     found = create_registry(mode="all").scan(parse_file(low_log), ActionBuffer())
     report = calculate_health(found, include_security=True)

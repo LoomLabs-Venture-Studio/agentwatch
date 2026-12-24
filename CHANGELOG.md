@@ -89,8 +89,9 @@ numbers refer to the GitHub repository.
   everywhere, and the text headline counts them: `SECURE (100%), 3 low findings listed
   below`. With any medium or higher finding, scores, verdicts and exit codes are as
   before. A suppressed low finding no longer holds the verdict at at risk. The combined
-  score (`overall_score`) is unchanged; `status` in `check --security --json` is no
-  longer lowered for such a session. To keep failing a job on low findings, test
+  score (`overall_score`) is unchanged; the verdict no longer lowers `status` in
+  `check --security --json` for such a session (many low findings still can, through
+  the combined score). To keep failing a job on low findings, test
   `security_warning_count` in `check --security --json`.
 - `check --security --json`: `status` is no longer better than the security
   verdict. It read `productive` on a compromised session (exit 2), because it
