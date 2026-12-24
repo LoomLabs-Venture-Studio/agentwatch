@@ -451,6 +451,8 @@ def ascii_text(text: str) -> str:
     For detector messages, descriptions and masked values, at display time
     only: the stored text keeps its glyphs (dedup keys, finding ids and the
     secret-mask checks read them). Other characters come from user data and
-    are left alone.
+    are left alone. A path or command quoted inside a finding message is
+    converted with it. Not for a field that is the user's own text (`ledger`
+    and `tools --calls` targets, file paths): it would show a wrong path.
     """
     return text.translate(_ASCII_PUNCT) if get_current_theme_name() == "ascii" else text

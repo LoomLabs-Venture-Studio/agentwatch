@@ -122,6 +122,8 @@ numbers refer to the GitHub repository.
 
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
+  A path quoted inside a finding message is converted with it. `ledger` and
+  `tools --calls` targets are shown as they are, secret masks (`…`) included.
 - `check --security` no longer lists empty details (`file_path: None`).
 - `report --agent` for an agent that is never recorded in the history (Aider,
   Claude Desktop, Cursor, Kilo Code, OpenCode) says so instead of suggesting

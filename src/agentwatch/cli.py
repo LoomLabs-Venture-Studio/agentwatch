@@ -3854,7 +3854,7 @@ def _print_config_report(report) -> None:
                 sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity],
                                   bold=True)
                 click.echo(f"      {sev} {f.kind}  {safe_text(f.location)}")
-                click.echo(f"             {safe_text(f.message)}")
+                click.echo(f"             {_own_text(f.message)}")
                 click.echo(click.style(f"             Why: {safe_text(f.why)}", dim=True))
                 click.echo(click.style(f"             Fix: {safe_text(f.fix)}", dim=True))
         click.echo()

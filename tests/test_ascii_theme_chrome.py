@@ -114,7 +114,7 @@ def leak_log(tmp_path):
 
 
 @pytest.mark.parametrize("args", [
-    ["check", "--security"], ["security-scan"], ["tools", "--calls"], ["ledger"]])
+    ["check", "--security"], ["security-scan"]])
 def test_ascii_theme_own_text_is_ascii(leak_log, args):
     plain = _run("-t", "technical", *args, "--log", leak_log).stdout
     out = _run("-t", "ascii", *args, "--log", leak_log).stdout
@@ -178,3 +178,24 @@ def test_ascii_theme_secret_toast(tmp_path, monkeypatch):
         app._fire_secret_alerts([_w(signal="secret_leak", secret_type=kind, channel="c",
                                     remediation=text)])
     assert len(shown) == len(_REMEDIATION) and all(m.isascii() for m in shown)
+
+
+@pytest.mark.parametrize("args", [["ledger"], ["tools", "--calls"]])
+def test_ascii_theme_keeps_the_users_own_targets(tmp_path, args):
+    name = "notes — v2 → final….md"
+    log = tmp_path / "s1.jsonl"
+    log.write_text("".join(json.dumps(x) + "\n" for x in _call(
+        1, "Write", {"file_path": f"/w/{name}", "content": "x"})), encoding="utf-8")
+    assert name in _run("-t", "ascii", *args, "--log", log).stdout
+
+
+def test_ascii_theme_config_scan_masks(capsys):
+    from agentwatch.config_scan import Finding, Report
+
+    themes.set_theme("ascii")
+    rep = Report()
+    rep.findings.append(Finding("high", "secret", "claude-code", "~/a.json", "env.T",
+                                "github token …Pq9Z", "why", "fix"))
+    cli_mod._print_config_report(rep)
+    out = capsys.readouterr().out
+    assert "token ...Pq9Z" in out and out.isascii()
