@@ -163,3 +163,18 @@ def test_help_texts_are_ascii():
         with click.Context(command, info_name=name) as ctx:
             text = command.get_help(ctx)
         assert text.isascii(), (name, sorted({c for c in text if not c.isascii()}))
+
+
+def test_ascii_theme_secret_toast(tmp_path, monkeypatch):
+    from agentwatch.detectors.security.secret_scanner import _REMEDIATION
+    from agentwatch.ui.multi_app import MultiAgentWatchApp
+
+    themes.set_theme("ascii")
+    app = MultiAgentWatchApp(watch_paths=[tmp_path])
+    shown = []
+    monkeypatch.setattr(app, "notify", lambda msg, **kw: shown.append(msg))
+    monkeypatch.setattr(app, "bell", lambda: None)
+    for kind, text in _REMEDIATION.items():
+        app._fire_secret_alerts([_w(signal="secret_leak", secret_type=kind, channel="c",
+                                    remediation=text)])
+    assert len(shown) == len(_REMEDIATION) and all(m.isascii() for m in shown)

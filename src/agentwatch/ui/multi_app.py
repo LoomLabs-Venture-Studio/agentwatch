@@ -2007,7 +2007,7 @@ class MultiAgentWatchApp(App):
             if d.get("file_path"):
                 msg += f"\n{safe_text(d['file_path'])}"
             if d.get("remediation"):
-                msg += f"\n{safe_text(d['remediation'])}"
+                msg += f"\n{ascii_text(safe_text(d['remediation']))}"
             self.notify(msg, title="SECURITY ALERT", severity="error", timeout=15)
             if w.severity.value == "critical":
                 self.bell()
