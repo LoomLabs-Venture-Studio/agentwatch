@@ -54,7 +54,7 @@ title names the session's git branch (`git:main`).
 | `--notify-min high` | Also notify on high-severity problems (the default is `critical`) |
 | `--webhook URL` | Post alerts to a Slack-style webhook (or set `AGENTWATCH_WEBHOOK`) |
 | `--budget USD` | Alert once per session when its estimated cost reaches this amount |
-| `--all-logs` | Read every log in the known log folders instead of finding running assistants |
+| `--all-logs` | Read the Claude Code and Moltbot log folders instead of finding running assistants (other assistants' logs are not covered) |
 | `--since 6h` | With `--all-logs`, only logs changed in this window (default `24h`, or `all`) |
 
 ```bash
@@ -283,7 +283,7 @@ the assistant's replies.
 | Command | What it does |
 | --- | --- |
 | `history sync` | Record new or changed sessions (`report` does this for you) |
-| `history prune --older-than 90d` | Delete sessions last active more than 90 days ago (at least `1d`) |
+| `history prune --older-than 90d` | Delete sessions last active more than 90 days ago (whole days, at least `1d`; `90` means `90d`) |
 | `history path` | Print where the history file is |
 
 `history sync` takes `--days N` (only logs written in the last N days),

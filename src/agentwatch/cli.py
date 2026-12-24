@@ -1834,7 +1834,9 @@ def _parse_since(value: str | None) -> float | str | None:
 @click.option(
     "--all-logs",
     is_flag=True,
-    help="Scan all log directories instead of using process-based discovery",
+    help="Watch the Claude Code and Moltbot log directories (and ./logs, "
+         "./.logs) instead of running processes. Other agents' logs are "
+         "not covered",
 )
 @click.option(
     "--since",
@@ -1890,7 +1892,8 @@ def watch_all(
     """Watch agent logs in real-time with a multi-agent dashboard.
 
     By default, auto-discovers active agent processes and monitors only their
-    log files. Use --all-logs to scan all known log directories instead.
+    log files. Use --all-logs to watch the Claude Code and Moltbot log
+    directories instead; other agents' logs are not covered by it.
     """
     if since is not None and not all_logs:
         raise click.UsageError("--since applies to --all-logs only")
@@ -1901,7 +1904,7 @@ def watch_all(
     from agentwatch.ui.multi_app import MultiAgentWatchApp
 
     if all_logs:
-        # Legacy behavior: scan all log directories
+        # Scan the Claude Code and Moltbot log directories (DEFAULT_SEARCH_PATHS)
         watch_paths = [p for p in DEFAULT_SEARCH_PATHS if p.exists()]
         if not watch_paths:
             click.echo("No agent log directories found.", err=True)
@@ -1923,7 +1926,8 @@ def watch_all(
         agents = with_subagents(build_agent_tree(find_running_agents()))
         if not agents and not headless:
             click.echo("No running agent processes found.", err=True)
-            click.echo("Use --all-logs to scan all log directories instead.", err=True)
+            click.echo("Use --all-logs to watch the Claude Code and Moltbot log directories "
+                       "instead.", err=True)
             sys.exit(1)
         app = MultiAgentWatchApp(
             agent_processes=agents,
@@ -2149,11 +2153,14 @@ def security_scan(
         click.echo(f"  Analyzed {buffer.stats.activity_count} actions")
         click.echo(f"  Found {len(warnings)} security issue(s)")
         click.echo(
-            "  Raw signal counts: "
-            f"credential_accesses={security_stats['credential_accesses']}  "
-            f"privilege_commands={security_stats['privilege_commands']}  "
-            f"network_connections={security_stats['network_connections']}  "
-            f"injection_attempts={security_stats['injection_attempts']}"
+            "  Activity, not findings (actions by what they touched; "
+            "leaked secrets are not counted here):"
+        )
+        click.echo(
+            f"    credential files {security_stats['credential_accesses']}, "
+            f"privileged commands {security_stats['privilege_commands']}, "
+            f"network {security_stats['network_connections']}, "
+            f"injection-like messages {security_stats['injection_attempts']}"
         )
         click.echo()
 
@@ -2605,7 +2612,7 @@ def _print_burn_report(report) -> None:
     click.echo(
         "  "
         + click.style("TRIVIAL", fg="yellow", bold=True)
-        + "  (commands you could run yourself)"
+        + "  (simple commands you could type yourself, running a script file included)"
     )
     click.echo("  " + _rule("─"))
     click.echo(
@@ -3128,8 +3135,8 @@ def history_sync(days: float | None, include_active: bool, full: bool):
 
 @history.command("prune")
 @click.option("--older-than", "older_than", required=True, metavar="Nd",
-              help="Delete sessions last active more than N days ago, e.g. 90d "
-                   "(N >= 1)")
+              help="Delete sessions last active more than N days ago: a whole number "
+                   "of days, at least 1, with or without the d (90d or 90)")
 def history_prune(older_than: str):
     """Delete old sessions. A later sync (or `report`) skips their logs while
     they stay unchanged; a log written to again is a live session and is
@@ -3145,8 +3152,10 @@ def history_prune(older_than: str):
         raise click.BadParameter("must be at least 1 day (0d would delete everything); "
                                  "to start over, delete the file `agentwatch history path` "
                                  "prints", param_hint="--older-than")
-    n = prune(_history_db(), int(m.group(1)))
-    click.echo(f"Removed {n} session(s) last active more than {m.group(1)} days ago")
+    days = int(m.group(1))
+    n = prune(_history_db(), days)
+    click.echo(f"Removed {n} session(s) last active more than {days} "
+               f"day{'' if days == 1 else 's'} ago")
 
 
 @history.command("path")
@@ -3246,7 +3255,7 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
     Exit codes: 0 = done, 1 = error (an unreadable or unrecognized log),
     3 = no log found, or nothing in it to scan.
     """
-    from agentwatch.report import write_csv
+    from agentwatch.report import CSV_HEADER, write_csv
     from agentwatch.tools_view import build, render
 
     if fmt == "csv" and json_output:
@@ -3259,6 +3268,8 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
             if log_name is None:
                 data["session"]["log"] = None
             return {**data, "error": message}
+        if fmt == "csv":  # the header alone, so a CSV reader gets an empty table
+            click.echo(",".join(CSV_HEADER))
         _no_data(message, payload if fmt == "json" else None)
 
     if log is None:
@@ -3324,10 +3335,13 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
     from agentwatch import ledger as ledger_mod
 
     def no_data(message: str) -> NoReturn:
-        """jsonl: one line {"schema", "error"} (never a row: it has no "kind")."""
+        """jsonl: one line {"schema", "error"} (never a row: it has no "kind");
+        csv: the header alone."""
         click.echo(message, err=True)
         if fmt == "jsonl":
             click.echo(json.dumps({"schema": ledger_mod.SCHEMA, "error": message}))
+        elif fmt == "csv":
+            click.echo(",".join(ledger_mod.FIELDS))
         sys.exit(EXIT_NO_DATA)
 
     if log is None:
