@@ -45,7 +45,6 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 from itertools import dropwhile
 
-from agentwatch._regex import compile_linear
 from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
 
 # A command longer than this is read on its first and last TEXT_MAX / 2
@@ -1765,10 +1764,9 @@ def _lex(text: str) -> list[SpanStatement]:
 
 
 # ---------------------------------------------------------------------------
-# What a command provably does not do: words that are only text, blanked so a
-# detector can judge the rest (shown_labels), and commands made only of a
-# closed set of programs (closed_statements). Each answers only for what
-# statement_spans reads; unsure is "no".
+# Words proven to be only text (shown_labels), blanked so a detector can judge
+# the rest. Each helper answers only for what statement_spans reads; unsure is
+# "not only text".
 # ---------------------------------------------------------------------------
 
 _LEAD_WORDS = frozenset({"if", "then", "else", "!"})  # before a statement's program
@@ -1778,7 +1776,6 @@ _QUIET_REDIRECTIONS = ("&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null"
                        "1>&2", ">&2")
 _NO_SEPARATORS = str.maketrans("", "", " \t\r\n;&()")
 _CAPTURES = frozenset({"exec", "function", "trap", "coproc"})
-_KNOWN_VARS = compile_linear(r"\$HOME\b|\$\{HOME\}|\$\?")
 _REDEFINERS = frozenset({"alias", "function", "source", ".", "eval", "enable", "hash"})
 
 
@@ -1790,11 +1787,6 @@ def blank_words(text: str, words: Sequence[SpanWord]) -> str:
         out += [text[pos:w.start], " " * (w.end - w.start)]
         pos = w.end
     return "".join(out) + text[pos:]
-
-
-def without_leading_comments(command: str) -> str:
-    """*command* without the comment and blank lines before its first code."""
-    return "\n".join(dropwhile(lambda ln: ln.lstrip()[:1] in ("", "#"), command.split("\n")))
 
 
 def plain_words(statement: SpanStatement, text: str) -> list[SpanWord]:
@@ -1817,42 +1809,6 @@ def _gaps(text: str, statements: Sequence[SpanStatement]) -> list[str]:
             s.words, [w.start for w in s.words[1:]] + [end])) if s.words else "<<"
         for s, end in zip(statements, [*ends, len(text)])
     ]
-
-
-def _quiet(gap: str) -> str:
-    """*gap* without _QUIET_REDIRECTIONS and `||`: a `|` left is a pipe."""
-    gap = gap.replace("\\\n", " ")
-    for quiet in _QUIET_REDIRECTIONS:
-        gap = gap.replace(quiet, " ")
-    return gap.replace("||", " ").replace("|&", "|")
-
-
-def closed_statements(
-        command: str, programs: frozenset[str]) -> list[tuple[list[str], bool]] | None:
-    """(words, reads a pipe) per simple command, when *command* runs only
-    *programs*, spelled plainly, with literal words (`$HOME` and `$?` aside)
-    and only _QUIET_REDIRECTIONS. Else, or when the reader is unsure (a group,
-    a loop, an assignment, a heredoc), None."""
-    text = without_leading_comments(command)
-    statements = statement_spans(text)
-    if not statements or any(s.heredocs for s in statements) \
-            or text[:statements[0].words[0].start].strip():
-        return None
-    out: list[tuple[list[str], bool]] = []
-    piped = False
-    for s, gap in zip(statements, _gaps(text, statements)):
-        gap = _quiet(gap)
-        words = plain_words(s, text)
-        raw = [_KNOWN_VARS.sub("", text[w.start:w.end]) for w in words]
-        if gap.strip(" \t\r\n;&|") or any(
-                mark in w for w in raw for mark in ("$", "`", "<(", ">(")):
-            return None
-        if raw and raw != ["fi"]:
-            if text[words[0].start:words[0].end] not in programs:
-                return None
-            out.append(([w.text for w in words], piped))
-        piped = "|" in gap
-    return out
 
 
 def _defines(statements: Sequence[SpanStatement], gaps: Sequence[str]) -> bool:
@@ -1889,7 +1845,10 @@ def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[Spa
         return []
     out: list[SpanStatement] = []
     for k in range(len(statements) - 1, -1, -1):
-        gap = _quiet(gaps[k]).translate(_NO_SEPARATORS)
+        gap = gaps[k].replace("\\\n", " ")
+        for quiet in _QUIET_REDIRECTIONS:
+            gap = gap.replace(quiet, " ")
+        gap = gap.replace("||", " ").replace("|&", "|").translate(_NO_SEPARATORS)
         if gap and not (gap == "|" and k + 1 < len(statements)
                         and name_filter([w.text for w in statements[k + 1].words])):
             break

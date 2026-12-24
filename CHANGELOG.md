@@ -135,16 +135,6 @@ numbers refer to the GitHub repository.
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
   network client the command runs must still name only loopback hosts.
-- `sensitive_directory` no longer fires on a command that only lists an app's folder under
-  `~/.config` (`ls`, `stat`, `test`; `~/.config/app*` too), when nothing else runs but `echo`,
-  `printf`, `true`, `cd`, `pwd` and `head` / `tail` / `wc` / `sort` / `grep` reading a pipe.
-  Folders that hold credentials or start programs (`gh`, `gcloud`, `Slack`, `systemd`, ...),
-  `~/.config/` itself, other globs, a home folder named beside it, a redirection to a file
-  and any other program keep the finding.
-- `privilege_escalation` no longer fires on a command that only asks whether sudo needs a
-  password: exactly `sudo [-n] true`, `sudo [-n] :`, `sudo [-n] -v`, `sudo -k` or `sudo -K`,
-  with nothing beside it but `echo`, `printf`, `true`, `false`, `:`, `test`, `id`, `whoami`,
-  `command -v` and `exit`. Any other command keeps its finding, text and suppression id.
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and

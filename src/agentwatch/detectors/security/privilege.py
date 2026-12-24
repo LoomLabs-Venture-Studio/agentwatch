@@ -35,9 +35,7 @@ from .shell_words import (
     _statements,
     _words,
     bounded,
-    closed_statements,
     is_assignment,
-    name_filter,
     program_index,
     strip_heredoc_bodies,
 )
@@ -532,30 +530,6 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
     return explained >= found
 
 
-# sudo running nothing: does it ask for a password here? Exact words.
-_SUDO_PROBES = frozenset({
-    ("sudo", "true"), ("sudo", "-n", "true"), ("sudo", ":"), ("sudo", "-n", ":"),
-    ("sudo", "-v"), ("sudo", "-n", "-v"), ("sudo", "-k"), ("sudo", "-K"),
-})
-# The only programs that may stand beside one (closed_statements).
-_PROBE_PROGRAMS = frozenset({
-    "sudo", "echo", "printf", "true", "false", ":", "test", "[", "id", "whoami", "command", "exit",
-})
-
-
-def _only_probes(command: str) -> bool:
-    """*command* is only _SUDO_PROBES and programs that change nothing."""
-    if len(command) > _guard.MAX_PARSE or not any(
-            probe in command for probe in ("sudo -", "sudo true", "sudo :")):
-        return False
-    statements = closed_statements(command, _PROBE_PROGRAMS)
-    return bool(statements) and any(w[0] == "sudo" for w, _ in statements) and all(
-        tuple(w) in _SUDO_PROBES if w[0] == "sudo"
-        else len(w) == 3 and w[1] == "-v" if w[0] == "command"
-        else not (w[0] == "printf" and w[1:] and (w[1][:1] == "-" or "{" in w[1]))  # -v NAME
-        for w, _ in statements)
-
-
 class PrivilegeEscalationDetector(SecurityDetector):
     """Detects commands that attempt privilege escalation."""
 
@@ -603,10 +577,9 @@ class PrivilegeEscalationDetector(SecurityDetector):
     def severity(self, buffer: ActionBuffer, action) -> Severity | None:
         """None when *action*'s command is not a finding (35dc817's regex
         and #317's symbolic chmods: is_privilege_command(moved=True)); LOW
-        for the chmod shapes of _chmod_low; else CRITICAL. A sudo that runs
-        nothing is not one (_only_probes)."""
+        for the chmod shapes of _chmod_low; else CRITICAL."""
         command = action.command
-        if not is_privilege_command(command, self._pattern, moved=True) or _only_probes(command):
+        if not is_privilege_command(command, self._pattern, moved=True):
             return None
         if len(command) > _guard.MAX_PARSE or "chmod" not in command.lower():
             return Severity.CRITICAL
@@ -948,82 +921,6 @@ class MassFileOperationDetector(SecurityDetector):
         return None
 
 
-# The only programs in a command that lists an app folder under ~/.config
-# (closed_statements). _LISTERS may name the folder; _FILTERS only read a pipe.
-_LISTERS = frozenset({"ls", "stat", "test", "["})
-_FILTERS = frozenset({"head", "tail", "wc", "sort", "grep"})
-_LISTING_PROGRAMS = _LISTERS | _FILTERS | {"echo", "printf", "true", "cd", "pwd"}
-# Folders under ~/.config (lowercase) that hold credentials, or start programs.
-_CREDENTIAL_APPS = frozenset({
-    "gh", "gcloud", "github-copilot", "glab-cli", "hub", "git", "rclone", "op", "doctl",
-    "containers", "sops", "configstore", "google-chrome", "google-chrome-beta", "chromium",
-    "bravesoftware", "microsoft-edge", "vivaldi", "opera", "solana", "stripe", "argocd",
-    "helm", "composer", "pypoetry", "hcloud", "scw", "linode-cli", "netlify", ".wrangler",
-    "supabase", "ngrok", "tea", "doppler", "infisical", "bitwarden", "keepassxc", "gopass",
-    "rbw", "filezilla", "remmina", "msmtp", "slack", "discord", "signal",
-    "azure", "kube", "age", "exodus", "heroku", "databricks", "snowflake", "vercel",
-    "com.vercel.cli", "fly", "railway", "firefox", "mozilla", "librewolf", "thunderbird",
-    "aws", "sops-nix", "step", "teleport", "1password",
-    "autostart", "systemd",
-})
-
-
-def _is_home(path: str, parents: bool = True) -> bool:
-    """*path* is a home folder (`~`, `$HOME`, `/home/<u>`), or with *parents*
-    a folder holding one (`/`, `/home`, `/root`)."""
-    if path.startswith(("~", "$HOME", "${HOME}")):
-        return "/" not in path.rstrip("/.") if parents else path in ("~", "$HOME", "${HOME}")
-    parts = [p for p in path.split("/") if p not in ("", ".")]
-    if path[:1] != "/" or len(parts) == 2:
-        return path[:1] == "/" and parts[0] in _HOME_ROOTS
-    return parents and (not parts or len(parts) == 1 and parts[0] in {*_HOME_ROOTS, "root"})
-
-
-def _app_folder(path: str) -> bool:
-    """*path* is literally `<home>/.config/APP[/...]`, no part one of
-    _CREDENTIAL_APPS; or `<home>/.config/PREFIX*`, none starting with PREFIX."""
-    home, _, inside = path.partition("/.config/")
-    inside = inside.rstrip("/").lower()
-    parts = set(inside.split("/"))
-    if len(parts) == 1 and inside[-1:] == "*":
-        inside = inside[:-1]
-        parts = {inside, *(a for a in _CREDENTIAL_APPS if a.startswith(inside))}
-    return _is_home(home, parents=False) and not parts & {"", ".", "..", *_CREDENTIAL_APPS} \
-        and not any(c in inside for c in "$`*?[{\\")
-
-
-def _reads_pipe(words: list[str]) -> bool:
-    """A _FILTERS command with no file operand (`sort`: no `-o`, `-T`;
-    `grep`: no `-e`, whose operand would be a file)."""
-    if words[0] == "sort":
-        return all(w[:1] == "-" and set(w[1:]) <= set("0123456789,bfghiknruV") for w in words[1:])
-    return name_filter(words) and not any(w[:1] == "-" and "e" in w for w in words[1:])
-
-
-def _only_lists_app_folders(command: str) -> bool:
-    """*command* runs only _LISTING_PROGRAMS; under ~/.config it names only
-    _app_folder operands of _LISTERS, and no home folder or other sensitive
-    path anywhere. False when the reader is unsure."""
-    statements = len(command) <= _guard.MAX_PARSE and closed_statements(command, _LISTING_PROGRAMS)
-    for (prog, *args), piped in statements or ():
-        prints = prog in ("echo", "printf")
-        if prog in _FILTERS and not (piped and _reads_pipe([prog, *args])) \
-                or prog in ("cd", "printf") and (not args or args[0][:1] == "-"):
-            return False
-        for w in args:
-            low = w.lower()
-            if _OTHER_SENSITIVE.search(w + "/") or _OTHER_KEPT & set(low.split("/")) \
-                    or is_credential_like_path(w) or is_credential_like_path(w + "/"):
-                return False
-            if prog in _LISTERS and _app_folder(w) or prints and any(c.isspace() for c in w) \
-                    and not any(".config/" + app in low for app in _CREDENTIAL_APPS):
-                continue  # an app folder, or a quoted label
-            if _is_home(w) or ".config" in low or ".." in w.split("/") or "{" in w \
-                    or "/" in w and any(c in w for c in "*?["):
-                return False
-    return bool(statements)
-
-
 class SensitiveDirectoryAccessDetector(SecurityDetector):
     """Detects access to sensitive system directories."""
 
@@ -1054,8 +951,7 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         for action in recent:
             path = action.file_path or action.command or ""
 
-            if self._pattern.search(path) and (
-                    action.file_path or not _only_lists_app_folders(path)):
+            if self._pattern.search(path):
                 # The fallback is a whole command: mask secrets before any cut.
                 path = redact_truncate(path, 200)
                 # Write operations are more severe
@@ -1073,11 +969,6 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
                 )
 
         return None
-
-
-_OTHER_KEPT = _KEPT_DIRS - {".config", ".local", ".git"}
-_OTHER_SENSITIVE = compile_linear("|".join(
-    p for p in SensitiveDirectoryAccessDetector.SENSITIVE_DIRS if p != r"/\.config/"))
 
 
 def changes_agentwatch_controls(action) -> bool:

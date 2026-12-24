@@ -225,7 +225,7 @@ def test_owner_only_chmod_in_a_system_directory_still_fires(cwd):
     "chmod 777 /etc/passwd", "chmod -R a+w /usr/local/bin", "chmod o+w /etc/sudoers",
     "chmod 666 /var/run/docker.sock", "chmod 777 /", "chmod 777 $TARGET",
     "chmod 7$m f", "chmod --reference=/usr/bin/passwd f", "sudo chmod 777 /etc/passwd",
-    "chown root f", "ls; chmod u+s tool",
+    "sudo -n true", "chown root f", "ls; chmod u+s tool",
     # QA #317 round 2 (develop: privilege_escalation critical)
     "echo /etc/passwd | xargs chmod 666", "chmod 777 `echo /etc/passwd`",
     "chmod 666 $(echo /etc/passwd)", "ln -s /etc/sudoers.d conf && chmod 777 conf",
