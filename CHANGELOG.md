@@ -141,8 +141,8 @@ numbers refer to the GitHub repository.
   older Codex shell calls (`unified_exec`, `local_shell_call`), the files an `apply_patch`
   touches, `list_dir` and `file://` resource paths, and MCP, dynamic and image calls made
   inside a code-mode script. Different Codex commands no longer count as one repeated
-  step, and an ordinary `chmod 755` in the project is LOW, as for Claude Code. Rescan old
-  Codex sessions: `history sync` does not re-read unchanged logs.
+  step, and an ordinary `chmod 755` that Codex runs directly in the project is LOW, as
+  for Claude Code (one run from a code-mode script stays CRITICAL).
 - `check --security` no longer lists empty details (`file_path: None`).
 - `report --agent` for an agent that is never recorded in the history (Aider,
   Claude Desktop, Cursor, Kilo Code, OpenCode) says so instead of suggesting

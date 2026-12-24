@@ -164,8 +164,10 @@ def test_a_chosen_workdir_is_not_taken_for_the_project(tmp_path):
     def chmod(**extra):
         return _call("exec_command", {"cmd": "chmod 755 run.sh", **extra})
 
-    assert _scan(tmp_path, chmod()) == (0, {"privilege_escalation": "low"})
-    for workdir in ("/home/u/.local/bin", "/srv/x", "../other"):
+    for same in ({}, {"workdir": CWD}, {"workdir": CWD + "/"}, {"workdir": "."}, {"workdir": "./"}):
+        assert _scan(tmp_path, chmod(**same)) == (0, {"privilege_escalation": "low"}), same
+    for workdir in ("/home/u/.local/bin", "/srv/x", "../other", CWD + "/../proj", CWD + "\\",
+                    "src", [CWD]):
         assert _scan(tmp_path, chmod(workdir=workdir)) == (1, {"privilege_escalation": "critical"})
 
 

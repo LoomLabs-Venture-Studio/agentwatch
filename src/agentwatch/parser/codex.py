@@ -253,8 +253,14 @@ def _is_patch(name: str) -> bool:
 
 def _own_cwd(turn_cwd: str | None, workdir: Any) -> str | None:
     """The turn's cwd when the call ran there, else None (unknown): detectors
-    treat an action's cwd as the project's, and the model picks *workdir*."""
-    return turn_cwd if workdir in (None, "", ".", turn_cwd) else None
+    treat an action's cwd as the project's, and the model picks *workdir*.
+    Only `./` and a trailing slash are read as the same dir (no `..`, no links)."""
+    if workdir in (None, "", ".", "./", turn_cwd):
+        return turn_cwd
+    if not isinstance(workdir, str) or not turn_cwd:
+        return None
+    slashes = "/\\" if re.match(r"[A-Za-z]:", turn_cwd) else "/"
+    return turn_cwd if workdir.rstrip(slashes) == turn_cwd.rstrip(slashes) else None
 
 
 _OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output")
