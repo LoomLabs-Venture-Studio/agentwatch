@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -183,7 +182,8 @@ class Action:
                 setattr(self, name, None)
         for name in _NUMBER_FIELDS:
             value = getattr(self, name)
-            if not isinstance(value, (int, float)) or not math.isfinite(value):
+            # 2**63 also rules out inf and nan; a huge int overflows a float.
+            if not isinstance(value, (int, float)) or not abs(value) < 2**63:
                 setattr(self, name, 0)
 
     @property

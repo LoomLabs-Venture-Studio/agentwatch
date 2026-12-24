@@ -82,7 +82,7 @@ def replay(path: Path) -> dict | None:
             for line in f:
                 try:
                     entry = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # as logs._parse_jsonl
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -96,7 +96,8 @@ def replay(path: Path) -> dict | None:
 
 
 def _int(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    ok = isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**63
+    return value if ok else 0
 
 
 def _refusal(confirmed: Any) -> str | None:
