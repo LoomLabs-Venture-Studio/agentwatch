@@ -1774,6 +1774,7 @@ _LEAD_WORDS = frozenset({"if", "then", "else", "!"})  # before a statement's pro
 _QUIET_REDIRECTIONS = ("&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1",
                        "1>&2", ">&2")
 _NO_SEPARATORS = str.maketrans("", "", " \t\r\n;&()")
+_CAPTURES = frozenset({"exec", "function", "trap", "coproc"})
 _REDEFINERS = frozenset({"alias", "function", "source", ".", "eval", "enable", "hash"})
 
 
@@ -1835,10 +1836,13 @@ def shown_statements(text: str, statements: Sequence[SpanStatement]) -> list[Spa
     """The statements of *text* whose output reaches only the transcript.
     Output flows forward (a group's, a loop's, a function's), so nothing from
     the statement on may pipe or redirect it, but to /dev/null, a descriptor
-    or a _name_filter. None when an `exec` may move the shell's own output, or
-    a function (or array) may be run elsewhere (`bash -c "$(f)"`)."""
+    or a _name_filter. None when an `exec` may move the shell's own output, a
+    function (or array) may be run elsewhere (`bash -c "$(f)"`), or the last
+    word printed may be used again (`$_`, `${!x}`, a trap, a coprocess)."""
     gaps = _gaps(text, statements)
-    if _defines(gaps) or any(w.text in ("exec", "function") for s in statements for w in s.words):
+    joined = text.replace("\\\n", "")
+    if _defines(gaps) or any(t in joined for t in ("$_", "${_", "${!")) or any(
+            w.text in _CAPTURES for s in statements for w in s.words):
         return []
     out: list[SpanStatement] = []
     for k in range(len(statements) - 1, -1, -1):

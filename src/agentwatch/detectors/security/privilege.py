@@ -1005,7 +1005,8 @@ def _only_lists_app_folders(command: str) -> bool:
     transcript (shown_statements), nothing else can reach the folder, and no
     word names another sensitive directory. False when the reader is unsure."""
     if len(command) > _guard.MAX_PARSE or any(
-            _OTHER_SENSITIVE.search(w + "/") for w in _words(command)):
+            _OTHER_SENSITIVE.search(w + "/") or _OTHER_KEPT & set(w.lower().split("/"))
+            for w in _words(command)):
         return False
     text = without_leading_comments(command)
     statements = statement_spans(text)
@@ -1089,6 +1090,7 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         return None
 
 
+_OTHER_KEPT = _KEPT_DIRS - {".config", ".local", ".git"}
 _OTHER_SENSITIVE = compile_linear("|".join(
     p for p in SensitiveDirectoryAccessDetector.SENSITIVE_DIRS if p != r"/\.config/"))
 

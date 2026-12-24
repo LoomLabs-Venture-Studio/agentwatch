@@ -25,6 +25,7 @@ from .shell_words import (
     _program,
     _words,
     blank_words,
+    may_redefine,
     runs_code,
     shown_labels,
     shown_statements,
@@ -683,10 +684,10 @@ def _without_values(command: str) -> str:
     """*command* with the words that are data, not programs, blanked: the
     option values of its curl / wget calls and its `echo` labels, each only
     when the statement's output reaches nothing but the transcript (`curl -w
-    'ssh h' URL | sh` runs its label), no substitution runs in it and curl
-    does not write it to a file (`%output{f}`)."""
+    'ssh h' URL | sh` runs its label) and no substitution runs in it. A curl
+    value is literal (no `$`) and writes no file (`%output{f}`)."""
     statements = statement_spans(command)
-    if not statements:
+    if not statements or may_redefine(command, statements):
         return command
     data = shown_labels(command, statements)
     for s in shown_statements(command, statements):
@@ -696,6 +697,7 @@ def _without_values(command: str) -> str:
             args, values = s.words[k + 1:], []
             _client_kinds([w.text for w in args], *options, values=values)
             data += [args[i] for i in values if i < len(args) and "%output" not in args[i].text
+                     and "$" not in command[args[i].start:args[i].end]
                      and not runs_code(args[i], command)]
     return blank_words(command, sorted(data, key=lambda w: w.start))
 
