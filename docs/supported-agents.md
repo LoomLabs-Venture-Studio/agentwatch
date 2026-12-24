@@ -30,7 +30,8 @@ Aider
 
 Cursor
 :   Fully supported for agent-mode chats, which Cursor keeps in a database rather
-    than in separate files. AgentWatch reads them while Cursor is open.
+    than in separate files. AgentWatch reads them while Cursor is open. Cursor's
+    agent transcript files (`.jsonl`) can't be checked with `--log`.
 
 GitHub Copilot CLI
 :   Tested live with version 1.0.90. Copilot only logs token totals for a whole
@@ -61,6 +62,8 @@ recorded sessions, but haven't yet been checked against a running copy. Please
 
 Codex CLI
 :   Built and tested against OpenAI's published Codex source. No cost estimates.
+    AgentWatch 0.2.1 and older don't check the commands Codex runs through its
+    `exec_command` tool, so a "secure" verdict from them can be wrong.
     The macOS setup was checked against the source code only.
 
 Gemini CLI

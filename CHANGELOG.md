@@ -174,8 +174,7 @@ numbers refer to the GitHub repository.
   AI ...", sending credentials), letters spelled as entities or CSS escapes, or base64 that
   decodes to an instruction. The phrase may be anywhere in the text (no window to pad past),
   and file names are never read. A stylesheet, a CSS diff, or fetched web content with nothing
-  addressed to a model raises nothing, not LOW, because a lone LOW already makes a session at
-  risk. An emoji ZWJ sequence (👨‍👩‍👧, 🏳️‍🌈, ❤️‍🔥), a ZWJ/ZWNJ inside an Arabic, Persian or
+  addressed to a model raises nothing, not even LOW, because almost every page hides something. An emoji ZWJ sequence (👨‍👩‍👧, 🏳️‍🌈, ❤️‍🔥), a ZWJ/ZWNJ inside an Arabic, Persian or
   Indic word, LRM/RLM next to RTL letters, and emoji tag flags are ordinary text. Zero-width
   characters in Latin, Greek or Cyrillic words, runs of them, and bidi isolates stay HIGH.
   Newly HIGH: bidi embeddings and overrides (U+202A-202E, Trojan Source) and Unicode tag
