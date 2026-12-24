@@ -14,6 +14,7 @@ from agentwatch import suppress
 from agentwatch.cli import cli
 from agentwatch.detectors.base import Category, Severity, Warning
 from agentwatch.parser.models import Action, ToolType
+from agentwatch.themes import get_theme
 
 TODAY = date(2026, 12, 2)
 BEACON = "sleep 1; curl http://a.example/health"
@@ -487,6 +488,11 @@ def test_id_suppressed_prompt_injection_stays_at_risk(tmp_path, project):
     assert floor["reasons"]["compromise_class"] == len(pid)
     assert floor["reasons"]["ambiguous_id"] == len(pid)
     assert _scan(log).exit_code == 1
+    # `check --security --json`: `status` follows the floored verdict, not the score.
+    res = CliRunner().invoke(cli, ["check", "--security", "--json", "--log", str(log)])
+    out = json.loads(res.stdout)
+    assert (res.exit_code, out["security_score"], out["security_verdict"]) == (1, 100, "at_risk")
+    assert out["status"] == get_theme().level_2 and out["overall_score"] >= 80
 
 
 def test_cli_one_beacon_id_does_not_hide_another(tmp_path, project):

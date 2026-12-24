@@ -15,6 +15,7 @@ from agentwatch.health.score import MIN_RATE_MINUTES
 from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.themes import (
     ascii_safe,
+    ascii_text,
     get_theme,
     security_label_from_score,
     security_status_from_score,
@@ -220,18 +221,18 @@ class WarningsList(Static):
         for w in self._warnings[: self.limit]:
             cost = f"  {w.cost_label}" if w.cost_label else ""
             width = self.size.width
-            lines.append(hang(f"  {w.emoji} [{w.signal:20}] {safe_text(w.message)}{cost}",
-                              width, 5))
+            message = ascii_text(safe_text(w.message))
+            lines.append(hang(f"  {w.emoji} [{w.signal:20}] {message}{cost}", width, 5))
 
             # Show key details inline
-            detail_line = safe_text(self._format_details(w))
+            detail_line = ascii_text(safe_text(self._format_details(w)))
             if detail_line:
                 lines.append(hang(f"     {ascii_safe('→', '->')} {detail_line}", width, 8))
 
             # Show suggestion
             if w.suggestion:  # wrapped (hanging indent), not cut
                 tip = ascii_safe("💡", "[TIP]")
-                lines.append(hang(f"     {tip} {safe_text(w.suggestion)}", width,
+                lines.append(hang(f"     {tip} {ascii_text(safe_text(w.suggestion))}", width,
                                   5 + cell_len(tip) + 1))
 
             # Show Tier-2 LLM triage, if --llm assessed this warning

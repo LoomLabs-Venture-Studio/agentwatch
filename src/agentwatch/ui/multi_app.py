@@ -55,7 +55,7 @@ from agentwatch.parser import ActionBuffer, MultiLogWatcher
 from agentwatch.parser.models import turn_ended
 from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.statusline import _cost, state_dirs
-from agentwatch.themes import ascii_safe, get_current_theme_name, get_theme
+from agentwatch.themes import ascii_safe, ascii_text, get_current_theme_name, get_theme
 from agentwatch.ui import machine
 from agentwatch.ui.app import WarningsList, _hm, hang, plain_notify, show
 from agentwatch.ui.detail import DetailScreen, SessionDetailScreen
@@ -1713,8 +1713,8 @@ class MultiAgentWatchApp(App):
             lines.append(Text(*blocked))
         arrow = ascii_safe("→", "->")
         for w in _top_warnings(report.warnings, 6 - len(lines) - (goal is not None)):
-            detail = safe_text(WarningsList._format_details(w))
-            lines.append(Text(f"{w.emoji} {safe_text(w.message)}"
+            detail = ascii_text(safe_text(WarningsList._format_details(w)))
+            lines.append(Text(f"{w.emoji} {ascii_text(safe_text(w.message))}"
                               + (f" {arrow} {detail}" if detail else ""),
                               _SEVERITY_STYLE[w.severity]))
         if goal is not None:
@@ -1877,12 +1877,13 @@ class MultiAgentWatchApp(App):
         stats = buffer.stats
         self.alerter.observe(
             str(item.log_path),
-            agent_data.get("label") or item.agent_type or agent_data.get("agent_name"),
+            item.agent_type or agent_data.get("agent_name"),
             item.project_name or item.log_path.name,
             warnings, report, actions=stats.action_count, cost=stats.estimated_cost,
             # A subagent transcript finishing is not the user's wait.
             done=turn_ended(reversed(buffer.actions))
             if self.alerter.notify_done and item.log_path.parent.name != "subagents" else None,
+            kind=agent_data.get("label"),  # a subagent's type
         )
 
     def _export_and_assess(self, agent_data: dict, warnings: list["Warning"]) -> None:
@@ -2006,7 +2007,7 @@ class MultiAgentWatchApp(App):
             if d.get("file_path"):
                 msg += f"\n{safe_text(d['file_path'])}"
             if d.get("remediation"):
-                msg += f"\n{safe_text(d['remediation'])}"
+                msg += f"\n{ascii_text(safe_text(d['remediation']))}"
             self.notify(msg, title="SECURITY ALERT", severity="error", timeout=15)
             if w.severity.value == "critical":
                 self.bell()
