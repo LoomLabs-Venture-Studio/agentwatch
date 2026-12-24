@@ -576,7 +576,8 @@ Add `--json` to get a machine-readable report alongside the exit code. When
 there's nothing to scan, `check --json` and `security-scan --json` still print
 a JSON object: the scores and `status` are `null` and `error` says why.
 `unreadable_lines` counts log lines that could not be read and were not scanned;
-the text output says so on stderr. They don't change the exit code.
+a note on stderr says so too. They don't change the exit code. A log in a
+format AgentWatch doesn't support prints an error, no JSON, and exits 1.
 
 `check --security --json` also has the scores behind its exit code:
 
