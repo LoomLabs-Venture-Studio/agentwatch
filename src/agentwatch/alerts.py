@@ -253,10 +253,13 @@ def short_id(session: str) -> str:
     return one_line(tail, 16)
 
 
-def who(agent: str | None, project: str | None) -> str:
-    """'Claude Code · myproj'. Both come from logs and process data, so they
+def who(agent: str | None, project: str | None, kind: str | None = None) -> str:
+    """'Claude Code · myproj', or 'Claude Code (qa) · myproj' for a subagent of
+    type *kind*. All come from logs and process data, so they
     are cleaned like a message."""
     name = one_line(display_name(agent), _NAME_MAX) if agent else ""
+    if name and kind:
+        name += f" ({one_line(kind, _NAME_MAX)})"
     project = one_line(project, _NAME_MAX) if project else ""
     return f" {ascii_safe('·', '|')} ".join(p for p in (name, project) if p) or "agent"
 
@@ -311,13 +314,14 @@ class Alerter:
         actions: int = 0,
         cost: float | None = None,
         done: object = None,
+        kind: str | None = None,
     ) -> None:
         """Feed one scoring pass for *session* (*actions*: its buffer's action
         count, which starts the baseline clock; *cost*: its estimated cost,
         None if unknown; *done*: the action that ended its turn while it waits
-        for the user, else None); emit whatever is new."""
+        for the user, else None; *kind*: a subagent's type); emit whatever is new."""
         s = self._sessions.setdefault(session, _Session())
-        name = who(agent, project)
+        name = who(agent, project, kind)
         by_key = {warning_dedup_key(w): w for w in warnings}
 
         if self.log is not None:

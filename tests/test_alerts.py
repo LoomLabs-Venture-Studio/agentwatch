@@ -864,3 +864,38 @@ async def test_headless_engine_smoke(tmp_path, monkeypatch):
     assert any("[privilege_escalation]" in line for line in lines)
     # --all-logs: the agent comes from the log path (round-2 L5)
     assert sent == ["agentwatch: Claude Code · s1.jsonl — privilege escalation"]
+
+
+# --- C-L2: a subagent's alerts name the agent --------------------------------
+
+
+def test_subagent_alert_names_the_agent():
+    sent, lines = [], []
+    a = Alerter(notify=True, webhook="http://127.0.0.1/x", notify_existing=True,
+                log=lines.append)
+    a._desktop = lambda t, b: sent.append(t)
+    a._post = lambda text: sent.append(text.splitlines()[0])
+    a.observe("/p/s/subagents/agent-a1.jsonl", "claude-code", "proj", [_w()], _report(),
+              actions=1, kind="qa")
+    assert sent == ["agentwatch: Claude Code (qa) · proj — loop"] * 2
+    assert "Claude Code (qa) · proj (agent-a1) [loop]" in lines[0]
+
+
+@pytest.mark.parametrize("meta, want", [
+    ({"agentType": "qa"}, "Claude Code (qa) · "), (None, "Claude Code · ")])
+async def test_watch_all_names_subagents(tmp_path, meta, want):
+    from agentwatch.ui.multi_app import MultiAgentWatchApp
+
+    log = tmp_path / "s1" / "subagents" / "agent-a1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(_entries(["pytest tests/test_x.py"] * 8), encoding="utf-8")
+    if meta:
+        log.with_name("agent-a1.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    lines = []
+    app = MultiAgentWatchApp(watch_paths=[log], alerter=Alerter(log=lines.append))
+    async with app.run_test(headless=True) as pilot:
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if lines:
+                break
+    assert lines and want in lines[0]

@@ -1877,12 +1877,13 @@ class MultiAgentWatchApp(App):
         stats = buffer.stats
         self.alerter.observe(
             str(item.log_path),
-            agent_data.get("label") or item.agent_type or agent_data.get("agent_name"),
+            item.agent_type or agent_data.get("agent_name"),
             item.project_name or item.log_path.name,
             warnings, report, actions=stats.action_count, cost=stats.estimated_cost,
             # A subagent transcript finishing is not the user's wait.
             done=turn_ended(reversed(buffer.actions))
             if self.alerter.notify_done and item.log_path.parent.name != "subagents" else None,
+            kind=agent_data.get("label"),  # a subagent's type
         )
 
     def _export_and_assess(self, agent_data: dict, warnings: list["Warning"]) -> None:
