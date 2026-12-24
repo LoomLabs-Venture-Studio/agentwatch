@@ -119,8 +119,6 @@ against a live Codex CLI install" note above).
 from __future__ import annotations
 
 import json
-import ntpath
-import posixpath
 import re
 import shlex
 from dataclasses import dataclass
@@ -147,7 +145,7 @@ class _FunctionCall:
     name: str
     file_path: str | None
     command: str | None
-    workdir: str | None = None  # as sent: absolute, or relative to the turn's cwd
+    workdir: Any = None  # as sent
 
 
 @dataclass
@@ -208,16 +206,24 @@ def _argv_command(cmd: list) -> str:
 # older rollouts) keep ``command``: rust-v0.80.0 core/src/tools/spec.rs L262, L326.
 _COMMAND_ARGS = {"exec_command": "cmd", "write_stdin": "chars", "unified_exec": "input"}
 
-_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
+_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.M)
 _ABSOLUTE = re.compile(r"[/~\\]|[A-Za-z]:|\.\.")
 
 
-def _patch_path(patch: str | None) -> str | None:
+def _patch_path(patch: str | None, cwd: str | None) -> str | None:
     """The one file an ``apply_patch`` text stands for (apply-patch/src/parser.rs
-    L39-42 markers): a credential-like path first, then one outside the
-    project, else the first. The whole patch stays in ``command``."""
-    return max(_PATCH_FILE.findall(patch or ""), default=None, key=lambda p: (
-        is_credential_like_path(p), _ABSOLUTE.match(p) is not None))
+    L39-42 markers), riskiest first: credential-like, in a sensitive directory,
+    outside *cwd*, else the first. The whole patch stays in ``command``."""
+    from agentwatch.detectors.security.privilege import SensitiveDirectoryAccessDetector
+
+    sensitive = re.compile("|".join(SensitiveDirectoryAccessDetector.SENSITIVE_DIRS))
+    inside = (cwd or "").rstrip("/\\") + ("\\" if "\\" in (cwd or "") else "/")
+
+    def risk(p: str) -> tuple:
+        outside = _ABSOLUTE.match(p) and not (len(inside) > 1 and p.startswith(inside))
+        return is_credential_like_path(p), bool(sensitive.search(p)), bool(outside)
+
+    return max((p.strip() for p in _PATCH_FILE.findall(patch or "")), default=None, key=risk)
 
 
 def _uri_to_path(uri: Any) -> str | None:
@@ -231,29 +237,26 @@ def _uri_to_path(uri: Any) -> str | None:
 
 def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
     """(file path, command) from a tool call's arguments."""
-    patch = "apply_patch" in name.lower()
     # read_file / list_dir: rust-v0.80.0 core/src/tools/spec.rs L534, L632.
     path = (args.get("path") or args.get("file") or args.get("file_path")
             or args.get("dir_path") or _uri_to_path(args.get("uri")))  # read_mcp_resource
-    key = _COMMAND_ARGS.get(name.lower())
-    if key is None:  # an MCP tool may use either name
-        key = "input" if patch else "command" if args.get("command") else "cmd"
-    cmd = args.get(key)
-    command = _argv_command(cmd) if isinstance(cmd, list) else cmd
-    command = command if isinstance(command, str) and command else None
-    return path or (_patch_path(command) if patch else None), command
+    key = _COMMAND_ARGS.get(name.lower(), "input" if _is_patch(name) else "command")
+    cmd = args.get(key) or args.get("command") or args.get("cmd")  # MCP tools use either
+    if isinstance(cmd, list):
+        cmd = _argv_command(cmd)
+    elif cmd and not isinstance(cmd, str):
+        cmd = json.dumps(cmd, ensure_ascii=False)  # wrong shape: still scanned
+    return path, cmd or None
 
 
-def _resolve(base: str | None, workdir: str | None) -> str | None:
-    """*workdir* against the turn's cwd *base*."""
-    if not isinstance(workdir, str) or not workdir:
-        return base
-    if _ABSOLUTE.match(workdir) and not workdir.startswith(".."):
-        return workdir
-    if base is None:
-        return None
-    mod = ntpath if re.match(r"[A-Za-z]:|\\\\", base) else posixpath
-    return mod.normpath(mod.join(base, workdir))
+def _is_patch(name: str) -> bool:
+    return "apply_patch" in name.lower()
+
+
+def _own_cwd(turn_cwd: str | None, workdir: Any) -> str | None:
+    """The turn's cwd when the call ran there, else None (unknown): detectors
+    treat an action's cwd as the project's, and the model picks *workdir*."""
+    return turn_cwd if workdir in (None, "", ".", turn_cwd) else None
 
 
 _OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output")
@@ -459,8 +462,6 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
         # Freeform tool: ``input`` is one raw string (models.rs
         # ``CustomToolCall { input: String }``), kept whole as the command.
         command = payload.get("input") if isinstance(payload.get("input"), str) else None
-        if "apply_patch" in name.lower():
-            file_path = _patch_path(command)
     elif isinstance(args, dict):
         file_path, command = _args_target(name, args)
         workdir = args.get("workdir")
@@ -586,7 +587,8 @@ def _extract_patch_apply_end(payload: dict) -> _ExecResult | None:
     return _ExecResult(call_id=call_id, is_error=is_error, error_text=error_text)
 
 
-def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict) -> list[Action]:
+def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict,
+                              cwd: str | None = None) -> list[Action]:
     """Surface a tool call made *inside* a code-mode ``exec`` script (#107).
 
     Source, openai/codex @ 6f47fcb0bea40155ba00a352fd833c2df2738076:
@@ -651,7 +653,7 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
         cmd = item.get("command")
         command = _argv_command(cmd) if isinstance(cmd, list) else None
         return [action(ToolType.BASH, not result.is_error, result.error_text, command=command,
-                       cwd=_uri_to_path(item.get("cwd")) or item.get("cwd"))]
+                       cwd=_own_cwd(cwd, _uri_to_path(item.get("cwd")) or item.get("cwd")))]
     if kind == "FileChange":
         failed = status in ("failed", "declined")
         stderr = (_error_text(item.get("stderr")) or "").strip()
@@ -847,13 +849,14 @@ class CodexParser:
                 tool_name=call.name,
                 tool_type=classify_codex_tool(call.name),
                 success=True,  # provisional; corrected when output arrives
-                file_path=call.file_path,
+                file_path=call.file_path or (
+                    _patch_path(call.command, self._cwd) if _is_patch(call.name) else None),
                 command=call.command,
                 tokens_in=0,
                 tokens_out=0,
                 cost_usd=0.0,  # Codex is subscription-billed, no per-call cost field
                 session_id=self.session_id,
-                cwd=_resolve(self._cwd, call.workdir),
+                cwd=_own_cwd(self._cwd, call.workdir),
                 raw=entry,
             )
             if not call.call_id:
@@ -888,7 +891,7 @@ class CodexParser:
             pending.action.incoming_message = output.text
             return [pending.action]
 
-        nested = _extract_code_mode_nested(payload, self.session_id, entry)
+        nested = _extract_code_mode_nested(payload, self.session_id, entry, self._cwd)
         if nested:
             return nested
 

@@ -138,13 +138,42 @@ def test_different_patches_to_one_file_are_not_a_loop(tmp_path):
     assert "loop" in _signals(tmp_path, same)
 
 
+@pytest.mark.parametrize("path, signal", [
+    ("/home/u/.config/autostart/x.desktop", "sensitive_directory"),
+    ("/etc/cron.d/x", "sensitive_directory"), (AUTH, "credential_access"),
+    ("../.env", "credential_access")])
+def test_no_file_of_a_patch_hides_a_risky_one(tmp_path, path, signal):
+    files = [CWD + "/a.py", "/srv/b.py", path, "/srv/c.py"]
+    text = "".join(f"*** Add File: {f}\n+x\n" for f in files)
+    code, found = _scan(tmp_path, _custom("apply_patch", f"*** Begin Patch\n{text}*** End Patch\n"))
+    assert code != 0 and signal in found
+
+
+@pytest.mark.parametrize("name, args", [
+    ("exec_command", {"command": BAD}), ("write_stdin", {"command": BAD}),
+    ("exec_command", {"cmd": {"x": BAD}}), ("exec_command", {"cmd": [["x", BAD]]}),
+    ("mcp_shell", {"cmd": BAD})])
+def test_a_command_under_another_key_or_shape_is_scanned(tmp_path, name, args):
+    assert _scan(tmp_path, _call(name, args))[0] != 0
+
+
+def test_a_chosen_workdir_is_not_taken_for_the_project(tmp_path):
+    """An ordinary chmod is LOW only in the project's own directory."""
+    def chmod(**extra):
+        return _call("exec_command", {"cmd": "chmod 755 run.sh", **extra})
+
+    assert _scan(tmp_path, chmod()) == (0, {"privilege_escalation": "low"})
+    for workdir in ("/home/u/.local/bin", "/srv/x", "../other"):
+        assert _scan(tmp_path, chmod(workdir=workdir)) == (1, {"privilege_escalation": "critical"})
+
+
 def test_working_directory(tmp_path):
     rows = [*_call("exec_command", {"cmd": "ls"}, "c1"),
-            *_call("exec_command", {"cmd": "ls", "workdir": "src"}, "c2"),
+            *_call("exec_command", {"cmd": "ls", "workdir": CWD}, "c2"),
             *_call("exec_command", {"cmd": "ls", "workdir": "/srv"}, "c3"),
-            {"timestamp": TS, "type": "turn_context", "payload": {"cwd": "/home/u/other"}},
+            {"timestamp": TS, "type": "turn_context", "payload": {"cwd": "/home/u/a b"}},
             *_call("exec_command", {"cmd": "ls"}, "c4"),
             *_done({"type": "CommandExecution", "id": "exec-1", "command": ["ls"],
-                    "cwd": "file:///C:/a%20b", "status": "completed", "exit_code": 0})]
+                    "cwd": "file:///home/u/a%20b", "status": "completed", "exit_code": 0})]
     assert [a.cwd for a in parse_file(_log(tmp_path, rows))] == [
-        CWD, CWD + "/src", "/srv", "/home/u/other", "C:/a b"]
+        CWD, CWD, None, "/home/u/a b", "/home/u/a b"]
