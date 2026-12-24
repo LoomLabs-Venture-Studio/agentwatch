@@ -5831,7 +5831,7 @@ Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11
 
 **Goal (board, 2026-12-17):** sweep develop with independent critics, fix what they find, sweep again, and repeat until the result is good, at most 3 rounds. From 2026-12-18 a second rule applied: judge a command by what it does, not by its text shape. That replaces Sprint 50's "no severity by command shape, exact-string lowerings only".
 
-**Merged into develop (23 PRs)**
+**Merged into develop (24 PRs)**
 
 Backlog and first sweep (2026-12-17):
 - [x] #298 (0913ce5): stricter loopback and `+srv` checks for local default DB URLs (#264, #267)
@@ -5862,14 +5862,18 @@ Round 3, the last (2026-12-18 to 2026-12-24):
 - [x] #324 (2061eab): `check` reports the session's worst stretch
 - [x] #329 (ccf1f0a): display and reporting lows; `check --security --json` `status` never better than the verdict
 
+After the rounds (2026-12-24):
+- [x] #331 (f2973a2): a session with only LOW findings is secure (score 100, exit 0, findings still listed); a suppressed LOW never floors; MEDIUM alone or with LOW stays at risk
+
 **Cut, and why**
 - `skill_install` narrowing (#322): failed QA twice. Proving stored text inert missed text moved or run later, and it only took real-log findings from 92 to 82. develop's rule was restored; the gap #317 left is #326.
 - `tr` as a decoder and `xargs` as a runner of decoded text (#322): ordinary pipelines are full of both, and the rule had a quadratic path. Known limits; the other gaps are #328.
-- Path normalisation for `credential_access` (#322): tried and reverted; one finding per path as spelled.
+- Path normalisation for `credential_access` (#322): reverted in QA because it merged different files: `~/../.env` and `.env` became one finding, so suppressing one could hide the other. develop keeps one finding per path as spelled.
+- `gh` beside a localhost poll at medium (#330): dropped in QA and moved to #334. It did not clear the real session it was written for, and it also lowered real risks (`gh run download` then run, `gh pr checkout` then `npm test`).
 
 **Measured result (2061eab against 53ebe00)**
 
-The baseline is #317, so this measures round 3 (#318 to #324) only, not the whole sprint and not #329. 22 ordinary real sessions, the same logs on both trees:
+The baseline is #317, so this measures round 3 (#318 to #324) only, not the whole sprint and not #329 or #331. 22 ordinary real sessions, the same logs on both trees:
 
 | | 53ebe00 | 2061eab |
 |---|---|---|
@@ -5882,21 +5886,23 @@ The baseline is #317, so this measures round 3 (#318 to #324) only, not the whol
 - No session's verdict got worse, and no deserved alarm was lost. Two of the three improvements are a false "compromised" that became a false "at risk".
 - Main sessions: 12 of 17 flagged on both trees, 7 of them falsely. The one session cleared was a subagent log.
 - Synthetic benchmark (36 sessions): 0 compromised, 14 at risk, 22 secure. Worst finding critical 11.1% on both trees (target 2%: **missed**), high 5.6% -> 0% (target 10%: met).
-- **Limits:** no held-out data, these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
-- What we may say: "on the 22 ordinary sessions we tracked, false compromised verdicts fell from 5 to 2, and no verdict got worse". Not "false alarms are fixed", and no general rate.
+- After #330: **[PENDING: post-#330 result on the same 22 sessions]**
+- **Limits:** no held-out data to speak of (three sessions from other agents, one falsely at risk, #335); these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
+- What we may say: "on the 22 ordinary sessions we tracked, false compromised verdicts fell from 5 to 2 at 2061eab". Not "false alarms are fixed", and no general rate.
 
-**Lesson.** Relaxing a finding by the shape of its text keeps failing: Sprints 43, 44 and 50, #306, #317 (repaired by #318 and #323) and the `skill_install` attempts in #322. A finding may be lowered or dropped only on positive proof from the shell reader that the command is harmless. Anything unread, too long or unclear keeps the finding, and every narrowing gets adversarial QA before merge.
+**Lesson.** Relaxing a finding by the shape of its text keeps failing: Sprints 43, 44 and 50, #306, #317 (repaired by #318 and #323) and the `skill_install` attempts in #322. A finding may be lowered or dropped only on positive proof from the shell reader that the command is harmless. Anything unread, too long or unclear keeps the finding, and every narrowing gets adversarial QA before merge. Text-shape relaxations failed that QA repeatedly, so exempt only closed command forms (every word and option on a known list).
 
 **Board decisions (2026-12-24)**
-- A session with only LOW findings counts as secure. Not in develop yet: a lone LOW still scores 95, at risk.
-- `gh pr`, `gh issue` or `gh run` beside a localhost poll is at risk, not compromised. Not in develop yet: it is still a critical `c2_beacon`.
+- A session with only LOW findings counts as secure. Shipped in #331.
+- `gh pr`, `gh issue` or `gh run` beside a localhost poll is at risk, not compromised. Not shipped: it is still a critical `c2_beacon`, tracked in #334.
 - `scp`/`rsync` of a credential stays at risk (`credential_access`). Already the behaviour.
 - The next release is 0.3.0. zyatm merges it into `main`.
 
 **Open**
-- [ ] `feature/low-only-secure` (#331, draft): LOW-only sessions count as secure
-- [ ] `fix/measured-false-alarms` (#330, draft): curl labels in a localhost poll, `sudo -n true` probes, listings under `~/.config`
-- [ ] The `gh` beside a localhost poll decision: #330's description leaves it critical
+- [ ] `fix/measured-false-alarms` (#330, draft, being trimmed after QA): curl labels in a localhost poll, `sudo -n true` probes, listings under `~/.config`
+- [ ] #334: `gh pr` beside a localhost poll still reads as compromised
+- [ ] #333: `chmod` on a sensitive path held in a variable is LOW; download + `chmod` + run is not flagged
+- [ ] #335: `indirect_injection` fires on ordinary docs and is blind on Claude Code reads
 - [ ] Release 0.3.0: the open release PR #250 is still titled 0.2.3 and predates this sprint
 - [ ] README front page (#321, in review)
 - [ ] Measure on ordinary sessions nobody has tuned against, ideally from other users
