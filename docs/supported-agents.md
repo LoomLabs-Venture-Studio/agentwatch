@@ -9,7 +9,7 @@ hide:
 
 AgentWatch reads the log files each assistant writes on your computer. Every
 assistant stores its logs differently, so each one is supported separately. The
-status below says honestly how far each has been tested in AgentWatch 0.2.1.
+status below says honestly how far each has been tested, as of AgentWatch 0.3.0.
 
 Unless a note says otherwise, `agentwatch watch-all` finds the assistant by
 itself while it runs, and `agentwatch check --log <file>` can check one of its

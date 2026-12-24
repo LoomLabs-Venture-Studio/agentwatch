@@ -1,6 +1,6 @@
 [project]
 name = "agentwatch-monitor"
-version = "0.2.3"
+version = "0.3.0"
 description = "Real-time health and security monitoring for AI coding agents"
 readme = "README.md"
 license = { text = "MIT" }

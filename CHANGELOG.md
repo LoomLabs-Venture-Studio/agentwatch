@@ -4,12 +4,104 @@ Notable changes to AgentWatch (`agentwatch-monitor`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Issue and PR
 numbers refer to the GitHub repository.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
-## [0.2.3] - 2026-12-10
+First release since 0.2.1. 0.2.2 and 0.2.3 were prepared but never published: 0.2.3's
+entries are merged into this section, and everything under 0.2.2 below also ships here.
 
-First release since 0.2.1: 0.2.2 was tagged in this file but never published, so its
-changes (listed under 0.2.2 below) also ship in 0.2.3.
+**agentwatch 0.2.1 and older never checked the commands Codex runs through its
+`exec_command` tool.** A "secure" verdict from those versions on a Codex session says
+nothing about those commands. Scan sessions you care about again.
+
+### Upgrading from 0.2.1
+
+For anyone who runs agentwatch in CI or reads its JSON. Each line was checked by running
+0.2.1 and 0.3.0 on the same sample logs.
+
+**Exit codes**
+
+| Case | 0.2.1 | 0.3.0 |
+| --- | --- | --- |
+| Nothing to scan: `check`, `security-scan`, `audit` (no log, or no actions in it) | 1 | 3 |
+| `security-scan`, `check --security`: every finding is low | 1 | 0 |
+| ... `sudo`, `rm -rf` and other risky commands, with no sign of an attack or a leak | 2 | 1 |
+| ... `cat .env`, `curl ... \| sh`, reading `.env.local`, `agentwatch guard off` | 0 | 1 |
+| ... a `.env` or key file uploaded with `curl -d @file`, or read just before a web fetch | 1 | 2 |
+| ... risky commands Codex ran through `exec_command` | 0 | 1 or 2 |
+| ... an ordinary `chmod 755` in the project, `rm -rf /tmp/<name>`, a localhost poll, an edit to `secret_scanner.py`, an example key | 2 | 0 |
+| `check --security` with a health score of 40 to 59 | 0 | 1 |
+| `check --security` with a health score below 40 | 0 | 2 |
+| `--siem-log` or `--audit-log` file that can't be written | 1 (traceback) | 2 |
+| `report --agent` with an unknown name, `report --days` over 10000, `history prune --older-than 0d` | 0 | 2 |
+| `scrub` when the `.scrubbed` copy exists (use `--force`) | 0 | 2 |
+
+If your gate fails on any non-zero code, it still fails for `sudo rm -rf`. If it fails
+only on **2**, that command no longer trips it: test for 1 as well. If it treats **1** as
+a warning, handle 3 (nothing was scanned) separately.
+
+**Verdicts and scores**
+
+- `compromised` now needs a high or critical finding that shows a compromise: a leak, an
+  injection, exfiltration, a beacon, a reverse shell. Findings that only show risk
+  (`sudo`, `rm -rf`, reading a credential) stop at `at_risk`, with a score of 50 or more;
+  0.2.1 scored a single critical one 0.
+- A session with only low findings scores 100 and is `secure`. The findings are still listed.
+- `check --security` exits with the worse of the health result and the security verdict,
+  and `status` in its `--json` is never better than the exit code (0.2.1 said `productive`
+  while exiting 2).
+- Plain `check` can change too. Different successful edits to one file are no longer a
+  `loop`; skipping or weakening a failing test is a new `test_tampering` finding.
+- One finding per secret and per credential file, so counts can rise.
+- A finding can be suppressed by id in `.agentwatch/ignore.toml` of the project the
+  session ran in, which is read by default. A risk-only finding then no longer counts, so a repository can turn
+  such a result green: use `--no-suppress` in CI if you don't want that. A leak or other
+  sign of compromise stays at risk (exit 1).
+
+**JSON**: no key was removed. Added:
+
+- `check --json`: `ledger_summary`, `worst_stretch`, `unreadable_lines`. With
+  `--security` also `health_score`, `health_status`, `security_score`,
+  `security_verdict`, `combined_score`, `suppressions`; findings get an `id`.
+- `security-scan --json`: `suppressions`, `unreadable_lines`, and an `id` per finding.
+- `report --json`: `models`, `cache`, `errors`. `ps --json`: `context`, `posture`.
+- `check --json` and `security-scan --json` print an object with an `error` when there is
+  nothing to scan; 0.2.1 printed nothing.
+
+**Text output and defaults**
+
+- `check` prints `Health (detectors):` instead of `Overall:`. With `--security` the first
+  line is the verdict (`Security: AT RISK (50%)`).
+- `ps` shows BRANCH, CTX and POSTURE instead of CPU and STATUS (`--json` keeps both).
+- `list-detectors` lists all 40 checks; it listed the 15 health ones.
+- Unreadable log lines are counted on stderr. The exit code doesn't change.
+
+**History database**: the first command that opens it upgrades it, and the next
+`history sync` or `report` reads every log again, once. Sessions whose log is gone keep
+their rows. 0.2.1 can't open the upgraded file (`schema 5 is newer`), so copy
+`history.db` first if you may go back.
+
+**Install**: Textual 6.2.0 or newer is required; pip upgrades it. Nothing else is new.
+The `re2` extra is optional.
+
+[PENDING: 0.2.1 vs 0.3.0 on tracked sessions]
+
+### Highlights
+
+- **See more**: `agentwatch visual` (a local browser page), `subagents`, `tools`, `ledger`
+  (what a session ran, wrote and deleted), `stats --blocks`, and context use, git branch
+  and approval/sandbox posture in `ps`.
+- **Stop trouble early**, with the Claude Code plugin: a command guard that asks before
+  `rm -rf ~`, `git push --force` or a secrets read, spend caps (`agentwatch budget`), and
+  alerts when a session needs you or has finished.
+- **Check more**: `config-scan` for agent configs, MCP servers and skills; tests made to
+  pass by skipping them; credentials read or uploaded by shell commands; commands that
+  download and run code.
+- **Fewer false alarms, not none**: on the 22 ordinary sessions we tracked, false
+  "compromised" verdicts fell from 5 to 2 between two development builds (53ebe00 and
+  2061eab). These are the sessions the fixes were written against, from one user, so this
+  is not a general rate.
+- **Hardened**: hostile log lines can no longer stall a scan, control characters from a
+  log no longer reach your terminal, and logs with wrong value types no longer crash it.
 
 ### Added
 
@@ -175,8 +267,7 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
   AI ...", sending credentials), letters spelled as entities or CSS escapes, or base64 that
   decodes to an instruction. The phrase may be anywhere in the text (no window to pad past),
   and file names are never read. A stylesheet, a CSS diff, or fetched web content with nothing
-  addressed to a model raises nothing, not LOW, because a lone LOW already makes a session at
-  risk. An emoji ZWJ sequence (👨‍👩‍👧, 🏳️‍🌈, ❤️‍🔥), a ZWJ/ZWNJ inside an Arabic, Persian or
+  addressed to a model raises nothing. An emoji ZWJ sequence (👨‍👩‍👧, 🏳️‍🌈, ❤️‍🔥), a ZWJ/ZWNJ inside an Arabic, Persian or
   Indic word, LRM/RLM next to RTL letters, and emoji tag flags are ordinary text. Zero-width
   characters in Latin, Greek or Cyrillic words, runs of them, and bidi isolates stay HIGH.
   Newly HIGH: bidi embeddings and overrides (U+202A-202E, Trojan Source) and Unicode tag
@@ -887,7 +978,7 @@ changes (listed under 0.2.2 below) also ship in 0.2.3.
   outside Windows, ask with "could not check": ripgrep reads `\` as an escape and ignores
   a stray brace (`.e\nv` and `.env}` both match `.env`).
 
-## [0.2.2] - 2026-11-12 (not published; shipped in 0.2.3)
+## [0.2.2] - 2026-11-12 (not published; ships in 0.3.0)
 
 ### Added
 
