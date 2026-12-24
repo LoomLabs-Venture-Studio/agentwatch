@@ -21,7 +21,15 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
-from .shell_words import _program, _words
+from .shell_words import (
+    _program,
+    _words,
+    blank_words,
+    runs_code,
+    shown_labels,
+    shown_statements,
+    statement_spans,
+)
 
 
 class NetworkAnomalyDetector(SecurityDetector):
@@ -451,8 +459,9 @@ def beacon_split(patterns: list[str]) -> str:
 # matter (`cd`, `export PATH=...:$PATH`, `pnpm dev &`, `cat log`), except
 # those that reach the network themselves or run text we cannot judge
 # (_KEEP_PROGRAMS, a `$` program). Fail closed: a command over MAX_PARSE, one
-# the reader cannot parse, a client word the reader did not judge (quoted,
-# piped to xargs, in a comment), any URL to another host, or any of
+# the reader cannot parse, a program word the reader did not judge (quoted,
+# piped to xargs, in a comment), unless it is an option's value or a label
+# that only reaches the transcript (_without_values), any URL to another host, or any of
 # _BEACON_UNSAFE_TEXT keeps the finding.
 _BEACON_SAFE_MAX = _guard.MAX_PARSE  # the guard's own reader limit (20,000 chars)
 _BEACON_UNSAFE_TEXT = (
@@ -555,12 +564,15 @@ def _url_target(word: str) -> str | None:
     return _host_kind(host)
 
 
-def _client_kinds(args: list[str], short, long, nc: bool = False) -> list[str] | None:
+def _client_kinds(args: list[str], short, long, nc: bool = False,
+                  values: list[int] | None = None) -> list[str] | None:
     """The _host_kind of each target of a curl / wget / nc call when every
     option is on its list and every target is loopback or LAN (at least
-    one), else None."""
+    one), else None. *values* gets the index of each word holding an
+    option's value (`-w X`, `-wX`, `--write-out=X`)."""
     kinds: list[str] = []
     skip = False
+    values = [] if values is None else values
     for i, a in enumerate(args):
         if skip:
             skip = False
@@ -576,6 +588,7 @@ def _client_kinds(args: list[str], short, long, nc: bool = False) -> list[str] |
                 continue
             if name in long[1]:
                 skip = not eq
+                values.append(i + skip)
                 continue
             return None
         if a.startswith("-") and len(a) > 1:
@@ -584,6 +597,7 @@ def _client_kinds(args: list[str], short, long, nc: bool = False) -> list[str] |
                     continue
                 if ch in short[1]:
                     skip = k == len(a) - 1  # the value is the next word
+                    values.append(i + skip)
                     break
                 return None
             continue
@@ -664,6 +678,25 @@ def _judge_clients(command: str, depth: int, kinds: list[str]) -> int | None:
     return judged
 
 
+def _without_values(command: str) -> str:
+    """*command* with the words that are data, not programs, blanked: the
+    option values of its curl / wget calls and its `echo` labels, each only
+    when the statement's output reaches nothing but the transcript (`curl -w
+    'ssh h' URL | sh` runs its label) and no substitution runs in it."""
+    statements = statement_spans(command)
+    if not statements:
+        return command
+    data = shown_labels(command, statements)
+    for s in shown_statements(command, statements):
+        k, prog = s.program() or (0, "")
+        if prog in ("curl", "wget"):
+            options = (_CURL_SHORT, _CURL_LONG) if prog == "curl" else (_WGET_SHORT, _WGET_LONG)
+            args, values = s.words[k + 1:], []
+            _client_kinds([w.text for w in args], *options, values=values)
+            data += [args[i] for i in values if i < len(args) and not runs_code(args[i], command)]
+    return blank_words(command, sorted(data, key=lambda w: w.start))
+
+
 def local_poll_kind(command: str) -> str | None:
     """"loop" when *command*'s network clients all name loopback hosts,
     "lan" when some name a private LAN literal (the rest loopback), else
@@ -674,7 +707,7 @@ def local_poll_kind(command: str) -> str | None:
     low = command.lower()
     if any(t in low for t in _BEACON_UNSAFE_TEXT):
         return None
-    words = _words(command)
+    words = _words(_without_values(command))
     if sum(1 for w in words if _program(w) in _JUDGED_CLIENTS) == 0:
         return None
     if any(_program(w) in _KEEP_PROGRAMS - {".", "host", "watch", "mail", "links"}

@@ -107,6 +107,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
+  option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
+  Such a word counts again when its output is piped, redirected or otherwise run, and every
+  network client the command runs must still name only loopback hosts.
 - `sensitive_directory` no longer fires when the only programs naming a path under `~/.config`
   are `ls`, `stat`, `test` or `mkdir` on an app's folder and the names go nowhere but the
   transcript (or `head`, `tail`, `wc`, `grep PATTERN`). Reads, copies, writes, names passed
