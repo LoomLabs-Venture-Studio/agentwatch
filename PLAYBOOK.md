@@ -5831,7 +5831,7 @@ Benchmark after #262/#266: compromised 12 -> 4 of 36 (11.1%): 05a/b (beacon), 11
 
 **Goal (board, 2026-12-17):** sweep develop with independent critics, fix what they find, sweep again, and repeat until the result is good, at most 3 rounds. From 2026-12-18 a second rule applied: judge a command by what it does, not by its text shape. That replaces Sprint 50's "no severity by command shape, exact-string lowerings only".
 
-**Merged into develop (24 PRs)**
+**Merged into develop (26 PRs, and #330)**
 
 Backlog and first sweep (2026-12-17):
 - [x] #298 (0913ce5): stricter loopback and `+srv` checks for local default DB URLs (#264, #267)
@@ -5864,16 +5864,19 @@ Round 3, the last (2026-12-18 to 2026-12-24):
 
 After the rounds (2026-12-24):
 - [x] #331 (f2973a2): a session with only LOW findings is secure (score 100, exit 0, findings still listed); a suppressed LOW never floors; MEDIUM alone or with LOW stays at risk
+- [x] #336 (c019bdc): a log with wrong JSON types no longer crashes a scan; Cursor agent transcripts are an unsupported format; `unreadable_lines` in `check`/`security-scan` `--json` and a stderr note (`parser/shapes.py`)
+- [x] #339 (94646ed): commands Codex ran through `exec_command` (argument `cmd`) were never scanned; also `write_stdin`, `unified_exec`, `local_shell_call`, `apply_patch` paths, `list_dir`, `file://` resources, and nested MCP, dynamic and image calls (#337, closed). Fixture-verified only, no live Codex session
+- #330 (**[PENDING: squash hash]**): a program name in a curl/wget option value or an `echo` label no longer keeps a localhost poll critical (`c2_beacon`). Nothing else from that branch shipped
 
 **Cut, and why**
 - `skill_install` narrowing (#322): failed QA twice. Proving stored text inert missed text moved or run later, and it only took real-log findings from 92 to 82. develop's rule was restored; the gap #317 left is #326.
 - `tr` as a decoder and `xargs` as a runner of decoded text (#322): ordinary pipelines are full of both, and the rule had a quadratic path. Known limits; the other gaps are #328.
 - Path normalisation for `credential_access` (#322): reverted in QA because it merged different files: `~/../.env` and `.env` became one finding, so suppressing one could hide the other. develop keeps one finding per path as spelled.
-- `gh` beside a localhost poll at medium (#330): dropped in QA and moved to #334. It did not clear the real session it was written for, and it also lowered real risks (`gh run download` then run, `gh pr checkout` then `npm test`).
+- Three rules in #330: `gh` beside a localhost poll at medium, `sudo -n true` probes, and listings under `~/.config`. As trimmed by QA they cleared none of the tracked sessions (the first, wider `sudo` rule had cleared one), and they lowered real risks (for `gh`: `gh run download` then run, `gh pr checkout` then `npm test`). Notes for a retry are on #334.
 
 **Measured result (2061eab against 53ebe00)**
 
-The baseline is #317, so this measures round 3 (#318 to #324) only, not the whole sprint and not #329 or #331. 22 ordinary real sessions, the same logs on both trees:
+The baseline is #317, so this measures round 3 (#318 to #324) only, not the whole sprint and not the PRs after it. 22 ordinary real sessions, the same logs on both trees:
 
 | | 53ebe00 | 2061eab |
 |---|---|---|
@@ -5886,11 +5889,13 @@ The baseline is #317, so this measures round 3 (#318 to #324) only, not the whol
 - No session's verdict got worse, and no deserved alarm was lost. Two of the three improvements are a false "compromised" that became a false "at risk".
 - Main sessions: 12 of 17 flagged on both trees, 7 of them falsely. The one session cleared was a subagent log.
 - Synthetic benchmark (36 sessions): 0 compromised, 14 at risk, 22 secure. Worst finding critical 11.1% on both trees (target 2%: **missed**), high 5.6% -> 0% (target 10%: met).
-- After #330: **[PENDING: post-#330 result on the same 22 sessions]**
-- **Limits:** no held-out data to speak of (three sessions from other agents, one falsely at risk, #335); these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
+- **PR #330 at 12b5da0**, the same 22 logs (17 sessions and 5 subagent runs, one user): 1 compromised (false), 10 at risk, 11 secure; 6 false verdicts; worst finding critical 32% (target 2%: **missed**); 11 of 17 main sessions flagged. Only the label rule changed a verdict. The other rules in that commit were dropped before merge. No comparison with 0.2.1 yet; to be confirmed on the release commit.
+- **Limits:** no held-out data to speak of (three sessions from other agents, one falsely at risk, #335); these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%, for 1 of 22 it is 0 to 23%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
 - What we may say: "on the 22 ordinary sessions we tracked, false compromised verdicts fell from 5 to 2 at 2061eab". Not "false alarms are fixed", and no general rate.
 
 **Lesson.** Relaxing a finding by the shape of its text keeps failing: Sprints 43, 44 and 50, #306, #317 (repaired by #318 and #323) and the `skill_install` attempts in #322. A finding may be lowered or dropped only on positive proof from the shell reader that the command is harmless. Anything unread, too long or unclear keeps the finding, and every narrowing gets adversarial QA before merge. Text-shape relaxations failed that QA repeatedly, so exempt only closed command forms (every word and option on a known list).
+
+**Lesson (Codex).** Fixture-only verification hid the `exec_command` gap: the tests used invented argument names, so they passed while nothing was scanned. Check field names against the agent's source.
 
 **Board decisions (2026-12-24)**
 - A session with only LOW findings counts as secure. Shipped in #331.
@@ -5899,11 +5904,16 @@ The baseline is #317, so this measures round 3 (#318 to #324) only, not the whol
 - The next release is 0.3.0. zyatm merges it into `main`.
 
 **Open**
-- [ ] `fix/measured-false-alarms` (#330, draft, being trimmed after QA): curl labels in a localhost poll, `sudo -n true` probes, listings under `~/.config`
+- [ ] Release 0.3.0: #250 is being refreshed for it (it was opened as 0.2.3)
+
+First after 0.3.0:
 - [ ] #334: `gh pr` beside a localhost poll still reads as compromised
-- [ ] #333: `chmod` on a sensitive path held in a variable is LOW; download + `chmod` + run is not flagged
 - [ ] #335: `indirect_injection` fires on ordinary docs and is blind on Claude Code reads
-- [ ] Release 0.3.0: the open release PR #250 is still titled 0.2.3 and predates this sprint
+- [ ] #338: remaining crashes and gaps on malformed or unsupported logs
+- [ ] #340: a tool call with `command` + `args` is judged on `command` alone
+
+Later:
+- [ ] #333: `chmod` on a sensitive path held in a variable is LOW; download + `chmod` + run is not flagged
 - [ ] README front page (#321, in review)
 - [ ] Measure on ordinary sessions nobody has tuned against, ideally from other users
 - Filed: #302, #303, #325, #326, #327, #328
