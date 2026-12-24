@@ -5852,9 +5852,9 @@ Round 2 (2026-12-17 and 2026-12-18):
 - [x] #315 (1186339): shell reader precision, wrapper and `..` bypasses, credential file names, Codex argv
 - [x] #316 (35dc817): the guard asks before the agent changes agentwatch's own controls; `monitor_tamper`
 - [x] #317 (53ebe00): false alarms seen on real sessions (loop, beacon, chmod, rm, credential names, passwords)
-- [x] #318 (69e1439): repaired loops that #317 stopped reporting (edit cycles, mixed success and failure)
 
-Round 3, the last (2026-12-23 and 2026-12-24):
+Round 3, the last (2026-12-18 to 2026-12-24):
+- [x] #318 (69e1439): repaired loops that #317 stopped reporting (edit cycles, mixed success and failure)
 - [x] #320 (b3fd743): hidden CSS, emoji/RTL marks and base64 judged by what they hide (#311)
 - [x] #319 (eafbaf9): self-tamper gaps closed (brace forms, run-time-built verbs, launchers, unlisted writers)
 - [x] #323 (dcebaf9): privilege, rm and beacon judged by meaning; regressions from #317 restored
