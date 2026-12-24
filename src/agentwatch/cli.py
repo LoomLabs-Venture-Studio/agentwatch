@@ -37,6 +37,7 @@ from agentwatch.llm import (
 )
 from agentwatch.parser import ActionBuffer, find_latest_session, parse_file
 from agentwatch.parser.logs import (
+    UNREADABLE,
     LogUnreadableError,
     UnsupportedLogFormatError,
     ensure_supported_log,
@@ -709,6 +710,7 @@ def check(
     mode = "all" if security else "health"
     registry = create_registry(mode=mode)
     buffer = ActionBuffer()
+    UNREADABLE.set([])
     actions: list = []  # the same parse pass, kept for the ledger summary
     worst = WorstStretch()  # informational: watches the stream, never scored
     try:
@@ -719,6 +721,7 @@ def check(
         click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
 
+    _unreadable_note()
     if len(buffer) == 0:
         _no_data("No actions found in log file",
                  _check_no_data_json(security, no_suppress) if json_output else None, note)
@@ -762,6 +765,7 @@ def check(
         output = _check_json(report, efficiency, warnings, buffer, note, goal_alignment,
                              worst_stretch=worst_stretch)
         output["ledger_summary"] = ledger_summary
+        output["unreadable_lines"] = _unreadable_lines()
         if security:
             output.update(_score_fields(health, security_score, floor, report))
             output["status"] = _worse_status(report.status, output["security_verdict"])
@@ -1066,6 +1070,16 @@ def _empty_suppressions_json(no_suppress: bool) -> dict:
                               suppress.unsuppressed([]))
 
 
+def _unreadable_lines() -> int:
+    return len(UNREADABLE.get() or ())
+
+
+def _unreadable_note() -> None:
+    if n := _unreadable_lines():
+        click.echo(f"{n} line{'' if n == 1 else 's'} could not be read and "
+                   f"{'was' if n == 1 else 'were'} not scanned", err=True)
+
+
 def _check_no_data_json(security: bool, no_suppress: bool):
     """`check --json` keys for an empty scan (a payload for _no_data). Scores
     are null, not the 100 an empty scan would compute, and `error` says why
@@ -1075,7 +1089,7 @@ def _check_no_data_json(security: bool, no_suppress: bool):
         output = _check_json(calculate_health([]), calculate_efficiency([], buffer), [],
                              buffer, note)
         output.update(overall_score=None, status=None, categories={}, efficiency=None,
-                      ledger_summary=None, error=message)
+                      ledger_summary=None, error=message, unreadable_lines=_unreadable_lines())
         if security:
             output.update(_score_fields(None, None, 0, None))
             output["suppressions"] = _empty_suppressions_json(no_suppress)
@@ -1088,6 +1102,7 @@ def _security_no_data_json(no_suppress: bool):
     def payload(message: str, note: str | None) -> dict:
         output = _security_json([], ActionBuffer(), note)
         output.update(security_score=None, status=None, error=message,
+                      unreadable_lines=_unreadable_lines(),
                       suppressions=_empty_suppressions_json(no_suppress))
         return output
     return payload
@@ -2130,6 +2145,7 @@ def security_scan(
     # Parse logs and run only security detectors, over the whole session
     registry = create_registry(mode="security")
     buffer = ActionBuffer()
+    UNREADABLE.set([])
     actions: list = []  # the same parse pass, kept for the suppression files
     try:
         all_warnings = registry.scan(
@@ -2138,6 +2154,7 @@ def security_scan(
         click.echo(f"Error: {safe_text(e)}", err=True)
         sys.exit(1)
 
+    _unreadable_note()
     if len(buffer) == 0:
         _no_data("No actions found in log file",
                  _security_no_data_json(no_suppress) if json_output else None, note)
@@ -2171,6 +2188,7 @@ def security_scan(
     if json_output:
         output = _security_json(all_warnings, buffer, note, goal_alignment,
                                 suppression=(supp, outcome))
+        output["unreadable_lines"] = _unreadable_lines()
         click.echo(json.dumps(output, indent=2))
     else:
         click.echo()

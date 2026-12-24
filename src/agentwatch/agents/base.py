@@ -127,7 +127,7 @@ def sniff_jsonl_format(path: Path) -> str | None:
                     continue
                 try:
                     entry = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # as _parse_jsonl
                     continue
                 if not isinstance(entry, dict):
                     continue
