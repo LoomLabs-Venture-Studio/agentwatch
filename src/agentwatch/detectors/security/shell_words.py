@@ -40,7 +40,6 @@ reads no secret.
 
 from __future__ import annotations
 
-import ntpath
 import posixpath
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
@@ -1281,16 +1280,6 @@ def norm_path(path: str) -> str:
     if head.lower() in _HOME_WORDS:
         p = "/~" + sep + rest
     return posixpath.normpath(p)
-
-
-def lexical_path(path: str) -> str:
-    """*path* with `//`, `/./` and `x/..` resolved, spelled as written
-    otherwise: one key for one file (credential_access). No disk access, no
-    symlinks; a relative path stays relative, `~` stays `~`."""
-    if (path[:1].isalpha() and path[1:2] == ":") or ("\\" in path and "/" not in path):
-        return ntpath.normpath(path)
-    out = posixpath.normpath(path) if path else path
-    return out[1:] if out.startswith("//") else out
 
 
 def secret_material(path: str) -> bool:

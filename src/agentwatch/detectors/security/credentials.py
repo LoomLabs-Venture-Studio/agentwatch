@@ -22,7 +22,6 @@ from .shell_words import (
     credential_copies,
     credential_paths_digested,
     credential_paths_read,
-    lexical_path,
     more_uploads,
     norm_path,
     secret_material,
@@ -115,7 +114,6 @@ class CredentialAccessDetector(SecurityDetector):
             if not path or not self._is_sensitive(path):
                 continue
             found = self._finding(action)
-            path = found.details["path"]
             kept = worst.get(path)
             if kept is None or examples.rank(found.severity) > examples.rank(kept.severity):
                 worst[path] = found
@@ -128,7 +126,7 @@ class CredentialAccessDetector(SecurityDetector):
 
     def _finding(self, action) -> Warning:
         details = {
-            "path": lexical_path(action.file_path),
+            "path": action.file_path,
             "operation": "write" if action.is_file_edit else "read",
             "tool": action.tool_name,
         }
@@ -188,7 +186,6 @@ class CommandCredentialAccessDetector(SecurityDetector):
         seen: set[str] = set()
         for action, paths in zip(recent, self._reads.window(recent)):
             for path in paths or ():
-                path = lexical_path(path)
                 if path in seen:
                     continue
                 seen.add(path)

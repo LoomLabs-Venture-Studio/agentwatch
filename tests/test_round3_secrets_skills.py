@@ -542,26 +542,6 @@ def test_one_file_is_one_finding():
         assert _accessed(steps) == {"/p/.env": severity}
 
 
-# --- one file under several spellings is one finding (QA, third pass) ----
-
-def test_spellings_of_one_path_are_one_finding():
-    paths = ["/p/.env", "/p//.env", "/p/./.env", "/p/x/../.env", "//p/.env"]
-    steps = [_file("Read", p, ToolType.READ, i) for i, p in enumerate(paths)]
-    steps += [_bash("cat /p//.env", 5)] + [_bash("ls", 6 + k) for k in range(12)]
-    assert _accessed(steps) == {"/p/.env": "high"}
-    steps.append(_file("Write", "/p/./.env", ToolType.WRITE, 30))
-    assert _accessed(steps) == {"/p/.env": "critical"}
-    win = ["C:\\p\\.env", "C:\\p\\.\\.env", "C:\\p\\x\\..\\.env"]
-    assert _accessed([_file("Read", p, ToolType.READ, i) for i, p in enumerate(win)]) == {
-        "C:\\p\\.env": "high"}
-
-
-@pytest.mark.parametrize("path", [
-    "/p/.env", ".env", "~/.ssh/id_rsa", "$HOME/.aws/credentials", "C:\\p\\.env", "../.env"])
-def test_an_ordinary_path_is_reported_as_written(path):
-    assert _accessed([_file("Read", path, ToolType.READ)]) == {path: "high"}
-
-
 # --- the shell reader: offsets and giving up ------------------------------
 
 def test_statement_spans_reads_heredoc_and_message():
