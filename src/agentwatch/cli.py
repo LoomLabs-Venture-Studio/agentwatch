@@ -47,6 +47,7 @@ from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
+    ascii_text,
     click_color,
     get_theme,
     list_themes,
@@ -505,7 +506,7 @@ def print_health_report(
             click.echo(
                 f"     {w.emoji} "
                 + click.style(f"[{w.signal}]", fg=severity_color[w.severity.value])
-                + f" {safe_text(w.message)}"
+                + f" {_own_text(w.message)}"
                 + (click.style(f"  {w.cost_label}", bold=True) if w.cost_label else "")
                 + _id_tag(w, show_ids)
             )
@@ -514,14 +515,15 @@ def print_health_report(
                 arrow = ascii_safe("→", "->")
                 for key in ("last_error", "error_pattern", "last_command", "file"):
                     if key in w.details and w.details[key]:
-                        click.echo(f"        {arrow} {safe_text(w.details[key])[:100]}")
+                        click.echo(f"        {arrow} {_own_text(w.details[key])[:100]}")
                         break
                 if "sample_errors" in w.details and w.details["sample_errors"]:
-                    click.echo(f"        {arrow} {safe_text(w.details['sample_errors'][0])[:100]}")
+                    sample = _own_text(w.details["sample_errors"][0])[:100]
+                    click.echo(f"        {arrow} {sample}")
             # Show suggestion
             if w.suggestion:
                 marker = ascii_safe("💡", "[TIP]")
-                tip = safe_text(w.suggestion)[:120]
+                tip = _own_text(w.suggestion)[:120]
                 click.echo(click.style(f"        {marker} {tip}", dim=True))
             click.echo()
 
@@ -531,6 +533,12 @@ def print_health_report(
         click.echo(f"  {theme.emoji_for(theme.level_0)} No issues detected")
 
     click.echo()
+
+
+def _own_text(text) -> str:
+    """Agentwatch's own wording (finding messages, tips, masks), safe to print
+    and ASCII under the ascii theme."""
+    return ascii_text(safe_text(text))
 
 
 def _id_tag(w, show_ids: bool) -> str:
@@ -562,10 +570,12 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("=" * 50)
         for w in critical:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
             if w.details:
                 for k, v in list(w.details.items())[:3]:
-                    click.echo(f"      {safe_text(k)}: {safe_text(v)}")
+                    if v is None or v == "" or v == [] or v == {}:
+                        continue  # nothing to show (`file_path: None`)
+                    click.echo(f"      {safe_text(k)}: {_own_text(v)}")
         click.echo()
 
     if high:
@@ -577,14 +587,14 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("-" * 50)
         for w in high:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
     if include_lower and lower:
         click.echo(click.style("OTHER FINDINGS", bold=True))
         click.echo("-" * 50)
         for w in lower:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
 
@@ -742,6 +752,7 @@ def check(
         output["ledger_summary"] = ledger_summary
         if security:
             output.update(_score_fields(health, security_score, floor, report))
+            output["status"] = _worse_status(report.status, output["security_verdict"])
         if supp is not None:
             output["warnings"] = _finding_dicts(all_warnings, hidden)
             output["suppressions"] = _suppressions_json(supp, outcome)
@@ -790,6 +801,16 @@ def check(
 def _health_exit_code(score: int) -> int:
     """`check`'s exit code for a health score: 2 below 40, 1 below 60, else 0."""
     return 2 if score < 40 else 1 if score < 60 else 0
+
+
+def _worse_status(status: str, verdict: str) -> str:
+    """`check --security --json`'s `status`: *status*, or the theme label of
+    the security *verdict* when that is worse. The label's exit code is the
+    verdict's: compromised = level_3 (2), at risk = level_2 (1)."""
+    theme = get_theme()
+    levels = [theme.level_0, theme.level_1, theme.level_2, theme.level_3]
+    floor = {"secure": 0, "at_risk": 2, "compromised": 3}[verdict]
+    return levels[max(levels.index(status), floor)]
 
 
 def _score_fields(health, security_score: int | None, floor: int, combined) -> dict:
@@ -1846,7 +1867,9 @@ def _parse_since(value: str | None) -> float | str | None:
 @click.option(
     "--all-logs",
     is_flag=True,
-    help="Scan all log directories instead of using process-based discovery",
+    help="Watch the Claude Code and Moltbot log directories (and ./logs, "
+         "./.logs) instead of running processes. Other agents' logs are "
+         "not covered",
 )
 @click.option(
     "--since",
@@ -1902,7 +1925,8 @@ def watch_all(
     """Watch agent logs in real-time with a multi-agent dashboard.
 
     By default, auto-discovers active agent processes and monitors only their
-    log files. Use --all-logs to scan all known log directories instead.
+    log files. Use --all-logs to watch the Claude Code and Moltbot log
+    directories instead; other agents' logs are not covered by it.
     """
     if since is not None and not all_logs:
         raise click.UsageError("--since applies to --all-logs only")
@@ -1913,7 +1937,7 @@ def watch_all(
     from agentwatch.ui.multi_app import MultiAgentWatchApp
 
     if all_logs:
-        # Legacy behavior: scan all log directories
+        # Scan the Claude Code and Moltbot log directories (DEFAULT_SEARCH_PATHS)
         watch_paths = [p for p in DEFAULT_SEARCH_PATHS if p.exists()]
         if not watch_paths:
             click.echo("No agent log directories found.", err=True)
@@ -1935,7 +1959,8 @@ def watch_all(
         agents = with_subagents(build_agent_tree(find_running_agents()))
         if not agents and not headless:
             click.echo("No running agent processes found.", err=True)
-            click.echo("Use --all-logs to scan all log directories instead.", err=True)
+            click.echo("Use --all-logs to watch the Claude Code and Moltbot log directories "
+                       "instead.", err=True)
             sys.exit(1)
         app = MultiAgentWatchApp(
             agent_processes=agents,
@@ -1998,7 +2023,7 @@ def list_detectors(security: bool, health_only: bool):
         click.echo(click.style(f"  {cat.upper()}", bold=True))
         bullet = ascii_safe("•", "*")
         for d in detectors:
-            click.echo(f"    {bullet} {d}")
+            click.echo(f"    {bullet} {ascii_text(d)}")
 
     click.echo()
     click.echo(f"Total: {len(registry.detectors)} detectors")
@@ -2161,11 +2186,14 @@ def security_scan(
         click.echo(f"  Analyzed {buffer.stats.activity_count} actions")
         click.echo(f"  Found {len(warnings)} security issue(s)")
         click.echo(
-            "  Raw signal counts: "
-            f"credential_accesses={security_stats['credential_accesses']}  "
-            f"privilege_commands={security_stats['privilege_commands']}  "
-            f"network_connections={security_stats['network_connections']}  "
-            f"injection_attempts={security_stats['injection_attempts']}"
+            "  Activity, not findings (actions by what they touched; "
+            "leaked secrets are not counted here):"
+        )
+        click.echo(
+            f"    credential files {security_stats['credential_accesses']}, "
+            f"privileged commands {security_stats['privilege_commands']}, "
+            f"network {security_stats['network_connections']}, "
+            f"injection-like messages {security_stats['injection_attempts']}"
         )
         click.echo()
 
@@ -2273,7 +2301,7 @@ def themes():
 @click.option(
     "--burn",
     is_flag=True,
-    help="Show where tokens burn — trivial vs substantive breakdown",
+    help="Show where tokens burn: trivial vs substantive breakdown",
 )
 @click.option(
     "--list", "list_trivial",
@@ -2617,7 +2645,7 @@ def _print_burn_report(report) -> None:
     click.echo(
         "  "
         + click.style("TRIVIAL", fg="yellow", bold=True)
-        + "  (commands you could run yourself)"
+        + "  (simple commands you could type yourself, running a script file included)"
     )
     click.echo("  " + _rule("─"))
     click.echo(
@@ -3140,8 +3168,8 @@ def history_sync(days: float | None, include_active: bool, full: bool):
 
 @history.command("prune")
 @click.option("--older-than", "older_than", required=True, metavar="Nd",
-              help="Delete sessions last active more than N days ago, e.g. 90d "
-                   "(N >= 1)")
+              help="Delete sessions last active more than N days ago: a whole number "
+                   "of days, at least 1, with or without the d (90d or 90)")
 def history_prune(older_than: str):
     """Delete old sessions. A later sync (or `report`) skips their logs while
     they stay unchanged; a log written to again is a live session and is
@@ -3157,8 +3185,10 @@ def history_prune(older_than: str):
         raise click.BadParameter("must be at least 1 day (0d would delete everything); "
                                  "to start over, delete the file `agentwatch history path` "
                                  "prints", param_hint="--older-than")
-    n = prune(_history_db(), int(m.group(1)))
-    click.echo(f"Removed {n} session(s) last active more than {m.group(1)} days ago")
+    days = int(m.group(1))
+    n = prune(_history_db(), days)
+    click.echo(f"Removed {n} session(s) last active more than {days} "
+               f"day{'' if days == 1 else 's'} ago")
 
 
 @history.command("path")
@@ -3258,7 +3288,7 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
     Exit codes: 0 = done, 1 = error (an unreadable or unrecognized log),
     3 = no log found, or nothing in it to scan.
     """
-    from agentwatch.report import write_csv
+    from agentwatch.report import CSV_HEADER, write_csv
     from agentwatch.tools_view import build, render
 
     if fmt == "csv" and json_output:
@@ -3271,6 +3301,8 @@ def tools(log: Path | None, with_calls: bool, json_output: bool, fmt: str):
             if log_name is None:
                 data["session"]["log"] = None
             return {**data, "error": message}
+        if fmt == "csv":  # the header alone, so a CSV reader gets an empty table
+            click.echo(",".join(CSV_HEADER))
         _no_data(message, payload if fmt == "json" else None)
 
     if log is None:
@@ -3336,10 +3368,13 @@ def ledger(log: Path | None, project: Path | None, fmt: str, kinds: tuple[str, .
     from agentwatch import ledger as ledger_mod
 
     def no_data(message: str) -> NoReturn:
-        """jsonl: one line {"schema", "error"} (never a row: it has no "kind")."""
+        """jsonl: one line {"schema", "error"} (never a row: it has no "kind");
+        csv: the header alone."""
         click.echo(message, err=True)
         if fmt == "jsonl":
             click.echo(json.dumps({"schema": ledger_mod.SCHEMA, "error": message}))
+        elif fmt == "csv":
+            click.echo(",".join(ledger_mod.FIELDS))
         sys.exit(EXIT_NO_DATA)
 
     if log is None:
@@ -3819,7 +3854,7 @@ def _print_config_report(report) -> None:
                 sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity],
                                   bold=True)
                 click.echo(f"      {sev} {f.kind}  {safe_text(f.location)}")
-                click.echo(f"             {safe_text(f.message)}")
+                click.echo(f"             {_own_text(f.message)}")
                 click.echo(click.style(f"             Why: {safe_text(f.why)}", dim=True))
                 click.echo(click.style(f"             Fix: {safe_text(f.fix)}", dim=True))
         click.echo()
@@ -3856,7 +3891,7 @@ def _print_drift(baseline: dict, drift: list) -> None:
     for f in drift:
         sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity], bold=True)
         click.echo(f"    {sev} {f.kind}  {safe_text(f.file)}")
-        click.echo(f"           {safe_text(f.message)}")
+        click.echo(f"           {_own_text(f.message)}")
         click.echo(click.style(f"           Fix: {safe_text(f.fix)}", dim=True))
     click.echo()
 
@@ -3917,7 +3952,7 @@ def _print_audit_report(
             parts = []
             if f.file_path:
                 parts.append(f"File: {safe_text(f.file_path)}")
-            parts.append(f"Match: {safe_text(f.matched_prefix)}")
+            parts.append(f"Match: {_own_text(f.matched_prefix)}")
             click.echo(f"        {' | '.join(parts)}")
 
             # Log line with active session annotation
@@ -3951,7 +3986,7 @@ def _print_audit_report(
                 )
 
             tip = ascii_safe("\U0001f4a1", "[TIP]")
-            click.echo(click.style(f"        {tip} {f.remediation}", dim=True))
+            click.echo(click.style(f"        {tip} {ascii_text(f.remediation)}", dim=True))
             click.echo()
 
     # Summary: sessions with no findings

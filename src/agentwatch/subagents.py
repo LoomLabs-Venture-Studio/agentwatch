@@ -23,6 +23,7 @@ from agentwatch.health.score import calculate_efficiency, calculate_health
 from agentwatch.parser import parse_file
 from agentwatch.parser.models import ActionBuffer
 from agentwatch.safe_text import safe_text
+from agentwatch.themes import ascii_text
 
 SCHEMA = 1
 ACTIVE_S = 600  # written to in the last 10 minutes = active
@@ -183,7 +184,8 @@ def render(data: dict[str, Any]) -> list[str]:
         lines.append(f"  {kind[:18]:<18} {score:>6}  {(r['status'] or '-')[:12]:<12} "
                      f"{cost:>7} {r['actions']:>7}  {_ago(r['last_activity']):<8}  "
                      f"{safe_text(r['description'])}")
-        lines += [f"      {w['severity'].upper()} {w['signal']}: {safe_text(w['message'])}"
+        lines += [f"      {w['severity'].upper()} {w['signal']}: "
+                  f"{ascii_text(safe_text(w['message']))}"
                   for w in r["warnings"]]
     if data["total"] > len(data["subagents"]):
         lines += ["", f"  Showing the newest {len(data['subagents'])}; --all for every one."]

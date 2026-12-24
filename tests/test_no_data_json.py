@@ -46,10 +46,28 @@ def test_tools_no_log(no_logs):
     assert data["error"].startswith("No log files found") and data["session"]["log"] is None
 
 
-def test_tools_text_and_csv_print_nothing_on_stdout(empty_log):
-    for fmt in ("text", "csv"):
-        r = _run("tools", "--log", str(empty_log), "--format", fmt)
-        assert r.exit_code == 3 and r.stdout == ""
+def test_tools_text_prints_nothing_on_stdout(empty_log):
+    r = _run("tools", "--log", str(empty_log), "--format", "text")
+    assert r.exit_code == 3 and r.stdout == ""
+
+
+CSV_HEADERS = {
+    "tools": "table,rank,name,metric,value\n",
+    "ledger": "ts,agent,tool,kind,target,success,outside_project,destructive,reason\n",
+}
+
+
+@pytest.mark.parametrize("command", CSV_HEADERS)
+def test_csv_empty_log_prints_the_header(empty_log, command):
+    r = _run(command, "--log", str(empty_log), "--format", "csv")
+    assert (r.exit_code, r.stdout) == (3, CSV_HEADERS[command])
+    assert r.stderr == "No actions found in log file\n"
+
+
+@pytest.mark.parametrize("command", CSV_HEADERS)
+def test_csv_no_log_prints_the_header(no_logs, command):
+    r = _run(command, "--format", "csv")
+    assert (r.exit_code, r.stdout) == (3, CSV_HEADERS[command])
 
 
 def test_ledger_jsonl_empty_log(empty_log):

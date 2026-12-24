@@ -82,6 +82,19 @@ numbers refer to the GitHub repository.
 
 ### Changed
 
+- `check --security --json`: `status` is no longer better than the security
+  verdict. It read `productive` on a compromised session (exit 2), because it
+  came from the combined score alone. It is now the worse of that and the
+  verdict's label: the theme's worst label when compromised, no better than the
+  exit-1 label (`spinning` in the default theme) when at risk. Scores,
+  `security_verdict`, exit codes and output without `--security` are unchanged.
+- `report --json`/`--format csv`: `errors.by_kind[].delta` is null when the
+  previous period has no sessions, as `trend` already was; the text report then
+  shows no "vs previous" for errors.
+- `security-scan`'s "Raw signal counts" line now says that it counts activity,
+  not findings (`--json` unchanged).
+- `tools` and `ledger` `--format csv` print their header row when there is
+  nothing to list (still exit 3, message on stderr).
 - Exit code 3 when there is nothing to scan (#242): `check`, `security-scan`, `audit`,
   `tools` and `ledger` (and the `agentguard` aliases) now exit 3 instead of 1 when no log
   is found or the log has no actions (`audit`: no session logs); `subagents` exits 3 when
@@ -107,6 +120,20 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- The `ascii` theme also writes agentwatch's own text (finding messages, tips,
+  detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
+  A path quoted inside a finding message is converted with it. `ledger` and
+  `tools --calls` targets are shown as they are, secret masks (`…`) included.
+- `check --security` no longer lists empty details (`file_path: None`).
+- `report --agent` for an agent that is never recorded in the history (Aider,
+  Claude Desktop, Cursor, Kilo Code, OpenCode) says so instead of suggesting
+  `history sync --include-active`.
+- Alerts and headless lines for a Claude Code subagent name the agent:
+  `Claude Code (qa) · project`, not `qa · project`.
+- `watch-all --all-logs` help and docs say that it covers the Claude Code and
+  Moltbot log folders only.
+- `history prune --older-than 1` says "1 day", and its help says the `d` is
+  optional; `stats --burn` says that running a script file counts as trivial.
 - `hidden_instruction` no longer fires on ordinary CSS or Unicode (round-3 review, #311).
   CSS and markup hiding (`display:none`, `visibility:hidden`, `[hidden]`, white or
   transparent colour, `font-size:0`, and now also `opacity:0`, off-screen offsets, clipping

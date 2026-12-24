@@ -97,8 +97,8 @@ Header
               monitor (checked every 30s; d lists them)
 
 Main flags (watch-all --help lists them all)
-  --all-logs          every log in the known log dirs (not running
-                      processes)
+  --all-logs          Claude Code and Moltbot log dirs only (not
+                      running processes)
   --since Nh|Nd|all   with --all-logs: the window (default 24h)
   --budget USD        per-session budget column and alert
   --notify            desktop alerts

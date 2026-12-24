@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from agentwatch.agent_names import display_name
 from agentwatch.safe_text import safe_text
 from agentwatch.themes import ascii_safe
 
@@ -108,8 +109,10 @@ def _models(rows: list[sqlite3.Row]) -> tuple[list[dict[str, Any]], dict[str, An
                     "saved_usd": _r(saved)}
 
 
-def _errors(cur: list[sqlite3.Row], prev: list[sqlite3.Row], sessions: int) -> dict[str, Any]:
-    """Failed calls by kind (with the previous period's count) and by tool."""
+def _errors(cur: list[sqlite3.Row], prev: list[sqlite3.Row], sessions: int,
+            prev_sessions: int) -> dict[str, Any]:
+    """Failed calls by kind (with the previous period's count; `delta` null
+    when that period had no sessions to compare with) and by tool."""
     def tally(rows: list[sqlite3.Row], key: str) -> dict[str, tuple[int, set[str]]]:
         out: dict[str, tuple[int, set[str]]] = {}
         for r in rows:
@@ -128,7 +131,8 @@ def _errors(cur: list[sqlite3.Row], prev: list[sqlite3.Row], sessions: int) -> d
         "sessions_pct": _pct(len({_session(r) for r in cur}), sessions),
         "by_kind": [
             {"kind": k, "count": n, "sessions": len(h), "sessions_pct": _pct(len(h), sessions),
-             "previous": before.get(k, (0,))[0], "delta": n - before.get(k, (0,))[0]}
+             "previous": before.get(k, (0,))[0],
+             "delta": n - before.get(k, (0,))[0] if prev_sessions else None}
             for k, n, h in ranked(tally(cur, "kind"))
         ],
         "by_tool": [{"tool": k, "count": n, "sessions": len(h)}
@@ -230,7 +234,7 @@ def build(
         "models": models,
         "cache": cache,
         "errors": _errors(failed(start, end), failed(start - days * 86400, start),
-                          totals["sessions"]),
+                          totals["sessions"], prev["sessions"]),
         "previous": prev,
         "trend": {
             "cost_usd": _delta(totals["cost_usd"], prev["cost_usd"]),
@@ -259,6 +263,15 @@ def _n(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _recorded(agent: str) -> bool:
+    """Whether `history sync` reads this agent's logs (its adapter lists them)."""
+    from agentwatch.agents import ADAPTERS
+    from agentwatch.agents.base import BaseAdapter
+
+    return any(a.name == agent and type(a).history_logs is not BaseAdapter.history_logs
+               for a in ADAPTERS)
+
+
 def _cell(x: Any) -> str:
     """A name column: 22 wide, longer names cut with an ellipsis (columns stay aligned)."""
     s, dots = safe_text(x or "-"), ascii_safe("…", "...")
@@ -273,6 +286,11 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
     scope = "".join(f"  {k}={safe_text(v)}" for k, v in rep["filters"].items() if v)
     lines = [f"agentwatch report: last {days} days ({start} to {end}){scope}", ""]
     if not t["sessions"]:
+        agent = rep["filters"]["agent"]
+        if agent and not _recorded(agent):
+            return lines + [f"  {display_name(agent)} sessions are never recorded in the history,",
+                            "  so there is nothing to report. To check one session:",
+                            "  `agentwatch check --log PATH`."]
         # report syncs by itself, but skips logs written in the last 60 s.
         return lines + ["  No sessions in this period. Sessions still being written are",
                         "  skipped; record them with `agentwatch history sync --include-active`."]
@@ -333,8 +351,8 @@ def render(rep: dict[str, Any], limit: int = 10) -> list[str]:
                   f"{_n(e['sessions'], 'session')} ({e['sessions_pct']:.0f}%)"]
         for k in e["by_kind"][:limit]:
             share = f"{_n(k['sessions'], 'session')} ({k['sessions_pct']:.0f}%)"
-            lines.append(f"    {_cell(k['kind'])} {k['count']:>6}   {share:<20} "
-                         f"{k['delta']:+d} vs previous")
+            change = "" if k["delta"] is None else f"{k['delta']:+d} vs previous"
+            lines.append(f"    {_cell(k['kind'])} {k['count']:>6}   {share:<20} {change}".rstrip())
         tools = ", ".join(f"{safe_text(t['tool'])} {t['count']}" for t in e["by_tool"][:limit])
         lines.append(f"    by tool: {tools}")
 
