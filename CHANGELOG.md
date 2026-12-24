@@ -131,6 +131,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
+  option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
+  Such a word counts again when its output is piped, redirected or otherwise run, and every
+  network client the command runs must still name only loopback hosts.
 - `check`, `security-scan` and `watch` no longer crash on a Cursor agent transcript
   (`--log` on its JSONL). Like `tools` and `ledger`, which scanned it as a Moltbot
   log, they now say it is an unsupported log format. In a supported log, values of the
