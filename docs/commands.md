@@ -170,8 +170,16 @@ id (or, in your user file only, a risk-class signal name) with a reason in an
 finding as a line of JSON for security tools, and `--llm`, which asks a local
 AI model for a second opinion without changing any score. That model runs in
 Ollama, a free app that runs AI models on your own computer. Both need
-optional extras; see the
-[README](https://github.com/LoomLabs-Venture-Studio/agentwatch#siem-integration-optional).
+optional extras, which you add by installing again with their names:
+
+```bash
+pipx install --force "agentwatch-monitor[re2,siem,llm]"
+agentwatch security-scan --log session.jsonl --siem-log findings.jsonl
+
+ollama pull llama3.2    # once; the default model, --llm-model picks another
+agentwatch security-scan --log session.jsonl --llm
+```
+
 `watch` and `watch-all` accept them too. Every one of these commands checks
 `--siem-log` first: without the extra it stops with exit 1, and with a file it
 can't write it stops with exit 2. `watch-all --headless` exits 1 if the engine
@@ -483,9 +491,20 @@ agentwatch budget set --session 5 --block 20
 
 Shows a short warning, such as `loop ~$1.40`, in Claude Code's status line when
 the session is in trouble, and nothing when it's fine. It needs AgentWatch's
-Claude Code plugin; the
-[README](https://github.com/LoomLabs-Venture-Studio/agentwatch#status-line)
-shows the one-time setup. `--ok` shows a small check mark when all is well.
+[Claude Code plugin](https://github.com/LoomLabs-Venture-Studio/agentwatch#claude-code-plugin).
+A plugin can't set the status line itself, so add this once to
+`~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "agentwatch statusline"
+  }
+}
+```
+
+`--ok` shows a small check mark when all is well.
 
 ### list-detectors
 
