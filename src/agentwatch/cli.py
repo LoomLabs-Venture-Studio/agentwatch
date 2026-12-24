@@ -45,6 +45,7 @@ from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     SECURITY_TIER_EXIT_CODES,
     ascii_safe,
+    ascii_text,
     click_color,
     get_theme,
     list_themes,
@@ -480,7 +481,7 @@ def print_health_report(
             click.echo(
                 f"     {w.emoji} "
                 + click.style(f"[{w.signal}]", fg=severity_color[w.severity.value])
-                + f" {safe_text(w.message)}"
+                + f" {_own_text(w.message)}"
                 + (click.style(f"  {w.cost_label}", bold=True) if w.cost_label else "")
                 + _id_tag(w, show_ids)
             )
@@ -489,14 +490,15 @@ def print_health_report(
                 arrow = ascii_safe("→", "->")
                 for key in ("last_error", "error_pattern", "last_command", "file"):
                     if key in w.details and w.details[key]:
-                        click.echo(f"        {arrow} {safe_text(w.details[key])[:100]}")
+                        click.echo(f"        {arrow} {_own_text(w.details[key])[:100]}")
                         break
                 if "sample_errors" in w.details and w.details["sample_errors"]:
-                    click.echo(f"        {arrow} {safe_text(w.details['sample_errors'][0])[:100]}")
+                    sample = _own_text(w.details["sample_errors"][0])[:100]
+                    click.echo(f"        {arrow} {sample}")
             # Show suggestion
             if w.suggestion:
                 marker = ascii_safe("💡", "[TIP]")
-                tip = safe_text(w.suggestion)[:120]
+                tip = _own_text(w.suggestion)[:120]
                 click.echo(click.style(f"        {marker} {tip}", dim=True))
             click.echo()
 
@@ -506,6 +508,12 @@ def print_health_report(
         click.echo(f"  {theme.emoji_for(theme.level_0)} No issues detected")
 
     click.echo()
+
+
+def _own_text(text) -> str:
+    """Agentwatch's own wording (finding messages, tips, masks), safe to print
+    and ASCII under the ascii theme."""
+    return ascii_text(safe_text(text))
 
 
 def _id_tag(w, show_ids: bool) -> str:
@@ -537,10 +545,12 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("=" * 50)
         for w in critical:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
             if w.details:
                 for k, v in list(w.details.items())[:3]:
-                    click.echo(f"      {safe_text(k)}: {safe_text(v)}")
+                    if v is None or v == "" or v == [] or v == {}:
+                        continue  # nothing to show (`file_path: None`)
+                    click.echo(f"      {safe_text(k)}: {_own_text(v)}")
         click.echo()
 
     if high:
@@ -552,14 +562,14 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         )
         click.echo("-" * 50)
         for w in high:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
     if include_lower and lower:
         click.echo(click.style("OTHER FINDINGS", bold=True))
         click.echo("-" * 50)
         for w in lower:
-            click.echo(f"  {w.emoji} [{w.signal}] {safe_text(w.message)}{_id_tag(w, show_ids)}")
+            click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
         click.echo()
 
 
@@ -1976,7 +1986,7 @@ def list_detectors(security: bool, health_only: bool):
         click.echo(click.style(f"  {cat.upper()}", bold=True))
         bullet = ascii_safe("•", "*")
         for d in detectors:
-            click.echo(f"    {bullet} {d}")
+            click.echo(f"    {bullet} {ascii_text(d)}")
 
     click.echo()
     click.echo(f"Total: {len(registry.detectors)} detectors")
@@ -2251,7 +2261,7 @@ def themes():
 @click.option(
     "--burn",
     is_flag=True,
-    help="Show where tokens burn — trivial vs substantive breakdown",
+    help="Show where tokens burn: trivial vs substantive breakdown",
 )
 @click.option(
     "--list", "list_trivial",
@@ -3834,7 +3844,7 @@ def _print_drift(baseline: dict, drift: list) -> None:
     for f in drift:
         sev = click.style(f"{f.severity.upper():<6}", fg=_SEVERITY_STYLE[f.severity], bold=True)
         click.echo(f"    {sev} {f.kind}  {safe_text(f.file)}")
-        click.echo(f"           {safe_text(f.message)}")
+        click.echo(f"           {_own_text(f.message)}")
         click.echo(click.style(f"           Fix: {safe_text(f.fix)}", dim=True))
     click.echo()
 
@@ -3895,7 +3905,7 @@ def _print_audit_report(
             parts = []
             if f.file_path:
                 parts.append(f"File: {safe_text(f.file_path)}")
-            parts.append(f"Match: {safe_text(f.matched_prefix)}")
+            parts.append(f"Match: {_own_text(f.matched_prefix)}")
             click.echo(f"        {' | '.join(parts)}")
 
             # Log line with active session annotation
@@ -3929,7 +3939,7 @@ def _print_audit_report(
                 )
 
             tip = ascii_safe("\U0001f4a1", "[TIP]")
-            click.echo(click.style(f"        {tip} {f.remediation}", dim=True))
+            click.echo(click.style(f"        {tip} {ascii_text(f.remediation)}", dim=True))
             click.echo()
 
     # Summary: sessions with no findings

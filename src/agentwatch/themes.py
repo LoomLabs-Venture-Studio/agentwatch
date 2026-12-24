@@ -439,3 +439,18 @@ def ascii_safe(default_glyph: str, ascii_fallback: str) -> str:
     if get_current_theme_name() == "ascii":
         return ascii_fallback
     return default_glyph
+
+
+_ASCII_PUNCT = str.maketrans({"\u2014": "-", "\u2192": "->", "\u2026": "..."})
+
+
+def ascii_text(text: str) -> str:
+    """*text* unchanged, or under the ``ascii`` theme with the punctuation
+    agentwatch itself writes (em dash, arrow, ellipsis) as ASCII.
+
+    For detector messages, descriptions and masked values, at display time
+    only: the stored text keeps its glyphs (dedup keys, finding ids and the
+    secret-mask checks read them). Other characters come from user data and
+    are left alone.
+    """
+    return text.translate(_ASCII_PUNCT) if get_current_theme_name() == "ascii" else text

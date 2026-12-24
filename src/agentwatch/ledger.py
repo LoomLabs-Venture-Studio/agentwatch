@@ -48,6 +48,7 @@ from agentwatch import guard
 from agentwatch._regex import compile_linear
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.parser.models import Action, ToolType, is_tool_call
+from agentwatch.themes import ascii_text
 
 SCHEMA = 1
 KINDS = ("command", "write", "edit", "delete", "network")
@@ -567,7 +568,7 @@ def render(rows: list[dict[str, Any]], log_name: str, session_id: str | None, ag
             if r["outside_project"] is True:
                 marks += "  [outside project]"
             lines.append(f"  {when:>8}  {r['kind']:<7}  {r['tool'][:16]:<16}  {status:<4}  "
-                         f"{r['target']}{marks}")
+                         f"{ascii_text(r['target'])}{marks}")
     if not rows:
         lines += ["", "  Nothing ran, changed, was deleted or contacted."]
     elif not shown:

@@ -16,6 +16,7 @@ from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.history import _base, error_kind
 from agentwatch.parser.models import Action, is_tool_call
 from agentwatch.safe_text import safe_text
+from agentwatch.themes import ascii_text
 
 SCHEMA = 1
 TARGET_LIMIT = 80
@@ -116,5 +117,5 @@ def render(data: dict[str, Any]) -> list[str]:
             when = datetime.fromisoformat(c["time"]).strftime("%H:%M:%S") if c["time"] else "-"
             status = "ok" if c["ok"] else f"FAIL {c['error_kind']}"
             lines.append(f"  {when:>8}  {safe_text(c['tool'])[:20]:<20} "
-                         f"{safe_text(c['target']):<80}  {status}")
+                         f"{ascii_text(safe_text(c['target'])):<80}  {status}")
     return lines

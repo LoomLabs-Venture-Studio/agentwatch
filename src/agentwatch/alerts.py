@@ -56,7 +56,7 @@ from agentwatch.detectors.base import Severity, findings_spend, warning_dedup_ke
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.safe_text import safe_text
 from agentwatch.statusline import _LABELS, _cost
-from agentwatch.themes import ascii_safe, get_theme
+from agentwatch.themes import ascii_safe, ascii_text, get_theme
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -213,7 +213,7 @@ def _warn_stderr(msg: str) -> None:
 
 
 def _clean(message: str) -> str:
-    return one_line(message, _MESSAGE_MAX)
+    return ascii_text(one_line(message, _MESSAGE_MAX))
 
 
 def _label(signal: str) -> str:

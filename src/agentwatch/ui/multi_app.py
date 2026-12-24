@@ -55,7 +55,7 @@ from agentwatch.parser import ActionBuffer, MultiLogWatcher
 from agentwatch.parser.models import turn_ended
 from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.statusline import _cost, state_dirs
-from agentwatch.themes import ascii_safe, get_current_theme_name, get_theme
+from agentwatch.themes import ascii_safe, ascii_text, get_current_theme_name, get_theme
 from agentwatch.ui import machine
 from agentwatch.ui.app import WarningsList, _hm, hang, plain_notify, show
 from agentwatch.ui.detail import DetailScreen, SessionDetailScreen
@@ -1713,8 +1713,8 @@ class MultiAgentWatchApp(App):
             lines.append(Text(*blocked))
         arrow = ascii_safe("→", "->")
         for w in _top_warnings(report.warnings, 6 - len(lines) - (goal is not None)):
-            detail = safe_text(WarningsList._format_details(w))
-            lines.append(Text(f"{w.emoji} {safe_text(w.message)}"
+            detail = ascii_text(safe_text(WarningsList._format_details(w)))
+            lines.append(Text(f"{w.emoji} {ascii_text(safe_text(w.message))}"
                               + (f" {arrow} {detail}" if detail else ""),
                               _SEVERITY_STYLE[w.severity]))
         if goal is not None:
