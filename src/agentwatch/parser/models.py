@@ -354,6 +354,10 @@ _MAX_PEAK_MESSAGES = 4096
 class ActionBuffer:
     """Rolling buffer of recent actions with query methods."""
 
+    # False: Warning.with_cost() leaves a finding on this buffer unpriced
+    # (health/worst_stretch.py, which only keeps its signal and message).
+    prices_findings = True
+
     def __init__(self, max_size: int = 500):
         self.max_size = max_size
         self.actions: deque[Action] = deque(maxlen=max_size)

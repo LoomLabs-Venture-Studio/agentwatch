@@ -168,6 +168,8 @@ class Warning:
 
     def with_cost(self, actions: "Iterable[Action]", buffer: ActionBuffer) -> "Warning":
         """Set tokens/cost_usd from the calls behind *actions*; returns self."""
+        if not buffer.prices_findings:
+            return self
         self.calls = calls_of(actions, buffer)
         self.tokens, self.cost_usd = calls_usage(self.calls.values())
         return self

@@ -34,12 +34,13 @@ SAMPLE_EVERY = 4
 # 40,000 actions it grows with the log, so the number of samples grows only
 # with the logarithm of its length.
 MAX_DENSITY = 10_000
-# These look back 100 actions or more, so their answer changes slowly, and
-# they cost more than all the others together. They run every SLOW_EVERY
-# actions, and whenever the others (with their last answer) would set a new
-# worst score: a recorded score always comes from every detector.
+# These look back 50 actions or more, so their answer changes slowly, and
+# test_tampering costs more than all the others together. They run every
+# SLOW_EVERY actions (a problem only they see, gone sooner, can be missed),
+# and whenever the others (with their last answer) would set a new worst
+# score: a recorded score always comes from every detector.
 SLOW_DETECTORS = ("test_tampering", "context_rot", "rediscovery")
-SLOW_EVERY = 50
+SLOW_EVERY = 25
 # error_spiral (3 failures in a row) ends at the next success, so a new streak
 # is sampled at once, at most this many times per log.
 STREAK = 3
@@ -55,6 +56,8 @@ class _View(ActionBuffer):
     """A read-only copy of a buffer at one moment. The detectors ask for its
     lengths and last actions many times per pass: computed once here."""
 
+    prices_findings = False  # a sample keeps no spend, and pricing it is half the work
+
     def __init__(self, buffer: ActionBuffer) -> None:
         # `stats` merges the results that landed since the last add. The next
         # add would do the same first, so the buffer is as the scan expects.
@@ -66,7 +69,7 @@ class _View(ActionBuffer):
             [a for a in self.actions if not is_usage_record(a)]
             if stats.usage_records else self.actions
         )
-        self._history_len = len(self.actions) + sum(map(_ERROR_MERGED, self.actions))
+        self._history_len = len(self.actions) + list(map(_ERROR_MERGED, self.actions)).count(True)
 
     def _sync_results(self) -> None:
         pass  # done on the real buffer in __init__
@@ -114,6 +117,7 @@ class WorstStretch:
         self._seen = self._sampled_at = 0
         self._in_streak = False
         self._streak_samples = 0
+        self._scores: dict[tuple, int] = {}
         self._best: tuple[int, int] = (100, 0)
         self._record: dict[str, Any] | None = None
 
@@ -161,13 +165,20 @@ class WorstStretch:
         self._slow_last = self._slow.check_health(view)
         warnings = fast + self._slow_last
         if self._is_worse(warnings):
-            score = calculate_health(warnings).overall_score
+            score = self._score(warnings)
             self._best = _rank(score, warnings)
             self._record = _record(score, warnings, view)
 
+    def _score(self, warnings: list[Warning]) -> int:
+        """`calculate_health`'s score, which depends only on each finding's
+        category and severity: few combinations, so each is computed once."""
+        key = tuple((w.category, w.severity) for w in warnings)
+        if key not in self._scores:
+            self._scores[key] = calculate_health(warnings).overall_score
+        return self._scores[key]
+
     def _is_worse(self, warnings: list[Warning]) -> bool:
-        return bool(warnings) and _rank(
-            calculate_health(warnings).overall_score, warnings) < self._best
+        return bool(warnings) and _rank(self._score(warnings), warnings) < self._best
 
     def result(self, final: HealthReport, buffer: ActionBuffer) -> dict[str, Any]:
         """`check --json`'s `worst_stretch`. *final* is the end-of-session

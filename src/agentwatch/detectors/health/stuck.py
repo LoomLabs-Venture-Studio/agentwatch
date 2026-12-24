@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from functools import lru_cache
+from operator import attrgetter
 
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, Detector, Severity, Warning
-from ..security.secret_scanner import redact_secrets, redact_truncate
+from ..security.secret_scanner import redact_repeated, redact_truncate
+
+_FILE_PATH = attrgetter("file_path")
 
 # Maps raw error strings to a normalized error class
 _ERROR_CLASS_PATTERNS = [
@@ -40,6 +44,7 @@ _ERROR_CLASS_PATTERNS = [
 ]
 
 
+@lru_cache(maxsize=256)  # each error is classified again on every pass
 def _classify_error(error_msg: str) -> str:
     """Classify an error message into a broad error class."""
     for pattern, error_class in _ERROR_CLASS_PATTERNS:
@@ -231,17 +236,16 @@ class ExplorationStallDetector(Detector):
         recent = all_actions[split:]
 
         # Files touched in each period
-        earlier_files = {a.file_path for a in earlier if a.file_path}
         recent_files = {a.file_path for a in recent if a.file_path}
 
         if not recent_files:
             return None
 
-        # New files = files in recent that weren't in earlier
-        new_files = recent_files - earlier_files
+        # The whole buffer on every pass, so at C speed (attrgetter)
+        earlier_files = set(filter(None, map(_FILE_PATH, earlier)))
 
-        # If the agent is still exploring, no problem
-        if new_files:
+        # New files in the recent window: the agent is still exploring
+        if not recent_files <= earlier_files:
             return None
 
         # No new files in the recent window — check if there's actual activity
@@ -301,21 +305,13 @@ class ErrorClassPersistenceDetector(Detector):
         recent = buffer.last(self.window, activity=True)
 
         # Collect all bash failures with their error classes
-        failures: list[tuple[str, str]] = []  # (error_class, raw_message)
-        failed: list = []  # the failing actions, parallel to failures
-        edits_since_last_failure = 0
+        failed = [a for a in recent if a.is_bash and not a.success and a.error_message]
 
-        for action in recent:
-            if action.is_file_edit:
-                edits_since_last_failure += 1
-            elif action.is_bash and not action.success and action.error_message:
-                ec = _classify_error(action.error_message)
-                failures.append((ec, action.error_message))
-                failed.append(action)
-                edits_since_last_failure = 0
-
-        if len(failures) < self.threshold:
+        if len(failed) < self.threshold:
             return None
+
+        # (error_class, raw_message), parallel to failed
+        failures = [(_classify_error(a.error_message), a.error_message) for a in failed]
 
         # Count error classes
         class_counts = Counter(ec for ec, _ in failures)
@@ -334,7 +330,7 @@ class ErrorClassPersistenceDetector(Detector):
         # Collect the different error messages for this class
         error_samples = [msg for ec, msg in failures if ec == most_common_class]
         unique_messages = [
-            redact_secrets(m) for m in list(dict.fromkeys(error_samples))[:3]
+            redact_repeated(m) for m in list(dict.fromkeys(error_samples))[:3]
         ]  # Dedupe, keep order, max 3
 
         return Warning(
