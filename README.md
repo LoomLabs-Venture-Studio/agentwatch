@@ -172,7 +172,8 @@ efficiency + rot)`. So the same session can score differently in each; see
 With `--security`, you also get a verdict (secure, at risk or compromised)
 from checks for leaked keys, prompt injection, dangerous commands and data
 sent somewhere unexpected. Only a high or critical finding can make a session
-compromised; low and medium findings alone stop at at risk. Destructive or
+compromised; medium findings alone stop at at risk, and low findings alone
+leave it secure (they are still listed). Destructive or
 access findings (`rm -rf`, `sudo`, `chmod`, credential file reads, `curl ... |
 sh`, the agent running `agentwatch budget off`) alone also stop at at risk; compromised needs a leak, injection or exfiltration finding of
 medium or above too. Reverse shells, listeners, log wiping and disabling
@@ -216,7 +217,8 @@ How far a suppression goes:
 - **Compromise-class findings** (leaks, injection, exfiltration, beacons) can
   only be suppressed by id, and that marks them as reviewed: they leave the
   score, but the session stays **at risk** (exit 1), never secure, while they
-  are there.
+  are there. A low finding never does this: on its own it would leave the
+  session secure.
 - **An id that may name more than one finding** keeps the session at risk
   too: when the command or path was cut at the check's limit (80 characters
   for most commands, 100 for privilege checks, 200 for system-folder paths)

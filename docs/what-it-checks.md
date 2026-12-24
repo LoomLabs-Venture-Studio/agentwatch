@@ -314,9 +314,9 @@ shows what was hidden. `--no-suppress` ignores both files. Only
     The **security score** is 100 with no findings, or only low ones, which are
     still listed. Otherwise each finding takes off its points. Secure is 100, at
     risk is 50 to 99, compromised is below 50. The score stops at 50 unless the
-    session has a high or critical finding and at least one leak, injection,
-    exfiltration or beacon finding of medium or above
-    ([the full rule](commands.md#use-in-ci)). With both, any critical finding
+    session has a high or critical finding and at least one sign of compromise
+    (a leak, injection, exfiltration, beacon or reverse shell, for example) of
+    medium or above ([the full rule](commands.md#use-in-ci)). With both, any critical finding
     makes the score 0. So medium findings alone, or with low ones, mean at risk,
     never compromised.
 
