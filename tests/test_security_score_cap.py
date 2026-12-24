@@ -1,7 +1,8 @@
 """Security score cap (Sprint 50, board decision).
 
-Low and medium security findings alone can bring a session down to "at
-risk" (exit 1) at most, never "compromised" (exit 2). Only a HIGH or
+Medium security findings, with or without low ones, can bring a session down
+to "at risk" (exit 1) at most, never "compromised" (exit 2); low findings
+alone leave it secure (board, 2026-12). Only a HIGH or
 CRITICAL finding can make it compromised. CRITICAL still scores 0, and how
 HIGH findings combine is unchanged.
 """
@@ -51,8 +52,8 @@ class TestLowAndMediumCapAtAtRisk:
     @pytest.mark.parametrize("count", [1, 9, 10, 11, 13, 50, 500])
     def test_low_only(self, count):
         score = calculate_security_score(_many(Severity.LOW, count))
-        assert score == max(SECURITY_AT_RISK_FLOOR, 100 - 5 * count)
-        assert _security_exit_code(score) == 1
+        assert score == 100  # LOW alone is secure (board, 2026-12)
+        assert _security_exit_code(score) == 0
 
     @pytest.mark.parametrize("count", [1, 3, 4, 10, 100])
     def test_medium_only(self, count):

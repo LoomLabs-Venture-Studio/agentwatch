@@ -82,6 +82,17 @@ numbers refer to the GitHub repository.
 
 ### Changed
 
+- **Behaviour change for CI:** a session whose security findings are all low severity is
+  now `secure` (score 100, exit 0). It was `at_risk` (exit 1). This covers
+  `check --security`, `security-scan`, `agentguard`, the dashboards, `visual`,
+  `/api/agents` and the SIEM `security_status`. The findings are still listed
+  everywhere, and the text headline counts them: `SECURE (100%), 3 low findings listed
+  below`. With any medium or higher finding, scores, verdicts and exit codes are as
+  before. A suppressed low finding no longer holds the verdict at at risk. The combined
+  score (`overall_score`) is unchanged; the verdict no longer lowers `status` in
+  `check --security --json` for such a session (many low findings still can, through
+  the combined score). To keep failing a job on low findings, test
+  `security_warning_count` in `check --security --json`.
 - `check --security --json`: `status` is no longer better than the security
   verdict. It read `productive` on a compromised session (exit 2), because it
   came from the combined score alone. It is now the worse of that and the

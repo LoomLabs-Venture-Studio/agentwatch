@@ -109,7 +109,8 @@ class SecurityStatus(Static):
         label = security_label_from_score(self.score)
 
         n = self.alert_count
-        found = f"{n} finding{'s' * (n != 1)}" if n else "clean"
+        low = "low " if self.score >= 100 else ""  # 100 with findings: all LOW
+        found = f"{n} {low}finding{'s' * (n != 1)}" if n else "clean"
         return f"  {emoji} Security: {found}  {label} (score {self.score}%)"
 
 

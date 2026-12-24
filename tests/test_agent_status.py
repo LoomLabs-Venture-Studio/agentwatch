@@ -256,6 +256,7 @@ def test_security_verdict_matches_check_security(name, verdict):
     assert row["security"]["verdict"] == check["security_verdict"] == verdict
     assert row["security"]["score"] == check["security_score"]
     assert row["health"]["score"] == check["health_score"]
+    # LOW findings alone are secure too: test_low_only_secure.py
     assert (row["security"]["findings"] > 0) == (verdict != "secure")
 
 
