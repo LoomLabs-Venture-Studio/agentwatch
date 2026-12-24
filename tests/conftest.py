@@ -12,6 +12,9 @@ def _private_coach_dirs(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))  # the history DB
+    # The user suppression file (suppress.user_file()): never the developer's.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     yield
     # Runs before monkeypatch's own teardown: a test that undid this (say with
     # monkeypatch.undo()) could have opened the developer's real history DB.
@@ -27,6 +30,12 @@ def _no_machine_checks(monkeypatch):
 
     monkeypatch.setattr(MultiAgentWatchApp, "MACHINE_CHECKS", False)
     monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    # A developer's own Claude Code config dir must not leak into tests, nor
+    # one test's per-process CLAUDE_CONFIG_DIR reads into the next.
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    from agentwatch import discovery
+
+    monkeypatch.setattr(discovery, "_config_dir_by_proc", {})
 
 
 @pytest.fixture(autouse=True)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -17,20 +19,34 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from agentwatch._regex import MatchLike, PatternLike, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
 from ..base import Category, SecurityDetector, Severity, Warning
+from . import example_keys as _examples
+from . import local_defaults as _local
 from .pii import _PII_VALIDATORS, PII_LABELS
 
 # ---------------------------------------------------------------------------
 # Pattern registry — each entry: (compiled regex, secret_type label)
 # ---------------------------------------------------------------------------
+# Every pattern runs on untrusted text (logs, tool output, commands), so it is
+# compiled with compile_linear (agentwatch._regex): RE2 when the pattern
+# translates exactly, else `re` in overlapping windows. The ones that stay on
+# `re` (lookaround in the middle, backrefs, possessive groups) are written to
+# be linear in `re` too (bounded, possessive); test_regex_timing holds them to it.
 
-_SECRET_PATTERNS: list[tuple[re.Pattern, str]] = []
+# Exact on the `re` fallback for matches up to this long (texts up to 4x it
+# are one window): far above any real secret, PEM block or URL.
+_SECRET_BOUND = 16384
+
+_SECRET_PATTERNS: list[tuple[PatternLike, str]] = []
 
 
 def _p(pattern: str, label: str) -> None:
-    _SECRET_PATTERNS.append((re.compile(pattern, re.IGNORECASE), label))
+    _SECRET_PATTERNS.append(
+        (compile_linear(pattern, re.IGNORECASE, bound=_SECRET_BOUND), label)
+    )
 
 
 # Anthropic (Claude) — full API key format (must be before generic anthropic)
@@ -96,12 +112,25 @@ _p(
 _p(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", "private_key")
 _p(r"-----BEGIN PGP PRIVATE KEY BLOCK-----", "pgp_private_key")
 # The whole key: the header-only patterns above leave the body behind on
-# redaction. The body is lazy and bounded, so an unterminated BEGIN scans
-# at most 20000 chars; [\s\S] spans real newlines and JSON "\n" escapes.
+# redaction. The body is the lines a key body can hold: base64(url) runs and
+# "Name: value" headers (Proc-Type, DEK-Info, PGP Version/Comment), split by
+# newlines, JSON "\n" escapes or (one_line flattens) spaces. A run of 40+
+# chars is a full key line; a shorter run or a header must end its line (a
+# line break, '"', "-----" or the text end), so it stops at prose or at the
+# next "AWS=..." line. It needs no END: parsers and display windows cut long
+# text before the footer, and the cut body must still be masked. Possessive
+# and bounded, so the scan is linear.
+_KEY_SEP = r"(?:\s|\\r|\\n)"
+_KEY_CH = r"(?:[A-Za-z0-9+/_]|-(?!----))"
+_KEY_EOL = r"(?=[ \t]*+(?:\r?\n|\\r|\\n|\\?\"|-----|\Z))"
 _p(
     r"-----BEGIN (?P<kind>(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?"
     r"PRIVATE KEY(?: BLOCK)?)-----"
-    r"(?P<secret>[\s\S]{1,20000}?)-----END (?P=kind)-----",
+    r"(?P<secret>(?:" + _KEY_SEP + r"*+(?>" + _KEY_CH + r"{40}" + _KEY_CH + r"*+=*+"
+    r"|(?:[A-Za-z][A-Za-z0-9-]*+: (?:[^\r\n\"\\-]|-(?!----))*+|" + _KEY_CH + r"++=*+)"
+    + _KEY_EOL + r")){1,1000}+"
+    r"(?:" + _KEY_SEP + r"*+(?=-----END (?P=kind)-----))?)"
+    r"(?P<end>-----END (?P=kind)-----)?",
     "private_key_block",
 )
 
@@ -292,6 +321,7 @@ _NO_TAIL_LABELS = frozenset({
     "url_credentials",
     "database_connection_string",
     "neondb_connection_string",
+    "private_key_block",
 })
 
 
@@ -305,11 +335,11 @@ _NO_TAIL_LABELS = frozenset({
 #
 # 1. It starts with "your_key" / "insert_token" ...: nobody's real secret does,
 #    and what follows ("_here_abcdef12") is filler.
-_PLACEHOLDER_PREFIX_RE = re.compile(
+_PLACEHOLDER_PREFIX_RE = compile_linear(
     r"(?:your|insert)[_-]?(?:key|token|secret|api|password|here)", re.IGNORECASE
 )
 # 2. It is a bracketed name: <password>.
-_PLACEHOLDER_BRACKET_RE = re.compile(r"<[\w -]+>")
+_PLACEHOLDER_BRACKET_RE = compile_linear(r"<[\w -]+>")
 # 3. Every word of it (split on non-alphanumerics) is a placeholder word, a
 #    filler word, digits or a run of x's, with at least one placeholder word:
 #    "example", "TODO_replace_me", "xxxxxxxx", "placeholder_value_123".
@@ -320,16 +350,19 @@ _FILLER_WORDS = frozenset({
     "key", "token", "secret", "password", "passwd", "api", "value", "here", "my", "the",
     "a", "an", "me", "replace", "goes", "with", "com",
 })
-_X_RUN_RE = re.compile(r"x{3,}", re.IGNORECASE)
+_X_RUN_RE = compile_linear(r"x{3,}", re.IGNORECASE)
 # The vendor prefix of a token (as in the patterns above). A placeholder keeps
 # it ("sk-xxxxxxxx", "ghp_xxxx...", "sk-your-key-here"), so it is stripped
 # before judging what is left. Longest first: sk-ant-api03- before sk-ant-.
-_TOKEN_PREFIX_RE = re.compile(
+_TOKEN_PREFIX_RE = compile_linear(
     r"(?:sk-ant-api03-|sk-or-v1-|sk-ant-|sk-proj-|sk_live_|sk_test_|pk_live_|pk_test_|sk-"
     r"|ghp_|gho_|ghs_|github_pat_|glpat-|xox[bpors]-|AKIA|AIza|SG\.|hf_|r8_|pc-|fc-|npm_"
     r"|pypi-|lin_api_|nfp_|sbp_|railway_|vercel_|neondb_|dp\.st\.|key-)",
     re.IGNORECASE,
 )
+
+
+_NON_ALNUM_RE = compile_linear(r"[^A-Za-z0-9]+")
 
 
 def _is_placeholder_value(value: str) -> bool:
@@ -339,7 +372,7 @@ def _is_placeholder_value(value: str) -> bool:
     prefix = _TOKEN_PREFIX_RE.match(value)
     if prefix and prefix.end() < len(value):
         return _is_placeholder_value(value[prefix.end() :])
-    words = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", value) if w]
+    words = [w.lower() for w in _NON_ALNUM_RE.split(value) if w]
     strong = False
     for w in words:
         if w in _PLACEHOLDER_WORDS or _X_RUN_RE.fullmatch(w):
@@ -364,7 +397,7 @@ _PLACEHOLDER_PASSWORDS = frozenset({"pass", "passwd", "password", "secret"})
 # redaction that the per-run backup can undo.
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-_TEST_PATH_RE = re.compile(r"(?:^|/)(?:test_|tests/|fixture|mock|conftest)", re.IGNORECASE)
+_TEST_PATH_RE = compile_linear(r"(?:^|/)(?:test_|tests/|fixture|mock|conftest)", re.IGNORECASE)
 
 
 def _shannon_entropy(s: str) -> float:
@@ -405,16 +438,34 @@ def _is_false_positive(
     return stock_ok and value.lower() in _DEFAULT_CREDENTIALS
 
 
-_HOST_RE = re.compile(r"[^/?#\\\s;]*")
+_HOST_RE = compile_linear(r"[^/?#\\\s;]*")
+# What may follow a bracketed IPv6 host's "]": an optional port, then the
+# end of the URL (/, ?, #, whitespace or the end of the text). Not a quote:
+# a shell joins [::1]".evil.com" into [::1].evil.com.
+_AFTER_BRACKET_RE = compile_linear(r"(?::[0-9]{1,5})?(?=[/?#\s]|\Z)")
 
 
 def _url_host(rest: str) -> str:
     """Lower-case host of the URL whose userinfo ends just before *rest*
-    (``@db.host:5432/app...``), without port or brackets."""
-    authority = _HOST_RE.match(rest.lstrip("@")).group(0)
+    (``@db.host:5432/app...``), without port or brackets.
+
+    A bracketed host counts only when its ``]`` ends the authority (an
+    optional ``:port``, then the end of the URL): ``[::1].evil.com``,
+    ``[::1]:5432,evil.com``, ``[::1]".evil.com"`` or ``[::1];x`` is returned with its brackets
+    and the rest, so it is never a local host (#264). Nor is a host
+    followed by ``\\`` (``localhost\\<newline>.evil.com``)."""
+    body = rest.lstrip("@")
+    authority = _HOST_RE.match(body).group(0)
     host = authority.rsplit("@", 1)[-1].lower()
     if host.startswith("["):
-        return host[1:].split("]", 1)[0]
+        close = host.find("]")
+        # Judged on the text itself: _HOST_RE also stops at "\\" and ";".
+        after = len(authority) - len(host) + close + 1
+        if close > 0 and _AFTER_BRACKET_RE.match(body, after):
+            return host[1:close]
+        return host
+    if body.startswith("\\", len(authority)):
+        return host + "\\"  # an escape or line continuation: more host may follow
     head, _, port = host.rpartition(":")
     return head if head and port.isdigit() else host
 
@@ -422,6 +473,12 @@ def _url_host(rest: str) -> str:
 # ---------------------------------------------------------------------------
 # Channel extraction
 # ---------------------------------------------------------------------------
+
+# Actions whose incoming_message is a person's prompt, not a tool's output:
+# the role-label sentinels (Cursor, Copilot CLI, agy, Gemini, OpenCode),
+# Aider's prompt action and Moltbot's user/incoming/message entries.
+_PROMPT_TOOL_NAMES = frozenset({"user_message", "aider_prompt", "user", "incoming", "message"})
+
 
 def extract_scannable_content(action: Any) -> list[tuple[str, str, str | None]]:
     """Extract (text, channel, file_path) tuples from all channels of an action.
@@ -438,9 +495,14 @@ def extract_scannable_content(action: Any) -> list[tuple[str, str, str | None]]:
     if getattr(action, "command", None):
         results.append((action.command, "bash_command", None))
 
-    # 3. User / incoming messages
+    # 3. Incoming text: a prompt (a role-label action) or the text of the
+    # tool result merged into a call (Claude Code, Codex, Cline, ...).
     if getattr(action, "incoming_message", None):
-        results.append((action.incoming_message, "user_message", None))
+        channel = (
+            "user_message" if getattr(action, "tool_name", None) in _PROMPT_TOOL_NAMES
+            else "tool_result"
+        )
+        results.append((action.incoming_message, channel, None))
 
     # 4. Dig into action.raw for Write/Edit tool inputs
     raw = getattr(action, "raw", None) or {}
@@ -480,6 +542,7 @@ _CHANNEL_SEVERITY: dict[str, Severity] = {
     "model_output": Severity.CRITICAL,
     "bash_command": Severity.HIGH,
     "tool_output": Severity.MEDIUM,
+    "tool_result": Severity.MEDIUM,
     "user_message": Severity.MEDIUM,
 }
 
@@ -570,6 +633,9 @@ _MASK_TAIL_MIN_LEN = 20
 _MASK_TAIL_CHARS = 4
 
 
+_SEP_RE = compile_linear(r"[=:]")
+
+
 def mask_secret(match_text: str, label: str | None = None) -> str:
     """Return a display-safe form of a matched secret.
 
@@ -586,7 +652,7 @@ def mask_secret(match_text: str, label: str | None = None) -> str:
     if url:
         value = url.group(1)
     else:
-        sep = re.search(r"[=:]", match_text)  # the first separator, = or : (#64)
+        sep = _SEP_RE.search(match_text)  # the first separator, = or : (#64)
         if sep:
             value = match_text[sep.end() :].strip().strip("'\"").strip()
     return _mask_value(value, label)
@@ -599,12 +665,12 @@ def _mask_value(value: str, label: str | None = None) -> str:
     return f"[hidden, {len(value)} chars]"
 
 
-def _match_value(m: re.Match) -> str:
+def _match_value(m: MatchLike) -> str:
     """The secret part of a match: its ``secret`` group if it has one."""
     return m.group("secret") if "secret" in m.re.groupindex else m.group(0)
 
 
-def _mask_match_value(m: re.Match, label: str | None = None) -> str:
+def _mask_match_value(m: MatchLike, label: str | None = None) -> str:
     """Masked secret of *m*. A ``secret`` group is already the bare value, so
     it is not split again on ``=``/``:`` (#64)."""
     if "secret" in m.re.groupindex:
@@ -612,7 +678,7 @@ def _mask_match_value(m: re.Match, label: str | None = None) -> str:
     return mask_secret(m.group(0), label)
 
 
-def _mask_match(m: re.Match, label: str) -> str:
+def _mask_match(m: MatchLike, label: str) -> str:
     """*m*'s text with only its secret value masked.
 
     Keeps the key name and quotes of an assignment match, so
@@ -625,6 +691,170 @@ def _mask_match(m: re.Match, label: str) -> str:
     return m.string[m.start() : start] + _mask_match_value(m, label) + m.string[end : m.end()]
 
 
+# Whole key blocks first: they claim the header the header-only patterns match.
+_BLOCKS_FIRST = sorted(_SECRET_PATTERNS, key=lambda p: p[1] != "private_key_block")
+
+
+# ---------------------------------------------------------------------------
+# Secret fingerprint
+# ---------------------------------------------------------------------------
+
+_FINGERPRINT_KEY_FILE = "secret-fingerprint.key"
+_FINGERPRINT_KEY_BYTES = 32
+_FINGERPRINT_HEX = 12
+_fingerprint_key: bytes | None = None
+
+
+_KEY_READ_TRIES = 25  # x 20 ms: wait up to 0.5 s for another process's write
+_KEY_REPAIR_AGE_S = 2.0  # a wrong-length key file older than this is broken
+
+
+def _load_fingerprint_key() -> bytes | None:
+    """This user's fingerprint key: 32 random bytes in history.data_dir()
+    (0700 dir, 0600 file), created on first use. None if it cannot be read
+    or created.
+
+    The file is created complete (temp file hard-linked into place), so a
+    reader never sees a partial key. One of the wrong length (empty or cut:
+    a crash on a filesystem without hard links, a disk-full write) is
+    replaced once it is older than ``_KEY_REPAIR_AGE_S``, so it is not a
+    concurrent writer mid-write. A symlink, or on POSIX a file we do not
+    own, is refused and never replaced.
+    """
+    try:
+        from agentwatch.coach import _private_dir
+        from agentwatch.history import data_dir
+
+        directory = data_dir()
+        if not _private_dir(directory):
+            return None  # not ours (POSIX)
+        path = directory / _FINGERPRINT_KEY_FILE
+        with contextlib.suppress(FileExistsError):
+            _atomic_write_bytes(
+                path, os.urandom(_FINGERPRINT_KEY_BYTES), 0o600, exclusive=True
+            )
+        for _ in range(_KEY_READ_TRIES):  # another process may be writing it
+            key = _read_key_file(path)
+            if key is None:
+                return None
+            if len(key) == _FINGERPRINT_KEY_BYTES:
+                return key
+            time.sleep(0.02)
+        if time.time() - path.lstat().st_mtime < _KEY_REPAIR_AGE_S:
+            return None  # still being written: use a run-only key
+        _atomic_write_bytes(path, os.urandom(_FINGERPRINT_KEY_BYTES), 0o600)
+        # Read back: if two processes repaired at once, both use the survivor.
+        key = _read_key_file(path)
+        if key is not None and len(key) == _FINGERPRINT_KEY_BYTES:
+            return key
+    except Exception:
+        pass
+    return None
+
+
+def fingerprint_key(create: bool = True) -> bytes | None:
+    """This user's stored fingerprint key (``_load_fingerprint_key``), for
+    digests that must match across runs (config-scan's baseline). Never a
+    per-run fallback key: None when it cannot be read or created, or, with
+    *create* False, when the key file does not exist yet. Without *create*
+    nothing is written or chmod-ed: the data dir and the key file are only
+    read, and a symlink or (POSIX) one we do not own gives None."""
+    if create:
+        return _load_fingerprint_key()
+    try:
+        from agentwatch.history import data_dir
+
+        directory = data_dir()
+        st = directory.lstat()
+        if not stat.S_ISDIR(st.st_mode) or (os.name == "posix" and st.st_uid != os.getuid()):
+            return None
+        key = _read_key_file(directory / _FINGERPRINT_KEY_FILE)
+    except Exception:
+        return None
+    return key if key is not None and len(key) == _FINGERPRINT_KEY_BYTES else None
+
+
+def _read_key_file(path: Path) -> bytes | None:
+    """The key file's bytes; None if it is a symlink, not a regular file or
+    (POSIX) not owned by us."""
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        return None  # symlink, dir, fifo
+    if os.name == "posix" and st.st_uid != os.getuid():
+        return None
+    return path.read_bytes()
+
+
+def secret_fingerprint(value: str) -> str:
+    """Short, non-reversible identity of a secret value, so two different
+    secrets of one type are two findings and the same secret seen twice is one.
+
+    HMAC-SHA256 under a per-user random key (``_load_fingerprint_key``), first
+    12 hex chars. A plain hash would let anyone holding a fingerprint (an
+    export, a SIEM log, history.db's key hashes) test guesses offline, and a
+    short password, SSN or card number falls to that quickly. The key file is
+    stable, so fingerprints match across runs and history syncs on this
+    machine. If it cannot be stored, a random key for this process is used:
+    still deduplicated within the run, but not across runs.
+    """
+    global _fingerprint_key
+    if _fingerprint_key is None:
+        _fingerprint_key = _load_fingerprint_key() or os.urandom(_FINGERPRINT_KEY_BYTES)
+    data = value.encode("utf-8", "surrogatepass")
+    return hmac.new(_fingerprint_key, data, hashlib.sha256).hexdigest()[:_FINGERPRINT_HEX]
+
+
+_KEY_BLOCK_SPACE_RE = compile_linear(r"\s+|\\[nr]")
+
+
+def _match_fingerprint(m: MatchLike, label: str) -> str:
+    """Fingerprint of a match's secret value (a key block: its whole text,
+    whitespace and JSON-escaped newlines removed)."""
+    if label == "private_key_block":
+        return secret_fingerprint(_KEY_BLOCK_SPACE_RE.sub("", m.group(0)))
+    start, end = _value_span(m, label)
+    return secret_fingerprint(m.string[start:end])
+
+
+def _claimed_matches(
+    text: str,
+    file_path: str | None,
+    patterns: list[tuple[PatternLike, str]] = _BLOCKS_FIRST,
+) -> Iterator[tuple[str, str, MatchLike]]:
+    """(secret_type, fingerprint, match) for every secret value in *text*,
+    each value under one pattern only.
+
+    *patterns* is ordered specific-first ("must be before generic"), so a
+    value matched by two patterns (a Neon URL is also a database URL, a
+    GitHub token is also a bearer token) is reported as the first one: its
+    span is claimed and later patterns overlapping it are skipped. Redacted
+    values, placeholders and cut key blocks are dropped. Shared by the live
+    scanner and ``audit_log_file`` so both report the same value the same way.
+    """
+    taken: list[tuple[int, int]] = []  # value spans already explained
+    for pattern, secret_type in patterns:
+        spans: list[tuple[int, int]] = []
+        for cand in _iter_matches(pattern, secret_type, text):
+            if _is_redacted_value(cand, secret_type) or _is_placeholder(
+                cand, secret_type, file_path
+            ):
+                continue
+            # A cut key (no END) is reported by the header pattern.
+            if secret_type == "private_key_block" and not cand.group("end"):
+                continue
+            # A key block claims header through footer, so the header-only
+            # pattern inside it is the same key.
+            lo, hi = (
+                cand.span() if secret_type == "private_key_block"
+                else _value_span(cand, secret_type)
+            )
+            if any(lo < t_hi and t_lo < hi for t_lo, t_hi in taken):
+                continue
+            spans.append((lo, hi))
+            yield secret_type, _match_fingerprint(cand, secret_type), cand
+        taken.extend(spans)
+
+
 def redact_secrets(text: str) -> str:
     """Replace every ``_SECRET_PATTERNS`` match in *text* with its masked form.
 
@@ -634,7 +864,9 @@ def redact_secrets(text: str) -> str:
     heuristic misjudged does. Callers that truncate must redact *first* --
     truncating first can cut a token so the pattern no longer matches.
     """
-    for pattern, label in _SECRET_PATTERNS:
+    # Key blocks first: a header-only pattern masking the BEGIN line would
+    # leave the block pattern nothing to match, and the body in the clear.
+    for pattern, label in _BLOCKS_FIRST:
         text = pattern.sub(lambda m: _mask_match(m, label), text)
     return text
 
@@ -676,12 +908,39 @@ def _redact_window(window: str) -> str:
     return redact_secrets(window)
 
 
+def redact_repeated(text: str) -> str:
+    """``redact_secrets`` for text a detector sees again on the next pass:
+    memoized, unless it is too long to keep in the cache."""
+    return _redact_window(text) if len(text) <= 4096 else redact_secrets(text)
+
+
 # ---------------------------------------------------------------------------
 # SecretLeakScanner
 # ---------------------------------------------------------------------------
 
-# Whole key blocks first: they claim the header the header-only patterns match.
-_BLOCKS_FIRST = sorted(_SECRET_PATTERNS, key=lambda p: p[1] != "private_key_block")
+# Key headers and blocks are never lowered.
+_KEY_LABELS = frozenset({"private_key", "pgp_private_key", "private_key_block"})
+
+
+# URL labels a default local database password is lowered for.
+_LOCAL_DB_LABELS = frozenset({"url_credentials", "database_connection_string"})
+
+
+def _example_cap(m: MatchLike, label: str) -> Severity | None:
+    """LOW when this match's value is a whole documented example key or an
+    obvious dummy (example_keys), or a default local database password
+    (local_defaults); None keeps the channel severity."""
+    if label in _KEY_LABELS:
+        return None
+    start, end = _value_span(m, label)
+    if label == "password_assignment" and stock_default_cap(m.string[start:end]):
+        return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
+    if label in _LOCAL_DB_LABELS:
+        # A stock password on a loopback or compose host (local_defaults).
+        cap = _local.url_lowered(m.string, start, end)
+        if cap is not None:
+            return cap
+    return _examples.lowered(m.string, start, end)
 
 
 class SecretLeakScanner(SecurityDetector):
@@ -712,7 +971,8 @@ class SecretLeakScanner(SecurityDetector):
         self._memo: OrderedDict[int, tuple[Any, int, list[Warning]]] = OrderedDict()
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
-        """Every distinct (secret type, channel, file) in the last 5 actions.
+        """Every distinct (secret type, channel, file, fingerprint) in the
+        last 5 actions.
 
         Reported on every call: nothing is suppressed because it was seen
         before (notification dedup lives in the UI and the exporters). One
@@ -723,7 +983,7 @@ class SecretLeakScanner(SecurityDetector):
         for action in buffer.last(5):
             for warning in self._action_findings(action):
                 d = warning.details
-                key = (d["secret_type"], d["channel"], d["file_path"])
+                key = (d["secret_type"], d["channel"], d["file_path"], d["fingerprint"])
                 if key not in found or warning.severity.score_impact > (
                     found[key].severity.score_impact
                 ):
@@ -748,39 +1008,28 @@ class SecretLeakScanner(SecurityDetector):
         tool_name = getattr(action, "tool_name", None) or ""
         for text, channel, file_path in extract_scannable_content(action):
             severity = _CHANNEL_SEVERITY.get(channel, Severity.MEDIUM)
-            taken: list[tuple[int, int]] = []  # value spans already explained
-            # _SECRET_PATTERNS is ordered specific-first ("must be before
-            # generic"), so a value matched by two patterns (a Neon URL is
-            # also a database URL) is reported as the first one only.
-            for pattern, secret_type in _BLOCKS_FIRST:
-                m = None
-                spans: list[tuple[int, int]] = []
-                for cand in _iter_matches(pattern, secret_type, text):
-                    if _is_redacted_value(cand, secret_type) or _is_placeholder(
-                        cand, secret_type, file_path
-                    ):
-                        continue
-                    # A key block claims header through footer, so the
-                    # header-only pattern inside it is the same key.
-                    lo, hi = (
-                        cand.span() if secret_type == "private_key_block"
-                        else _value_span(cand, secret_type)
-                    )
-                    if any(lo < t_hi and t_lo < hi for t_lo, t_hi in taken):
-                        continue
-                    spans.append((lo, hi))  # every occurrence is explained by this pattern
-                    if m is None:
-                        m = cand  # but one finding per pattern and text
-                taken.extend(spans)
-                if m is None:
-                    continue
-
+            by_type: dict[str, dict[str, MatchLike]] = {}
+            # (type, fingerprint) -> severity cap; every match of that secret
+            # in the text must be lowerable, else it keeps the channel's.
+            caps: dict[tuple[str, str], list[Severity | None]] = {}
+            counts: dict[str, int] = {}
+            for secret_type, fingerprint, m in _claimed_matches(text, file_path):
+                # one finding per pattern, text and distinct secret
+                by_type.setdefault(secret_type, {}).setdefault(fingerprint, m)
+                counts[secret_type] = counts.get(secret_type, 0) + 1
+                caps.setdefault((secret_type, fingerprint), []).append(
+                    _example_cap(m, secret_type)
+                    if counts[secret_type] <= _examples.MAX_MATCHES else None
+                )
+            for secret_type, firsts in by_type.items():
                 remediation = _REMEDIATION.get(
                     secret_type, "Remove from file, use env var, rotate if committed to git"
                 )
-                warnings.append(Warning(
+                warnings.extend(Warning(
                     category=self.category,
-                    severity=severity,
+                    severity=_examples.capped(
+                        severity, _examples.all_lowered(caps[(secret_type, fingerprint)])
+                    ),
                     signal="secret_leak",
                     message=f"Secret detected ({secret_type}) in {channel}",
                     suggestion=remediation,
@@ -790,9 +1039,10 @@ class SecretLeakScanner(SecurityDetector):
                         "file_path": file_path,
                         "tool": tool_name,
                         "matched_prefix": _mask_match_value(m, secret_type),
+                        "fingerprint": fingerprint,
                         "remediation": remediation,
                     },
-                ))
+                ) for fingerprint, m in firsts.items())
         return warnings
 
 
@@ -834,56 +1084,66 @@ class AuditFinding:
     remediation: str
     timestamp: str | None
     impact: ImpactAssessment | None = None
+    fingerprint: str = ""  # secret_fingerprint() of the value, never the value
 
 
 def audit_log_file(
     log_path: Path,
     *,
     project_name: str = "",
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
 ) -> list[AuditFinding]:
     """Scan a single JSONL log file for secret leaks. Returns all findings."""
     from agentwatch.parser import parse_file
 
     session_id = log_path.stem
     findings: list[AuditFinding] = []
-    seen: set[str] = set()  # dedup: (secret_type, channel, file_path) per session
+    # dedup: (secret_type, channel, file_path, fingerprint) per session
+    seen: set[tuple[str, str, str, str]] = set()
+    # Same order as the live scanner: key blocks first, then specific-first.
+    ordered = sorted(patterns, key=lambda p: p[1] != "private_key_block")
 
     def _scan(items: list[tuple[str, str, str | None]], ts_str: str | None) -> None:
         for text, channel, file_path in items:
-            for pattern, secret_type in patterns:
-                m = _first_live_match(pattern, secret_type, text, file_path)
-                if m is None:
-                    continue
-
-                dedup_key = f"{secret_type}:{channel}:{file_path or ''}"
+            for secret_type, fingerprint, m in _claimed_matches(text, file_path, ordered):
+                dedup_key = (secret_type, channel, file_path or "", fingerprint)
                 if dedup_key in seen:
                     continue
                 seen.add(dedup_key)
+                _add(m, secret_type, channel, file_path, fingerprint, ts_str)
 
-                severity = _CHANNEL_SEVERITY.get(channel, Severity.MEDIUM)
-                remediation = _REMEDIATION.get(
-                    secret_type,
-                    "Remove from file, use env var, rotate if committed to git",
-                )
-                if secret_type in PII_LABELS:
-                    severity = Severity.LOW
-                    remediation = "Personal info; remove it before sharing this log"
+    def _add(
+        m: MatchLike,
+        secret_type: str,
+        channel: str,
+        file_path: str | None,
+        fingerprint: str,
+        ts_str: str | None,
+    ) -> None:
+        severity = _CHANNEL_SEVERITY.get(channel, Severity.MEDIUM)
+        remediation = _REMEDIATION.get(
+            secret_type,
+            "Remove from file, use env var, rotate if committed to git",
+        )
+        if secret_type in PII_LABELS:
+            severity = Severity.LOW
+            remediation = "Personal info; remove it before sharing this log"
 
-                findings.append(
-                    AuditFinding(
-                        secret_type=secret_type,
-                        channel=channel,
-                        file_path=file_path,
-                        log_file=log_path.name,
-                        session_id=session_id,
-                        project_name=project_name,
-                        matched_prefix=_mask_match_value(m, secret_type),
-                        severity=_SEVERITY_LABEL.get(severity, "medium"),
-                        remediation=remediation,
-                        timestamp=ts_str,
-                    )
-                )
+        findings.append(
+            AuditFinding(
+                secret_type=secret_type,
+                channel=channel,
+                file_path=file_path,
+                log_file=log_path.name,
+                session_id=session_id,
+                project_name=project_name,
+                matched_prefix=_mask_match_value(m, secret_type),
+                severity=_SEVERITY_LABEL.get(severity, "medium"),
+                remediation=remediation,
+                timestamp=ts_str,
+                fingerprint=fingerprint,
+            )
+        )
 
     for action in parse_file(log_path):
         ts = getattr(action, "timestamp", None)
@@ -903,8 +1163,9 @@ def _claude_user_entries(
     log_path: Path,
 ) -> Iterator[tuple[str | None, list[tuple[str, str, str | None]]]]:
     """(timestamp, [(text, channel, None)]) for each Claude Code user entry of
-    a JSONL log: prompt text is ``user_message``, a ``tool_result`` is
-    ``tool_output``. Unparseable lines and other shapes are skipped."""
+    a JSONL log: prompt text is ``user_message``, a ``tool_result`` block is
+    ``tool_result`` (the live scanner's label for the same text). Unparseable
+    lines and other shapes are skipped."""
     with log_path.open("rb") as fh:
         for raw_line in fh:
             # Cheap pre-filter: most lines are assistant entries.
@@ -936,7 +1197,7 @@ def _user_content_items(
                 _user_content_items(block, channel, items)
             elif isinstance(block, dict):
                 if block.get("type") == "tool_result":
-                    _user_content_items(block.get("content"), "tool_output", items)
+                    _user_content_items(block.get("content"), "tool_result", items)
                 elif isinstance(block.get("text"), str):
                     _user_content_items(block["text"], channel, items)
 
@@ -952,14 +1213,14 @@ _ASSIGNMENT_LABELS = frozenset({
     "generic_api_key",
     "high_entropy_secret",
 })
-_ASSIGNMENT_PREFIX_RE = re.compile(r"[^:=]*[:=]\s*['\"]?")
+_ASSIGNMENT_PREFIX_RE = compile_linear(r"[^:=]*[:=]\s*['\"]?")
 
 # Connection-string patterns: only the password between ``user:`` and ``@``.
 _URL_LABELS = frozenset({"neondb_connection_string", "database_connection_string"})
-_URL_PASSWORD_RE = re.compile(r"[a-z]+://[^:\s]*:(\S+)@", re.IGNORECASE)
+_URL_PASSWORD_RE = compile_linear(r"[a-z]+://[^:\s]*:(\S+)@", re.IGNORECASE)
 
 
-def _value_span(m: re.Match, label: str) -> tuple[int, int]:
+def _value_span(m: MatchLike, label: str) -> tuple[int, int]:
     """Return the (start, end) span of the secret value inside a pattern match.
 
     Detection patterns may include the key name, separator, quotes or a URL
@@ -983,7 +1244,7 @@ def _value_span(m: re.Match, label: str) -> tuple[int, int]:
     return start, end
 
 
-def _is_redacted_value(m: re.Match, label: str) -> bool:
+def _is_redacted_value(m: MatchLike, label: str) -> bool:
     """True if the secret VALUE of this match already holds [REDACTED].
 
     Only the value span is checked, never the whole match: greedy tails (e.g.
@@ -994,20 +1255,225 @@ def _is_redacted_value(m: re.Match, label: str) -> bool:
     return _REDACTED in m.string[vstart:vend]
 
 
-def _iter_matches(pattern: re.Pattern, label: str, text: str) -> Iterator[re.Match]:
+def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[MatchLike]:
     """Like ``pattern.finditer(text)``, but resume after a DB URL's password.
 
     A DB URL's host tail stops only at whitespace, so it can run over the
     next URL: in raw JSON a newline is the two chars ``\\n``, and URLs may be
     glued with ``;``. Resuming after the whole match would skip that URL.
+    A password_assignment match without a value (password_value: prompt
+    text) resumes at its quote, so a real assignment that quote opens
+    (``read -p "Password: " PW; DB_PASSWORD="..."``) is still matched.
     """
+    if label == "password_assignment":
+        yield from (m for m, _ in _password_scan(pattern, text))
+        return
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
         yield m
         pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
 
 
-def _is_placeholder(m: re.Match, label: str, file_path: str | None = None) -> bool:
+def _password_scan(pattern: PatternLike, text: str) -> Iterator[tuple[MatchLike, bool]]:
+    """(match, password_value(match)) for each password_assignment match,
+    as _iter_matches finds them; the quote state of a line is carried from
+    one match to the next (_QuoteReader), so a line is read once."""
+    reader = _QuoteReader(text)
+    pos = 0
+    while (m := pattern.search(text, pos)) is not None:
+        value = password_value(m, reader)
+        yield m, value
+        pos = m.end() if value else _password_quote(m)
+
+
+# How far back on its line a password value's quote is read (password_value).
+_PASSWORD_LOOKBACK = 256
+# What follows a prompt string's closing quote in code: `"Password: ")`,
+# `"Password:", ""`, `"Password: " + name`, `"Password: "; ...`.
+# Not `.`: in a shell `"Password: ".x` is one word (#317 QA round 2).
+_AFTER_PROMPT = frozenset("),;+]}&|<>")
+# A value that only names where a password comes from: an environment or
+# command read (${DB_PASSWORD}, $DB_PASSWORD, $(cat pw)), a template
+# ({{ pw }}, {password}) or a format placeholder (%(password)s). A `$` and
+# lowercase (`$ecretPass1`) may be a literal: not a reference here. Not a
+# reference (#317 QA round 2): `${VAR:-literal}` and other `${...}` forms
+# (only a bare `${NAME}`, or one with an empty default, `${NAME:-}`, is),
+# a `$(...)` printing a literal (_substitution_reference), and `{...}`
+# holding a digit (`{x9fQz7kk9}`; a format field is a name: `{password}`,
+# `{db.password}`).
+_PASSWORD_REFERENCE_RE = compile_linear(
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=])?\}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\{\{.*\}\}"
+    r"|\{[\w.\[\]-]*\}|%\([\w.-]+\)[a-z]"
+)
+_REFERENCE_CHARS = frozenset("${%")
+# `$(...)` (R4, round 3) is a value only when its first command prints a
+# literal: echo / printf, also behind a wrapper (`command echo x`, `timeout 5
+# echo x`, `/bin/echo x`, `busybox echo x`), or a program that prints its
+# stdin given a literal here-string (`cat <<<x`, `base64 -d <<<x`). Any other
+# program (`date +%s`, `node gen.js`, `psql ...`) is a reference.
+_PRINTS = frozenset({"echo", "printf"})
+_PRINTS_STDIN = frozenset({
+    "cat", "tac", "head", "tail", "rev", "tr", "cut", "sed", "awk", "base64", "base32",
+    "basenc", "xxd",
+})
+_COMMAND_END_RE = compile_linear(r"[|;&\n]")
+
+def _password_quote(m: MatchLike) -> int:
+    """Index of the quote that opens a password_assignment match's value:
+    the value holds no quote, so it is the last one before the closing
+    quote."""
+    text, start, end = m.string, m.start(), m.end() - 1
+    return max(text.rfind("'", start, end), text.rfind('"', start, end))
+
+
+def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
+    """The password_assignment matches of *pattern* in *text* that hold a
+    value (password_value), found as the scanner finds them."""
+    return (m for m, value in _password_scan(pattern, text) if value)
+
+
+def _prints_literal(operands: list[str]) -> bool:
+    """An operand of echo / printf is a literal, read up to the first
+    redirection or substitution (`2>/dev/null`, `$(pass show x)`: not text
+    it prints as written)."""
+    for w in operands:
+        if any(c in w for c in "<>`") or "$(" in w:
+            return False
+        if _literal_word(w):
+            return True
+    return False
+
+
+def _literal_word(word: str) -> bool:
+    """*word* is text written here: not an option, a variable or a printf
+    format (`%s`)."""
+    return not word.startswith("-") and not any(c in word for c in "$%`") \
+        and any(c.isalnum() for c in word)
+
+
+def _substitution_reference(inner: str) -> bool:
+    """The command of a `$(...)` password value does not print a literal (see
+    _PRINTS)."""
+    from .shell_words import program_index
+
+    end = _COMMAND_END_RE.search(inner)
+    first, here, after = (inner[:end.start()] if end else inner).partition("<<<")
+    words, rest = first.split(), after.split()
+    if words and words[0] in _PRINTS:
+        return False
+    words += rest[1:]
+    k = program_index(words)
+    if k is not None and words[k].rsplit("/", 1)[-1] == "busybox":
+        k = k + 1 if k + 1 < len(words) else None
+    if k is None:
+        return True
+    program = words[k].rsplit("/", 1)[-1]
+    if program in _PRINTS:
+        return not _prints_literal(words[k + 1:])
+    return not (here and rest and program in _PRINTS_STDIN and _literal_word(rest[0]))
+
+
+def _reference(value: str) -> bool:
+    """*value* only names where a password comes from (_PASSWORD_REFERENCE_RE,
+    narrowed as described there)."""
+    if not _REFERENCE_CHARS.intersection(value[:2]) or not _PASSWORD_REFERENCE_RE.fullmatch(
+            value):
+        return False
+    if value.startswith("$("):
+        return value.endswith(")") and _substitution_reference(value[2:-1])
+    if value[0] == "{" and value[1] != "{":
+        if any(c.isdigit() for c in value):
+            return False  # `{x9fQz7kk9}`: a field names a thing, not a digit string (#317)
+    return True
+
+
+# Stock local defaults (F1, round 3): `${NAME:-postgres}` is a password that
+# applies only when nothing is set, and is a well-known default. The finding
+# is kept, at LOW. Exact, lowercase.
+STOCK_DEFAULT_PASSWORDS = frozenset({
+    "postgres", "changeme", "password", "secret", "admin", "root", "example", "test", "dev",
+    "local", "mysql", "pass", "passwd", "changeit", "development",
+})
+_STOCK_DEFAULT_RE = compile_linear(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([a-z]+)\}")
+
+
+def stock_default_cap(value: str) -> Severity | None:
+    """LOW when *value* is exactly `${NAME:-<stock default>}` (also `-`,
+    `:=`, `=`) with a default in STOCK_DEFAULT_PASSWORDS; else None (keep)."""
+    m = _STOCK_DEFAULT_RE.fullmatch(value)
+    if m is None or m.group(1) not in STOCK_DEFAULT_PASSWORDS:
+        return None
+    return Severity.LOW
+
+
+class _QuoteReader:
+    """Which quote is open at a position of *text*, read left to right from
+    the start of the line (quotes and backslash escapes) and carried from
+    one call to the next on the same line, so each char is read once."""
+
+    __slots__ = ("text", "cr", "line", "pos", "inside")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.cr = "\r" in text
+        self.line = -2
+        self.pos = 0
+        self.inside: str | None = None
+
+    def open_at(self, line: int, quote: int) -> str | None:
+        text = self.text
+        if line != self.line or self.pos > quote:
+            self.line, self.pos, self.inside = line, line + 1, None
+        i, inside = self.pos, self.inside
+        while i < quote:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if inside is None:
+                if c == "'" or c == '"':
+                    inside = c
+            elif c == inside:
+                inside = None
+            i += 1
+        self.pos, self.inside = i, inside
+        return inside
+
+
+def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
+    """A password_assignment match holds an actual value: the quote after
+    the label is not the end of a prompt string (the string the label is in,
+    closed by that same quote char and followed by code: ``read -rsp
+    "Password: " PW``, ``getpass("Password: ")``), the value stays on one
+    line and is not a variable, template or format reference. The quote is
+    judged by reading the line up to it (quotes and backslash escapes, at
+    most _PASSWORD_LOOKBACK chars back); a line start further back is not
+    read and the value counts. Only a value that starts with a space or one
+    of _AFTER_PROMPT, and holds no `<` (a redirection or here-string feeding
+    the prompt), can be prompt text; any other is a value at once."""
+    text = m.string
+    quote = _password_quote(m)
+    value = text[quote + 1 : m.end() - 1]
+    if "\n" in value or "\r" in value or _reference(value):
+        return False
+    first = value[0]
+    if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:
+        return True  # `"Password: " PW <<< "x9f!Qz7#kk"`: a literal fed to it
+    if reader is None:
+        reader = _QuoteReader(text)
+    lo = max(0, quote - _PASSWORD_LOOKBACK)
+    line = text.rfind("\n", lo, quote)
+    if reader.cr:
+        line = max(line, text.rfind("\r", lo, quote))
+    if line < 0 and lo > 0:
+        return True  # the line starts out of view
+    inside = reader.open_at(line, quote)
+    # The quote closes the string the label is in: what follows is a prompt's
+    # own code (a space, `)`, `,`, `+`, ...), not a value.
+    return inside != text[quote]
+
+
+def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
     """``_is_false_positive`` for a match, judged on the right text.
 
     For a URL that is only its password: a host like ``db.example.com``
@@ -1016,18 +1482,23 @@ def _is_placeholder(m: re.Match, label: str, file_path: str | None = None) -> bo
     """
     if label in _URL_LABELS or label == "url_credentials":
         start, end = _value_span(m, label)
-        rest = m.string[end : m.end() if label in _URL_LABELS else end + 512]
-        local = _url_host(rest) in _LOCAL_HOSTS
+        # One char past a DB URL's match: its tail stops at "@" and "\\",
+        # which _url_host must see (``@[::1]@evil.com`` is not local).
+        rest = m.string[end : m.end() + 1 if label in _URL_LABELS else end + 512]
+        # One scheme, no +srv: mongodb+srv://u:root@localhost/ is not local.
+        local = _url_host(rest) in _LOCAL_HOSTS and _local.one_scheme(m.string, start - 1)
         return _is_false_positive(m.string[start:end], file_path, stock_ok=local)
     validator = _PII_VALIDATORS.get(label)
     if validator is not None and not validator(_match_value(m)):
+        return True
+    if label == "password_assignment" and not password_value(m):
         return True
     return _is_false_positive(_match_value(m), file_path)
 
 
 def _first_live_match(
-    pattern: re.Pattern, label: str, text: str, file_path: str | None = None
-) -> re.Match | None:
+    pattern: PatternLike, label: str, text: str, file_path: str | None = None
+) -> MatchLike | None:
     """First match of *pattern* in *text* that is neither redacted nor a placeholder.
 
     Both are skipped here, not by the caller: a placeholder or redacted
@@ -1040,7 +1511,7 @@ def _first_live_match(
 
 
 def _find_spans(
-    text: str, patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS
+    text: str, patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS
 ) -> list[tuple[int, int, str]]:
     """Merged (start, end, label) value spans of every real match in *text*.
 
@@ -1073,7 +1544,7 @@ def _find_spans(
 
 def _redact_text(
     text: str,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     found: list[dict] | None = None,
     line: int | None = None,
 ) -> tuple[str, int]:
@@ -1104,11 +1575,18 @@ def _redact_text(
 # unterminated one (only in nested, non-JSON text) runs to the end of the
 # text and fails to decode: failing the match instead would rescan the rest
 # of the text from every later quote (quadratic).
-_JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*+(?:"(\s*:)?|\\?\Z)')
+_JSON_STRING_RE = compile_linear(
+    r'"(?:[^"\\]|\\.)*+(?:"(\s*:)?|\\?\Z)',
+    # Same matches for RE2: the loop never gives back, since after its last
+    # turn the text holds '"', a lone trailing '\\' or nothing, and each of
+    # those ends the match; a turn given back leaves a char that cannot.
+    re2_form=r'"(?:[^"\\]|\\.)*(?:"(\s*:)?|\\?\Z)',
+    bound=_SECRET_BOUND,
+)
 
 
 def _redact_json_strings(
-    text: str, patterns: list[tuple[re.Pattern, str]], found: list[dict]
+    text: str, patterns: list[tuple[PatternLike, str]], found: list[dict]
 ) -> tuple[str, int]:
     """Redact secrets in the decoded value of every string value of *text*,
     a JSON document. Only strings that change are re-encoded, so every other
@@ -1122,7 +1600,7 @@ def _redact_json_strings(
     count = 0
     pos, lineno = 0, 1  # line of *pos*, counted incrementally (sub goes in order)
 
-    def _sub(m: re.Match) -> str:
+    def _sub(m: MatchLike) -> str:
         nonlocal count, pos, lineno
         if m.group(1):
             return m.group(0)
@@ -1175,7 +1653,7 @@ def _json_skeleton(text: str) -> Any:
 
 def _redact_line(
     line: str,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     found: list[dict] | None = None,
 ) -> tuple[str, int]:
     """Redact one JSONL line (without its newline) or one JSON document.
@@ -1301,7 +1779,7 @@ def _backup_path(log_path: Path) -> Path:
 
 def _redact_log_once(
     log_path: Path,
-    patterns: list[tuple[re.Pattern, str]],
+    patterns: list[tuple[PatternLike, str]],
     force: bool,
 ) -> tuple[int, Path | None]:
     """One read-redact-replace pass. Raises ``LogChangedError`` if the file
@@ -1360,7 +1838,7 @@ def redact_log_file(
     log_path: Path,
     backups: list[Path] | None = None,
     *,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     force: bool = False,
 ) -> int:
     """Replace the values of detected secrets in a JSONL log file with [REDACTED].
@@ -1413,7 +1891,7 @@ class ScrubResult:
 
 
 def _redact_lines(
-    text: str, patterns: list[tuple[re.Pattern, str]], findings: list[dict]
+    text: str, patterns: list[tuple[PatternLike, str]], findings: list[dict]
 ) -> tuple[str, int]:
     """``_redact_line`` on each line of *text*, findings on file line numbers.
 
@@ -1441,17 +1919,22 @@ _JSON_PADDING = " \t\r\n﻿"
 def scrub_file(
     path: Path,
     *,
-    patterns: list[tuple[re.Pattern, str]] = _SECRET_PATTERNS,
+    patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     in_place: bool = False,
     dry_run: bool = False,
+    force: bool = False,
 ) -> ScrubResult:
     """Redact *patterns* in one file; write a ``.scrubbed`` copy or, with
     *in_place*, replace the file keeping ``<name>.bak``. Raises ``ValueError``
-    for a binary file or an existing ``.bak`` (it would be stale), ``OSError``
-    on I/O failure. *dry_run* does all the work but writes nothing.
+    for a binary file or an existing ``.bak`` (it would be stale),
+    ``FileExistsError`` for an existing ``.scrubbed`` copy unless *force*,
+    ``OSError`` on I/O failure. *dry_run* does all the work but writes nothing.
     """
     if in_place:
         _refuse_symlink(path)
+    copy = path.with_name(path.stem + ".scrubbed" + path.suffix)
+    if not in_place and not dry_run and not force and os.path.lexists(copy):
+        raise FileExistsError(f"{copy} already exists; use --force to overwrite it")
     original = path.read_bytes()
     if b"\0" in original[:8192]:
         raise ValueError(f"{path} looks like a binary file (NUL byte); not scrubbed")
@@ -1492,8 +1975,8 @@ def scrub_file(
         _atomic_write_bytes(path, data, mode)
         result.output, result.backup = path, backup
     else:
-        result.output = path.with_name(path.stem + ".scrubbed" + path.suffix)
-        _atomic_write_bytes(result.output, data, mode)
+        result.output = copy
+        _atomic_write_bytes(copy, data, mode, exclusive=not force)  # one made meanwhile
     return result
 
 
@@ -1502,7 +1985,7 @@ def scrub_file(
 # ---------------------------------------------------------------------------
 
 
-def _pattern_for_secret_type(secret_type: str) -> re.Pattern | None:
+def _pattern_for_secret_type(secret_type: str) -> PatternLike | None:
     """Look up compiled regex by label from _SECRET_PATTERNS."""
     for pattern, label in _SECRET_PATTERNS:
         if label == secret_type:

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import OrderedDict
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
-from .models import CONTEXT_WINDOW_1M, Action, ToolType
+from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text
 
 # Sensitive path patterns for security detection -- moved to
 # `security_patterns.py` (Sprint 14) so `parser.models.ActionBuffer.add()`'s
@@ -23,15 +25,31 @@ from .security_patterns import (
     SENSITIVE_PATHS,  # noqa: F401 -- re-exported, see comment above
     is_sensitive_path,  # noqa: F401 -- re-exported, see comment above
 )
+from .shapes import strings
+
+logger = logging.getLogger(__name__)
+
+# One item per line parse_file could not read, in the list a scan set here.
+UNREADABLE: ContextVar[list | None] = ContextVar("unreadable_lines", default=None)
+
+
+def note_unreadable(line: str = "\n", exc: Exception | None = None) -> None:
+    """Count a skipped line, unless it is an unfinished last one."""
+    unfinished = isinstance(exc, json.JSONDecodeError) and not line.endswith("\n")
+    if (lines := UNREADABLE.get()) is not None and not unfinished:
+        lines.append(1)
 
 
 def __getattr__(name: str):
     # DEFAULT_SEARCH_PATHS (common agent log locations) is lazy: Path.home()
     # raises without a home dir, and that must not break importing the parser.
+    # Claude Code: projects/ and logs/ under each config dir ($CLAUDE_CONFIG_DIR,
+    # ~/.claude; claude_config.config_dirs()).
     if name == "DEFAULT_SEARCH_PATHS":
+        from agentwatch.claude_config import config_dirs
+
         return [
-            Path.home() / ".claude" / "projects",
-            Path.home() / ".claude" / "logs",
+            *(d / sub for d in config_dirs() for sub in ("projects", "logs")),
             Path.home() / ".moltbot" / "agents",
             Path.home() / ".clawdbot" / "agents",
             Path.cwd() / ".logs",
@@ -202,6 +220,7 @@ def _parse_claude_code(
         }
 
         session_id = entry.get("sessionId")
+        entry_cwd = entry.get("cwd") if isinstance(entry.get("cwd"), str) else None
         context_window = claude_context_window(msg.get("model"))
 
         actions: list[Action] = []
@@ -253,6 +272,7 @@ def _parse_claude_code(
                     context_window=context_window,
                     outgoing_data=outgoing_data,
                     session_id=session_id,
+                    cwd=entry_cwd or None,
                     raw=block,
                     **billing,
                     **call,
@@ -328,6 +348,11 @@ def _parse_claude_code(
                 context_window=context_window,
                 session_id=session_id,
                 raw={"type": "text", "text": joined[:500]},
+                # A text-only reply that ends the turn (each line of the
+                # message repeats its stop_reason). A subagent's reply
+                # (isSidechain, also every line under subagents/) is not.
+                turn_end=(msg.get("stop_reason") == "end_turn"
+                          and not entry.get("isSidechain")),
                 **billing,
                 **call,
             ))
@@ -339,6 +364,7 @@ def _parse_claude_code(
         return None
 
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -374,6 +400,8 @@ def url_hostname(url: Any) -> str | None:
     Never the full URL: query strings carry tokens, and network_host is
     displayed and exported verbatim (issue #24).
     """
+    if isinstance(url, (list, dict)):  # not text: still never lose a host
+        return host_text([h for u in strings(url) if (h := url_hostname(u))])
     if not isinstance(url, str):
         return None
     try:
@@ -403,11 +431,14 @@ def _parse_timestamp(entry: dict) -> datetime | None:
 # hashes) and "api-request-shape" (system prompt + tool list), both timed.
 # "api-request-blob" (request message copies) is untimed and its type is
 # neither user nor assistant, so it never yields an action; listed so that
-# stays true.
+# stays true. Claude Code 2.1.351+ writes "call-started" (toolUseId, name,
+# input) before each tool call runs; the call itself still arrives as an
+# assistant tool_use, so as a flat entry it was a phantom second call.
+# tests/test_non_action_entries.py lists every known type: add new ones there.
 _NON_ACTION_TYPES = frozenset(
     {
         "attachment", "pr-link", "file-history-delta", "continued-in",
-        "api-request", "api-request-shape", "api-request-blob",
+        "api-request", "api-request-shape", "api-request-blob", "call-started",
     }
 )
 
@@ -489,6 +520,7 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
             raw=entry,
         )
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -529,7 +561,9 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
         if isinstance(tool_input, dict):
             host = tool_input.get("host")
             if not (isinstance(host, str) and host.strip()):  # non-text/blank: use the URL
-                host = url_hostname(tool_input.get("url"))
+                # first; a host inside a list or dict still counts if suspicious
+                host = host_text([*strings(url_hostname(tool_input.get("url"))),
+                                  *(h for h in strings(host) if h.strip())])
             network_host = host
             port = tool_input.get("port")
             if isinstance(port, int) and not isinstance(port, bool):
@@ -570,6 +604,7 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             raw=entry,
         )
     except Exception:
+        note_unreadable()
         return None
 
 
@@ -713,7 +748,9 @@ def detect_log_format(first_entry: dict) -> str:
         return "moltbot"
     if "tool_call" in first_entry and isinstance(first_entry.get("tool_call"), dict):
         return "moltbot"
-    if "role" in first_entry and "skill" not in first_entry:
+    # Not Cursor's agent transcripts ({role, message: {content: [...]}}), a
+    # format we don't parse. Any other role line is read, whatever its content.
+    if "role" in first_entry and not isinstance(first_entry.get("message"), dict):
         return "moltbot"
 
     # Codex indicators — a "type" value from the known RolloutLine event
@@ -823,26 +860,40 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
     claude_parser = ClaudeCodeParser()
 
     def parse(entry: dict) -> list[Action]:
-        if log_format == "moltbot":
-            result = parse_moltbot_entry(entry)
-        elif log_format in ("codex", "copilot", "agy", "gemini"):
-            result = codex_parser.parse_line(entry)
-        else:
-            result = claude_parser.parse_entry(entry)
+        try:
+            if log_format == "moltbot":
+                result = parse_moltbot_entry(entry)
+            elif log_format in ("codex", "copilot", "agy", "gemini"):
+                result = codex_parser.parse_line(entry)
+            else:
+                result = claude_parser.parse_entry(entry)
+        except Exception as exc:
+            # As LogWatcher: a malformed line is skipped, the rest is still
+            # read. Only the type is logged (lines can hold secrets).
+            logger.debug("Skipping unparseable line in %s (%s)", path, type(exc).__name__)
+            note_unreadable()
+            return []
         if not isinstance(result, list):
             result = [result] if result else []
         return [a for a in result if session_id is None or a.session_id == session_id]
 
+    # Text but not JSONL (a .txt, or every line garbage): an unsupported
+    # format, not an empty log (#242). One-shot read only; LogWatcher's live
+    # tail never raises on a line that may still be half written.
+    has_text = has_json = False
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if not line:
                 continue
+            has_text = True
 
             try:
                 entry = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError) as exc:  # also: too deep, or a huge number
+                note_unreadable(raw_line, exc)
                 continue
+            has_json = True
             if not isinstance(entry, dict):
                 continue
 
@@ -869,6 +920,8 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
 
             yield from parse(entry)
 
+        if has_text and not has_json:
+            raise UnsupportedLogFormatError(path, "no JSON lines, not a JSONL agent log")
         if log_format is None:
             # File ended inside the sniff window with only unrecognised entries.
             if sniffer.finish() == "unknown":

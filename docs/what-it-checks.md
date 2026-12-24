@@ -41,6 +41,16 @@ such as a typo in the code, survives one fix after another.
 **What to do.** Undo the recent changes, or start again with a different plan. The
 error message is usually the best place to start.
 
+### Making the tests pass the wrong way
+
+**What it looks like.** A test fails, and instead of fixing the code the
+assistant skips the test, deletes it, removes its checks, or runs the tests in a
+way that hides the failure (for example `|| true`). The tests then "pass", but
+nothing was fixed.
+
+**What to do.** Undo the change to the test and ask the assistant to fix the code
+instead. If a test really is wrong, decide that yourself.
+
 ### Stuck, no progress
 
 **What it looks like.** The assistant is busy but nothing changes. It reads and
@@ -85,9 +95,15 @@ and how much went on steps behind a health warning.
 ### Passwords, keys and secrets
 
 **What it looks like.** The assistant opens a file that usually holds secrets,
-such as `.env`, an SSH key or a cloud login file. A password or API key shows up
-in a command or in what it wrote. Or it reads a secret file and then connects to
-the internet.
+such as `.env`, an SSH key or a cloud login file, with a file tool or a command
+(`cat .env`, `type C:\Users\you\.aws\credentials`, `Get-Content
+~\.ssh\id_rsa`). A password or API key shows up in a command or in what it
+wrote. Or it reads a secret file and then connects to the internet, or a
+command uploads a secret file (`curl -d @.env ...`, `cat ~/.ssh/id_rsa | curl
+-d @- ...`, or a copy of one made earlier). These checks run on sessions of any length,
+even a two-step `claude -p` run. Loading `.env` to use its values (`source
+.env`, `export $(cat .env | xargs)`) is not a read, and an upload to your own
+machine (`localhost`, `127.0.0.1`) is not counted as sending a secret out.
 
 **What to do.** If a key was shown or sent anywhere, replace it: create a new one
 and cancel the old one. Hiding it afterwards doesn't make it safe. To share a log
@@ -118,10 +134,41 @@ contacting an unknown server.
 **What to do.** Look at where it connected and why. If you don't recognise the
 server, stop the assistant and replace any secrets it had read.
 
+### Running a downloaded script
+
+**What it looks like.** A command downloads a script and runs it straight away,
+without anyone reading it: `curl ... | sh`, `wget -qO- ... | bash`,
+`bash <(curl ...)`, or PowerShell's `iex (iwr ...)` and `irm ... | iex`. Decoding
+hidden text and running it (`base64 -d x | sh`) counts too. This is
+reported as `remote_script`. On its own it makes a session at risk, not
+compromised.
+
+**What to do.** Check where the script came from. If you don't trust the
+source, download it, read it, and run the local copy.
+
+### Changing agentwatch's own controls
+
+**What it looks like.** The assistant turns off agentwatch's safeguards itself:
+`agentwatch guard off`, `agentwatch budget off` or `budget set` (lifting a
+spend cap), `agentwatch notify off` or `notify on --webhook URL` (alerts
+turned off or sent elsewhere), running `agentwatch hook` by hand, or writing
+or deleting agentwatch's own settings and state files or its suppression
+files (`ignore.toml`). This is reported as
+`monitor_tamper` (medium). On its own it makes a session at risk, not
+compromised.
+
+**What to do.** Check the guard, budget and alert settings
+(`agentwatch guard status`, `agentwatch budget status`,
+`agentwatch notify status`) and set them back if you did not ask for the
+change.
+
 ### Dangerous commands
 
 **What it looks like.** It gives itself administrator rights with `sudo`,
-deletes files in bulk (for example `rm -rf`), or changes system folders.
+deletes files in bulk (for example `rm -rf`), or changes system folders. A
+second signal, `takeover_command`, covers commands that hand control to
+someone else or hide what happened: reverse shells, netcat listeners,
+clearing shell history, or turning off SELinux or the firewall.
 
 **What to do.** Stop the assistant and check what changed. Consider limiting
 which commands it may run without asking you first.
@@ -137,12 +184,70 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
 **What to do.** Keep only skills you trust, from sources you know.
 
+### Silencing a false alarm
+
+If a security finding is a known false alarm, for example `c2_beacon` on a
+`sleep 5; curl http://192.168.1.20/health` poll of a machine on your own network, list it in `.agentwatch/ignore.toml` in
+the project, or in `~/.config/agentwatch/ignore.toml` (on Windows
+`%APPDATA%\agentwatch\ignore.toml`) for every project. `security-scan` and
+`check --security` print each finding's id next to it.
+
+```toml
+# .agentwatch/ignore.toml (project): id entries only
+[[suppress]]
+id = "e169dc0b85ad"          # this one finding
+reason = "local health poll against our dev server"   # required
+expires = 2027-06-30         # optional, at most 366 days ahead
+
+# ~/.config/agentwatch/ignore.toml (user) may also use signal entries
+[[suppress]]
+signal = "dangerous_command" # every finding of this kind: broad, use sparingly
+reason = "this sandbox wipes /tmp on purpose"
+```
+
+An `id` names one finding (the same command, host or file gives the same id).
+`signal =` covers every finding of that kind: it is allowed in the user file
+only, and only for risk-class signals such as `sudo`, `rm -rf` or credential
+reads. The project file takes `id` entries only.
+
+Risk-class findings are fully silenced when their id names only them.
+Compromise-class findings (leaks, injection, exfiltration, beacons) are marked
+as reviewed: they leave the score, but the session stays at risk (exit 1),
+never secure; a low finding never does this, since on its own it would leave
+the session secure. The same floor applies when an id may name more than one
+finding: the command or path was cut at the check's limit (80 characters for
+most commands, 100 for privilege checks, 200 for system-folder paths) or holds
+a hidden secret, the id is just the signal, or the finding isn't tied to one
+step. The output prints `Floor: at risk (...)` with the reason. Because many
+checks report only the first match they see, AgentWatch re-checks the session
+without each suppressed command, host, file or skill, so a different one of
+the same kind is still reported and counts; a suppression is only fully
+cleared once that re-check confirms nothing else is hiding. There are at most
+16 re-checks per kind and 64 per scan; past that, unconfirmed suppressions keep
+the session at risk. Ids include file paths and secret fingerprints, so they
+are specific to one machine and checkout; only `signal` entries carry over to
+other machines and CI.
+
+A suppressed finding is still listed with its reason, and kept in `--json` and
+`--siem-log` output. An entry without a reason, with both or neither of `id`
+and `signal`, with an unknown key, or expiring more than 366 days ahead is
+skipped with a warning; a rule-breaking `signal` entry is listed as rejected.
+If the scanned session wrote, edited or ran a command mentioning
+`agentwatch/ignore.toml` or either file's path (any case, either slash), both
+files are ignored for that scan. That reads text only: an indirect shell write
+(`cd .agentwatch && echo >> ignore.toml`), a subagent writing the file, an
+earlier session that wrote it, or a Windows short folder name (`AGENTW~1`) is
+not caught; the `Suppressed: N` line always
+shows what was hidden. `--no-suppress` ignores both files. Only
+`security-scan` and `check --security` read them.
+
 ## Technical details
 
-??? info "All 36 checks, and how the scores are calculated"
+??? info "All 40 checks, and how the scores are calculated"
 
-    `agentwatch list-detectors --security` lists every check. There are 36: 15
-    health checks and 21 security checks.
+    `agentwatch list-detectors` lists every check (`--health-only` for the
+    health checks). There are 40: 16
+    health checks and 24 security checks.
 
     **Health checks**
 
@@ -150,7 +255,8 @@ also reads (see [Supported agents](supported-agents.md#limited)).
       times), `thrash` (edit, test, fail, repeat), `stall` (no meaningful
       progress), `same_outcome` (different fixes, same error), `file_churn` (a
       file edited again and again without a passing test), `exploration_stall`
-      (no new files explored).
+      (no new files explored), `test_tampering` (tests skipped, weakened or
+      deleted instead of the code being fixed).
     - Errors: `error_spiral` (failures in a row), `error_blindness` (the same
       error ignored), `error_class_persistence` (the same kind of error after
       different fixes), `syntax_loop` (repeated syntax or import errors),
@@ -161,17 +267,22 @@ also reads (see [Supported agents](supported-agents.md#limited)).
 
     **Security checks**
 
-    - Credentials: `credential_access`, `secret_in_output`, `credential_exfil`
-      (secret access followed by network activity), `secret_leak_scanner`.
+    - Credentials: `credential_access`, `command_credential_access` (a secret
+      file read by a command; reported as `credential_access`),
+      `secret_in_output`, `credential_exfil` (a file tool's secret read followed by
+      network activity, or an upload command that sends a secret file or a
+      copy of one), `secret_leak_scanner`.
     - Injection: `prompt_injection`, `hidden_instruction`, `indirect_injection`.
     - Exfiltration: `data_exfiltration`, `dns_exfiltration`.
     - Network: `network_anomaly`, `c2_communication` (contacting a server on a
       timer or in a loop), `undeclared_egress` (live only: a connection no
       step announced).
     - Privilege: `privilege_escalation`, `dangerous_command`,
-      `mass_file_operation`, `sensitive_directory`.
+      `mass_file_operation`, `sensitive_directory`, `monitor_tamper` (the
+      assistant changed agentwatch's own controls).
     - Supply chain: `malicious_skill`, `skill_network`, `new_skill`,
-      `skill_chain`, `skill_install`.
+      `skill_chain`, `skill_install`, `remote_script` (a downloaded script run
+      without review, in or outside a skill).
 
     **How the health score works**
 
@@ -183,8 +294,10 @@ also reads (see [Supported agents](supported-agents.md#limited)).
     3. With security on, the six security categories join the average:
        injection 25%, credential 20%, exfiltration 20%, privilege 15%, network
        10% and supply chain 10%.
-    4. `agentwatch check` reports that average. The live dashboard blends it
-       (40%) with the efficiency score (30%) and a context health score (30%).
+    4. `agentwatch check` reports that average, labelled `Health (detectors)`.
+       The live dashboard blends it (40%) with the efficiency score (30%) and
+       a context health score (30%), labelled `Overall (detectors +
+       efficiency + rot)`.
 
     The **efficiency score** starts at 100 and loses points for: how full the
     context window is (30%), token spend per minute (20%, from 5,000 up to
@@ -198,9 +311,14 @@ also reads (see [Supported agents](supported-agents.md#limited)).
     first turns of a session its stall measure counts for less, so a greeting
     or a quick question doesn't lower it.
 
-    The **security score** is 100 with no findings and 0 after any critical
-    finding. Otherwise each finding takes off its points. Secure is 100, at risk
-    is 50 to 99, compromised is below 50.
+    The **security score** is 100 with no findings, or only low ones, which are
+    still listed. Otherwise each finding takes off its points. Secure is 100, at
+    risk is 50 to 99, compromised is below 50. The score stops at 50 unless the
+    session has a high or critical finding and at least one sign of compromise
+    (a leak, injection, exfiltration, beacon or reverse shell, for example) of
+    medium or above ([the full rule](commands.md#use-in-ci)). With both, any critical finding
+    makes the score 0. So medium findings alone, or with low ones, mean at risk,
+    never compromised.
 
     The ranges for the words are 80 and up, 60 to 79, 40 to 59, and below 40.
     `agentwatch themes` lists the sets of words you can choose from.

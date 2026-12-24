@@ -94,7 +94,7 @@ class AgyParser:
                 name = call.get("name") or "unknown"
                 args = call.get("args") if isinstance(call.get("args"), dict) else {}
                 args = {k: _decode(v) for k, v in args.items()}
-                path = next((args[k] for k in _PATH_ARGS if isinstance(args.get(k), str)), None)
+                path = next((args[k] for k in _PATH_ARGS if args.get(k)), None)
                 command = args.get("CommandLine")
                 call_raw = dict(raw)  # per call: the result is stored into it
                 written = [args[k] for k in _WRITE_ARGS if isinstance(args.get(k), str)]
@@ -107,7 +107,7 @@ class AgyParser:
                     tool_type=classify_tool(name),
                     success=True,
                     file_path=path,
-                    command=command if isinstance(command, str) else None,
+                    command=command,
                     network_host=url_hostname(args.get("Url")),  # read_url_content
                     session_id=self.session_id,
                     raw=call_raw,

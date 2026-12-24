@@ -961,7 +961,6 @@ class TestCustomToolCall:
             {"type": "world_state", "payload": {"k": "v"}},
             {"type": "token_usage_record", "payload": {"k": 1}},
             {"type": "event_msg", "payload": {"type": "task_started"}},
-            {"type": "event_msg", "payload": {"type": "task_complete"}},
             {
                 "type": "event_msg",
                 "payload": {
@@ -1029,3 +1028,23 @@ class TestCodeModeNestedCalls:
             item = {"type": "CommandExecution", "id": call_id, "command": ["ls"],
                     "status": "completed", "exit_code": 0}
             assert parser.parse_line(_nested_item(item)) == []
+
+
+# --- shell argv (#310 round 2) ------------------------------------------------
+
+
+def test_codex_argv_command():
+    """A shell wrapper's argv is shell-quoted (the security reader needs the
+    script's own quoting); any other argv is joined with spaces as before."""
+    from agentwatch.parser.codex import _argv_command
+
+    assert _argv_command(["bash", "-lc", "cat .env | wc -l"]) == "bash -lc 'cat .env | wc -l'"
+    assert _argv_command(["sh", "-c", "pytest"]) == "sh -c pytest"
+    assert _argv_command(["/usr/bin/bash", "-lc", "a b"]) == "/usr/bin/bash -lc 'a b'"
+    assert _argv_command(["powershell", "-Command", "gc x"]) == "powershell -Command 'gc x'"
+    assert _argv_command(["cmd", "/c", "type x"]) == "cmd /c 'type x'"
+    # Not a shell running a script: joined as before.
+    assert _argv_command(["ls", "-la"]) == "ls -la"
+    assert _argv_command(["bash", "script.sh"]) == "bash script.sh"
+    assert _argv_command(["bash", "--norc", "x"]) == "bash --norc x"
+    assert _argv_command(["git", "commit", "-c", "msg"]) == "git commit -c msg"

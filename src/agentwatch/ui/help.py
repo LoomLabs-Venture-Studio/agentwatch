@@ -39,11 +39,13 @@ Detail view
               flags, and its listeners (EXPOSED: reachable from other
               machines); n/a with --all-logs (no process)
   {a('↑ ↓', '^ v')} PgUp PgDn  scroll
-  Esc, q      back to the table
+  Esc, q      back to the table (watch: q quits)
 
 Columns
   {a('● ○', '* o')}         active / idle 5+ min (grey: stopped)
-  HEALTH      score; {a('▲ ▼', '^ v')} when 5+ points off a minute ago
+  HEALTH      overall score (detectors + efficiency + rot; `check`
+              shows the detectors part alone); {a('▲ ▼', '^ v')} when 5+
+              points off a minute ago
   COST        estimated (n/a: no known price for the model)
   COST/BUDGET  with --budget: {a('▮▮▮▯', '###-')} share of it, amber from 80%,
                red once hit
@@ -95,8 +97,8 @@ Header
               monitor (checked every 30s; d lists them)
 
 Main flags (watch-all --help lists them all)
-  --all-logs          every log in the known log dirs (not running
-                      processes)
+  --all-logs          Claude Code and Moltbot log dirs only (not
+                      running processes)
   --since Nh|Nd|all   with --all-logs: the window (default 24h)
   --budget USD        per-session budget column and alert
   --notify            desktop alerts

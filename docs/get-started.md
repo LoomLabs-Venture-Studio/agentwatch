@@ -81,7 +81,7 @@ computer. Install pipx first, then AgentWatch.
     and install AgentWatch:
 
     ```bash
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
 
 === "Windows"
@@ -96,7 +96,7 @@ computer. Install pipx first, then AgentWatch.
     and install AgentWatch:
 
     ```powershell
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
 
 === "Linux"
@@ -113,8 +113,12 @@ computer. Install pipx first, then AgentWatch.
     install AgentWatch:
 
     ```bash
-    pipx install agentwatch-monitor
+    pipx install "agentwatch-monitor[re2]"
     ```
+
+The `[re2]` part is optional: it adds Google's RE2 regex engine, which makes the
+security scans faster and exact on very long lines. Where it has no wheel (Alpine,
+older Linux) leave it out; AgentWatch then uses Python's own regex engine.
 
 Check that it worked:
 
@@ -122,11 +126,11 @@ Check that it worked:
 agentwatch --version
 ```
 
-It prints `agentwatch, version 0.2.1`, or a newer number.
+It prints `agentwatch, version 0.3.0`, or a newer number.
 
 ??? note "Prefer plain pip?"
 
-    `pip install agentwatch-monitor` works too, ideally inside a Python virtual
+    `pip install "agentwatch-monitor[re2]"` works too, ideally inside a Python virtual
     environment. If pip stops with an "externally managed environment" error,
     use pipx as shown above.
 
@@ -151,7 +155,7 @@ working, then ran the same failing test six times in a row.
   HEALTH REPORT
 ══════════════════════════════════════════════════
 
-  Overall:   😓 STRUGGLING (71%)
+  Health (detectors):  😓 STRUGGLING (71%)
 
   Progress     😓 70%
   Errors       🔄 40%
@@ -176,7 +180,10 @@ working, then ran the same failing test six times in a row.
 
 How to read it:
 
-- **Overall** is the health score, from 0 to 100, and its word.
+- **Health (detectors)** is the health score, from 0 to 100, and its word.
+  It comes from the health checks alone. The live dashboard's score, labelled
+  **Overall (detectors + efficiency + rot)**, also blends in efficiency and
+  context health, so the two can differ for the same session.
 - **Progress 70%** and **Errors 40%** are the scores, out of 100, of the areas
   that lost points. They aren't percentages of steps. Areas with no problems
   aren't listed.
@@ -272,9 +279,11 @@ With `--theme classic` the same ranges are called healthy, degraded, warning and
 critical.
 
 For security, `agentwatch security-scan` gives a one-word verdict: **secure**
-(100, nothing found), **at risk** (50–99) or **compromised** (below 50). A
-single critical finding means compromised. `check --security` and the dashboard
-list the security findings themselves, without that word.
+(100, nothing found above low), **at risk** (50–99) or **compromised** (below
+50). Low findings alone are secure and still listed; medium findings alone mean
+at risk. Compromised takes a high or critical finding and a sign of compromise,
+such as a leak, injection, exfiltration or reverse shell; `sudo` alone is at risk.
+`check --security` and the dashboard show the same verdict.
 
 [What it checks](what-it-checks.md) explains each warning and what to do about it.
 
@@ -284,7 +293,7 @@ list the security findings themselves, without that word.
 pipx upgrade agentwatch-monitor
 ```
 
-With plain pip: `pip install --upgrade agentwatch-monitor`.
+With plain pip: `pip install --upgrade "agentwatch-monitor[re2]"`.
 
 ## Uninstall
 

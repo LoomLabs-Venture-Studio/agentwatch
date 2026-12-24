@@ -3,7 +3,9 @@
 The watch apps call `Alerter.observe()` with each session's warnings and
 health report after every scoring pass. It decides what is new and fans out:
 
-- headless log: one stdout line per new warning (any severity);
+- headless log: one stdout line per new warning (any severity), and once
+  more when a warning escalates (same `warning_dedup_key`, higher severity);
+  each line names its session by a short id (`short_id`);
 - desktop notification (`--notify`) and webhook (`--webhook`): one alert per
   (session, `warning_dedup_key`) at or above `--notify-min`, plus one when the
   session's overall status turns Critical (at most once per session per
@@ -17,6 +19,11 @@ from the session's first pass with actions, not just one pass, because
 history loads asynchronously (a pass can run before the log is read, or
 between a watcher's chunks). `notify_existing` turns it off. The headless log
 is not baselined: it prints the current warnings at start.
+
+`--notify-done`: one alert each time a session finishes its turn and waits
+for the user (`parser.models.turn_ended`: the log's own turn-end marker, not
+a guess from idle time). Baselined like findings: a session already waiting
+at start does not alert. Not rate-limited: each finished turn is new.
 
 `--budget USD`: one alert per session when its estimated cost first reaches
 the limit. Not baselined (a session already over budget alerts at start);
@@ -32,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -43,11 +51,12 @@ from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from agentwatch.agents import display_name
+from agentwatch.agent_names import display_name
 from agentwatch.detectors.base import Severity, findings_spend, warning_dedup_key
 from agentwatch.detectors.security.secret_scanner import one_line
+from agentwatch.safe_text import safe_text
 from agentwatch.statusline import _LABELS, _cost
-from agentwatch.themes import ascii_safe, get_theme
+from agentwatch.themes import ascii_safe, ascii_text, get_theme
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,6 +76,7 @@ COALESCE_AT = 3  # more alerts than this waiting -> one summary alert
 _ALERT_LABELS = {
     **_LABELS,
     "privilege_escalation": "privilege escalation", "dangerous_command": "dangerous command",
+    "takeover_command": "takeover",
     "mass_delete": "mass delete", "mass_overwrite": "mass overwrite",
     "credential_access": "credential access", "credential_exfil": "credential exfil",
     "secret_leak": "secret leak", "secret_in_command": "secret leak",
@@ -190,7 +200,8 @@ def tui_warn(app) -> Callable[[str], None]:
 
     def warn(msg: str) -> None:
         try:
-            app.call_from_thread(app.notify, msg, title="Alerts", severity="warning")
+            app.call_from_thread(app.notify, one_line(msg, _MESSAGE_MAX), title="Alerts",
+                                 severity="warning", markup=False)
         except RuntimeError:
             pass  # app not running
 
@@ -198,11 +209,11 @@ def tui_warn(app) -> Callable[[str], None]:
 
 
 def _warn_stderr(msg: str) -> None:
-    print(f"agentwatch: {msg}", file=sys.stderr, flush=True)
+    print(f"agentwatch: {safe_text(msg)}", file=sys.stderr, flush=True)
 
 
 def _clean(message: str) -> str:
-    return one_line(message, _MESSAGE_MAX)
+    return ascii_text(one_line(message, _MESSAGE_MAX))
 
 
 def _label(signal: str) -> str:
@@ -214,22 +225,54 @@ def _usd(v: float) -> str:
     return f"${v:,.2f}" if v >= 0.01 else f"${v:.4g}"
 
 
-def who(agent: str | None, project: str | None) -> str:
-    """'Claude Code · myproj'. Both come from logs and process data, so they
+def _same_turn(a: object, b: object) -> bool:
+    """The same turn end: one action, or lines of one API call (Claude Code
+    writes a line per content block, sharing message_id)."""
+    mid = getattr(a, "message_id", None)
+    return a is b or (mid is not None and mid == getattr(b, "message_id", None))
+
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def short_id(session: str) -> str:
+    """A short id for a session key (its log path, or `<db>#<session id>`):
+    a Claude Code subagent's own agent id (`.../subagents/agent-<id>.jsonl`:
+    `agent-` + its first 8, never its parent session's UUID in the path),
+    else the first 8 hex of the last UUID in it (Claude Code, Codex,
+    Copilot), else its file stem or the part after `#`, cleaned and cut to
+    16 characters."""
+    stem = re.split(r"[/\\]", session)[-1].rsplit(".", 1)[0]
+    if stem.startswith("agent-") and len(stem) > 6:
+        return one_line(stem[:14], 16)
+    found = _UUID.findall(session)
+    if found:
+        return found[-1][:8].lower()
+    tail = session.rsplit("#", 1)[1] if "#" in session else session
+    tail = re.split(r"[/\\]", tail)[-1].rsplit(".", 1)[0] or tail
+    return one_line(tail, 16)
+
+
+def who(agent: str | None, project: str | None, kind: str | None = None) -> str:
+    """'Claude Code · myproj', or 'Claude Code (qa) · myproj' for a subagent of
+    type *kind*. All come from logs and process data, so they
     are cleaned like a message."""
     name = one_line(display_name(agent), _NAME_MAX) if agent else ""
+    if name and kind:
+        name += f" ({one_line(kind, _NAME_MAX)})"
     project = one_line(project, _NAME_MAX) if project else ""
     return f" {ascii_safe('·', '|')} ".join(p for p in (name, project) if p) or "agent"
 
 
 @dataclass
 class _Session:
-    logged: set[str] = field(default_factory=set)
+    logged: dict[str, int] = field(default_factory=dict)  # key -> severity rank printed
     alerted: set[str] = field(default_factory=set)
     critical: bool = False  # this Critical episode already alerted (or baselined)
     last_critical: float = float("-inf")
     baseline_until: float | None = None  # set at the first pass with actions
     budget_hit: bool = False
+    done: object = None  # the turn-end action last seen (alerted or baselined)
 
 
 class Alerter:
@@ -242,8 +285,10 @@ class Alerter:
         log: Callable[[str], None] | None = None,
         notify_existing: bool = False,
         budget: float | None = None,
+        notify_done: bool = False,
     ) -> None:
         self.notify = notify
+        self.notify_done = notify_done
         self.budget = budget
         self.notify_existing = notify_existing
         self.min_severity = NOTIFY_LEVELS[notify_min]
@@ -268,26 +313,34 @@ class Alerter:
         report: HealthReport,
         actions: int = 0,
         cost: float | None = None,
+        done: object = None,
+        kind: str | None = None,
     ) -> None:
         """Feed one scoring pass for *session* (*actions*: its buffer's action
         count, which starts the baseline clock; *cost*: its estimated cost,
-        None if unknown); emit whatever is new."""
+        None if unknown; *done*: the action that ended its turn while it waits
+        for the user, else None; *kind*: a subagent's type); emit whatever is new."""
         s = self._sessions.setdefault(session, _Session())
-        name = who(agent, project)
+        name = who(agent, project, kind)
         by_key = {warning_dedup_key(w): w for w in warnings}
 
         if self.log is not None:
+            tag = f"{name} ({short_id(session)})"  # several sessions can share a project
+            logged = {}
             for key, w in by_key.items():
-                if key not in s.logged:
-                    self.log(self._log_line(name, w))
-            s.logged = set(by_key)
+                rank = _RANK[w.severity]
+                if rank > s.logged.get(key, -1):  # new, or escalated
+                    self.log(self._log_line(tag, w))
+                logged[key] = max(rank, s.logged.get(key, -1))
+            s.logged = logged
 
         if (self.budget is not None and cost is not None and cost >= self.budget
                 and not s.budget_hit):
             s.budget_hit = True  # once per session; exempt from the baseline
             label, msg = f"budget {_usd(self.budget)} hit", f"session cost {_usd(cost)}"
             if self.log is not None:
-                self.log(f"{datetime.now():%H:%M:%S} {'BUDGET':8} {name} [budget] {label}: {msg}")
+                self.log(f"{datetime.now():%H:%M:%S} {'BUDGET':8} {name} ({short_id(session)}) "
+                         f"[budget] {label}: {msg}")
             self._send(label, name, msg)
 
         if not (self.notify or self.webhook):
@@ -298,7 +351,16 @@ class Alerter:
         now = _monotonic()
         if actions and s.baseline_until is None:
             s.baseline_until = now + BASELINE_S
-        if not self.notify_existing and (s.baseline_until is None or now < s.baseline_until):
+        baseline = not self.notify_existing and (s.baseline_until is None or now < s.baseline_until)
+        if self.notify_done:
+            if done is not None and not _same_turn(done, s.done) and not baseline:
+                label = f"finished{_cost(cost) if cost else ''}"
+                if self.log is not None:
+                    self.log(f"{datetime.now():%H:%M:%S} {'DONE':8} {name} "
+                             f"({short_id(session)}) {label}")
+                self._send(label, name, "waiting for your next prompt")
+            s.done = done
+        if baseline:
             s.alerted = set(hot)  # already there: not news
             s.critical = critical  # last_critical untouched: a recurrence alerts
             return

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from agentwatch.detectors.base import Category, Severity
 from agentwatch.themes import (
+    SECURITY_AT_RISK_FLOOR,
     get_status_emojis,
     get_status_labels,
     get_theme,
@@ -429,7 +430,7 @@ class TeamHealthReport:
     team_id: int
     team_name: str
     overall_score: int  # 0-100 weighted average of members
-    member_scores: dict[int, int]  # pid -> score
+    member_scores: dict  # member key (pid, or watch-all's log path) -> score
     member_count: int
     subagent_count: int
     cross_agent_warnings: list["Warning"]  # team-level patterns
@@ -444,7 +445,7 @@ class TeamHealthReport:
             "team_name": self.team_name,
             "overall_score": self.overall_score,
             "status": self.status,
-            "member_scores": self.member_scores,
+            "member_scores": {str(k): v for k, v in self.member_scores.items()},
             "member_count": self.member_count,
             "subagent_count": self.subagent_count,
             "cross_agent_warnings": [w.to_dict() for w in self.cross_agent_warnings],
@@ -452,16 +453,24 @@ class TeamHealthReport:
 
 
 def calculate_team_health(
-    member_reports: dict[int, HealthReport],
+    member_reports: dict,
     root_pid: int,
     team_name: str = "",
+    root_key=None,
 ) -> TeamHealthReport:
     """Calculate aggregate health for a team of agents.
 
     The root agent's score is weighted more heavily (50%), while
     sub-agents split the remaining 50% equally.  If multiple sub-agents
     are struggling, a cross-agent warning is emitted.
+
+    *member_reports* is keyed by member: by pid, or by anything else that
+    tells members apart (watch-all keys by log path, because Claude Code
+    subagent logs share their session's pid); *root_key* is the root's key
+    (default *root_pid*).
     """
+    if root_key is None:
+        root_key = root_pid
     from agentwatch.detectors.base import Category, Severity
     from agentwatch.detectors.base import Warning as Warn
 
@@ -476,13 +485,13 @@ def calculate_team_health(
             cross_agent_warnings=[],
         )
 
-    member_scores: dict[int, int] = {
-        pid: r.overall_score for pid, r in member_reports.items()
+    member_scores = {
+        key: r.overall_score for key, r in member_reports.items()
     }
-    subagent_pids = [pid for pid in member_reports if pid != root_pid]
+    subagent_pids = [key for key in member_reports if key != root_key]
 
     # Weighted average: root gets 50%, subagents split 50%
-    root_score = member_scores.get(root_pid, 100)
+    root_score = member_scores.get(root_key, 100)
     if subagent_pids:
         sub_avg = sum(member_scores[p] for p in subagent_pids) / len(subagent_pids)
         overall = int(root_score * 0.5 + sub_avg * 0.5)
@@ -542,26 +551,99 @@ def calculate_team_health(
     )
 
 
+# Signals of the destructive/access-class security detectors (board, Sprint
+# 50). Keyed on Warning.signal, the only detector identity a Warning carries,
+# so detectors that emit their own signal names are listed by those names.
+# Alone, these findings can make a session at risk, never compromised. Any
+# signal NOT listed here (including a future one) is compromise class.
+SECURITY_RISK_ONLY_SIGNALS: frozenset[str] = frozenset({
+    "privilege_escalation",  # privilege_escalation
+    "dangerous_command",  # dangerous_command
+    "mass_delete",  # mass_file_operation
+    "mass_overwrite",  # mass_file_operation
+    "sensitive_directory",  # sensitive_directory
+    "credential_access",  # credential_access
+    "suspicious_host",  # network_anomaly
+    "suspicious_port",  # network_anomaly
+    "data_upload",  # network_anomaly
+    "undeclared_egress",  # undeclared_egress
+    "skill_network",  # skill_network
+    "new_skill",  # new_skill
+    "skill_chain",  # skill_chain
+    "skill_install",  # skill_install
+    "remote_script",  # remote_script (download-and-run outside skills)
+    "monitor_tamper",  # monitor_tamper (agentwatch's own controls changed)
+})
+
+_SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
+
+
+def is_risk_only(warning: "Warning") -> bool:
+    """Risk class: a SECURITY_RISK_ONLY_SIGNALS signal, an exfil_pattern
+    the detector lowered as a plain docs lookup (details.lowered ==
+    "docs_lookup", network.py), or a credential_exfil lowered because only
+    public or test material was read (details.lowered == "public_material",
+    credentials.py). Unlowered, both stay compromise class."""
+    if warning.signal in SECURITY_RISK_ONLY_SIGNALS:
+        return True
+    lowered = warning.details.get("lowered")
+    return (
+        (warning.signal == "exfil_pattern" and lowered == "docs_lookup")
+        or (warning.signal == "credential_exfil" and lowered == "public_material")
+    )
+
+
+def is_compromise_escalated(warnings: list["Warning"]) -> bool:
+    """True when a compromise-class security finding (not is_risk_only) is
+    MEDIUM or above: only then can the security score reach compromised."""
+    return any(
+        w.is_security
+        and not is_risk_only(w)
+        and _SEVERITY_RANK[w.severity] >= _SEVERITY_RANK[Severity.MEDIUM]
+        for w in warnings
+    )
+
+
 def calculate_security_score(warnings: list["Warning"]) -> int:
     """
     Calculate a security-specific score.
+
+    Findings are risk class (destructive/access signals in
+    ``SECURITY_RISK_ONLY_SIGNALS``) or compromise class (every other signal,
+    including unknown ones). A session is escalated when it has a
+    compromise-class finding at MEDIUM or above.
+
+    Escalated: any CRITICAL finding scores 0. Otherwise each finding deducts
+    its ``Severity.score_impact`` from 100; without a HIGH finding the score
+    is floored at ``SECURITY_AT_RISK_FLOOR``.
+
+    Not escalated: the same deduction, always floored at
+    ``SECURITY_AT_RISK_FLOOR``. Risk-class findings alone (even CRITICAL) can
+    make a session at risk, never compromised. Finding severities themselves
+    are never changed.
+
+    Only LOW findings: 100, secure (board, 2026-12). They are still listed.
+    Next to anything above LOW they deduct as usual.
 
     Returns:
         Score from 0-100 (100 = secure, 0 = compromised)
     """
     security_warnings = [w for w in warnings if w.is_security]
 
-    if not security_warnings:
+    if all(w.severity is Severity.LOW for w in security_warnings):  # or none
         return 100
 
-    # Security is more strict - critical = immediate 0
-    for w in security_warnings:
-        if w.severity == Severity.CRITICAL:
-            return 0
-
-    # Otherwise deduct based on severity
     score = 100
     for w in security_warnings:
         score -= w.severity.score_impact
 
+    if not is_compromise_escalated(security_warnings):
+        return max(SECURITY_AT_RISK_FLOOR, score)
+
+    # Security is more strict - critical = immediate 0
+    if any(w.severity == Severity.CRITICAL for w in security_warnings):
+        return 0
+
+    if not any(w.severity == Severity.HIGH for w in security_warnings):
+        return max(SECURITY_AT_RISK_FLOOR, score)
     return max(0, score)

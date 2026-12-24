@@ -120,12 +120,12 @@ security checks. For a one-word verdict (secure / at risk / compromised), run
 These are AgentWatch's own words for each range; if you prefer healthy, degraded,
 warning and critical, add <code>--theme classic</code>.</p>
 <p class="aw-scale__note"><code>agentwatch security-scan</code> gives a separate
-security verdict: <span class="aw-chip aw-chip--ok">Secure</span> when nothing is
-found (100),
+security verdict: <span class="aw-chip aw-chip--ok">Secure</span> when nothing above
+low is found (100),
 <span class="aw-chip aw-chip--degraded">At risk</span> from 50 to 99, and
-<span class="aw-chip aw-chip--bad">Compromised</span> below 50. One critical finding,
-such as a password file being read and then sent over the network, means
-compromised.</p>
+<span class="aw-chip aw-chip--bad">Compromised</span> below 50. A password file
+being read and then sent over the network means compromised. Medium findings alone
+stop at at risk, and low findings alone stay secure.</p>
 </div>
 
 </section>

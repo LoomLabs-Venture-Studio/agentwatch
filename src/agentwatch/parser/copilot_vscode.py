@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .logs import _redact_truncate
+from .logs import _redact_truncate, note_unreadable
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -82,7 +82,9 @@ def replay(path: Path) -> dict | None:
             for line in f:
                 try:
                     entry = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError) as exc:  # as logs._parse_jsonl
+                    if line.strip():
+                        note_unreadable(line, exc)
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -96,7 +98,8 @@ def replay(path: Path) -> dict | None:
 
 
 def _int(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    ok = isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**63
+    return value if ok else 0
 
 
 def _refusal(confirmed: Any) -> str | None:
@@ -107,7 +110,8 @@ def _refusal(confirmed: Any) -> str | None:
     if confirmed is False:
         return "denied"
     if isinstance(confirmed, dict):
-        return {0: "denied", 5: "skipped"}.get(confirmed.get("type"))
+        kind = confirmed.get("type")
+        return {0: "denied", 5: "skipped"}.get(kind) if isinstance(kind, int) else None
     return None
 
 
@@ -227,6 +231,7 @@ def request_actions(
                 unpriced=True,
                 session_id=sid,
                 raw={"requestId": request["requestId"], "modelId": request.get("modelId")},
+                turn_end=model_state.get("value") == 1,  # Complete; not Cancelled/Failed
             ), sealed))
     return out
 

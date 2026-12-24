@@ -8,9 +8,7 @@ security monitor for AI coding agents: full support for Claude Code and
 Moltbot; Aider (Markdown chat-history, including live tailing) and Cursor
 (SQLite composer store, process-gated discovery + live tailing) are also
 wired end-to-end and live-tested against real installs; Codex CLI support
-is fixture-verified only — a genuine `@openai/codex` install has now been
-confirmed reachable (2026-07-15) but no live authenticated session/rollout
-has been captured against it (no credentials in this environment — see
+is fixture-verified only (no live authenticated CLI session captured; see
 Known Issues). GitHub Copilot CLI and Antigravity CLI (`agy`) are wired
 end-to-end and live-verified (Copilot 1.0.90, agy 1.2.14, 2026-10-01).
 OpenCode (read-only SQLite `opencode.db`) is wired end-to-end; its parser
@@ -40,7 +38,8 @@ non-Store Windows and macOS paths unverified; MCP logs not parsed
 (redacted by the app). Cline (VS Code extension
 `saoudrizwan.claude-dev`, both the legacy globalStorage store and the SDK
 store `~/.cline/data/sessions/`, plus the Cline CLI) is wired end-to-end
-but fixture-verified only; live testing not approved (#104). It watches an agent's session logs as they
+but fixture-verified only; live testing is approved but not yet run (#104).
+It watches an agent's session logs as they
 stream, detects problems like loops, thrashing, context rot, error spirals,
 credential leaks, prompt injection, and data exfiltration, and surfaces the
 result as a CLI report, a CI-friendly exit code, or a live Textual TUI. Built
@@ -53,28 +52,64 @@ want a "fitness tracker + security guard" for those agents.
 - **Language:** Python >=3.11 (targets 3.11 and 3.12)
 - **Package/build:** `hatchling` build backend, distributed as `agentwatch-monitor` (PyPI)
 - **CLI framework:** Click (`click>=8.0.0`) — not Typer/argparse
-- **TUI framework:** Textual (`textual>=0.50.0`)
+- **TUI framework:** Textual (`textual>=6.2.0`; 6.1.0 crashes on `Footer(compact=)`)
 - **File watching:** `watchfiles>=0.21.0` (async, used for tailing agent log files)
 - **Data modeling:** Pydantic (`pydantic>=2.0.0`)
 - **Testing:** pytest + pytest-asyncio (`asyncio_mode = "auto"`), tests live in `tests/`
 - **Linting:** Ruff (`pyproject.toml` `[tool.ruff]`: line-length 100, target py311, rules E/F/I/N/W)
-- **Optional extras:** `llm` (anthropic, ollama — opt-in Tier-2 LLM analysis), `siem` (python-json-logger)
+- **Optional extras:** `llm` (anthropic, ollama — opt-in Tier-2 LLM analysis), `siem` (python-json-logger), `re2` (google-re2 for `_regex.py`; included in `dev`)
 - **Hosting/Distribution:** published to PyPI via GitHub Actions on release (no server component — this is a CLI tool, not a hosted service)
 
 ## Architecture
 ```
 src/agentwatch/
-  cli.py              Click command group: check, watch, watch-all, ps,
-                       detect, net, list-detectors, security-scan, themes, stats,
-                       audit, scrub, report, history sync|prune|path. `scrub PATH` redacts secrets + PII in one
-                       file (copy by default, `--in-place`/`--dry-run`/
+  cli.py              Click command group: check, watch, watch-all, ps
+                       (POSTURE column: posture.py; BRANCH and CTX:
+                       session_info.py; no CPU/STATUS columns, to fit
+                       100 cols; CPU still `cpu_percent` in --json),
+                       detect, net, list-detectors, security-scan, config-scan, themes, stats,
+                       visual,
+                       audit, scrub, report, tools, ledger, subagents, history sync|prune|path, notify on|off|status
+                       [--webhook URL] [--events needs-input,done] (the
+                       Claude Code hook's attention-alert settings; webhook
+                       masked). `budget set [--session|--block|--day USD]
+                       [--action ask|deny]` (merges; 0 removes a cap),
+                       `budget off`, `budget status` (budget.py).
+                       `report`/`stats`/`tools` take --format text|json|csv.
+                       `scrub PATH` redacts secrets + PII in one
+                       file (copy by default, an existing .scrubbed copy
+                       refused unless `--force`; `--in-place`/`--dry-run`/
                        `--json`); `audit --pii` adds low-severity PII findings
                        (output without `--pii` unchanged)
-                       `check --security` exits with the worse of the health
-                       and security codes (`_security_exit_code`; security-scan
-                       thresholds: 100 -> 0, 50-99 -> 1, under 50 -> 2)
+                       `check` exit: health score >= 60 -> 0, 40-59 -> 1,
+                       below 40 -> 2. `check --security` exits with the
+                       worse of that code (health categories alone, never
+                       the Combined score, so --security only makes it
+                       stricter) and the verdict's (`_security_exit_code`,
+                       = security-scan: score 100 secure -> 0, 50-99 at risk
+                       -> 1, under 50 compromised -> 2). Its --json `status`
+                       is the worse of the Combined status and the verdict's
+                       label (`_worse_status`: compromised = level_3, at risk
+                       = level_2). calculate_security_score floors at
+                       themes.SECURITY_AT_RISK_FLOOR (50) unless there is a
+                       HIGH/CRITICAL finding and a compromise-class one
+                       (not is_risk_only) at MEDIUM or above; only LOW
+                       findings = 100, secure, still listed (`_low_note`).
+                       Exit 3 (EXIT_NO_DATA) = no log / no
+                       actions to scan (check, security-scan, audit, tools,
+                       ledger; subagents: no log only; #242); an unwritable
+                       --siem-log/--audit-log fails before the scan (2).
+                       Text headline `Security:`, then `Health (detectors):`
+                       and `Combined:`
+                       `stats --session ID|prefix` searches every config
+                       dir (cc_stats.find_session_logs; ambiguous prefix ->
+                       usage error). `history prune --older-than` >= 1d
                        Entry points: `agentwatch` and `agentguard`
-                       (security-first alias), both -> agentwatch.cli
+                       (security-first alias), both -> agentwatch.cli.
+                       agentguard's commands (_GUARD_ALIASES) are built from
+                       the agentwatch commands' own params (copied, security
+                       forced on), group -t/--theme too; test_guard_cli.py
+                       checks they match
   __init__.py          Public package API re-exporting detectors/health/parser/etc.
   agents/              One adapter per agent: AgentAdapter protocol +
                        BaseAdapter defaults (base.py) and the ordered
@@ -102,7 +137,23 @@ src/agentwatch/
                        PID-based match (`_find_open_codex_rollout`, mirrors
                        Claude Code's `_find_open_jsonl` via `psutil.Process.
                        open_files()`) before falling back to cwd/mtime
-                       heuristics
+                       heuristics. Claude Code's config dir per process:
+                       its own CLAUDE_CONFIG_DIR (psutil environ(), only
+                       that key, cached per (pid, create_time); readable
+                       but unset -> ~/.claude; relative -> against the
+                       process cwd, ignored if that is unreadable;
+                       resolved), else (unreadable, any exception)
+                       agentwatch's, else ~/.claude (`_claude_home`)
+  claude_config.py     Claude Code config dirs (stdlib only):
+                       default_config_dir() ($CLAUDE_CONFIG_DIR, ~
+                       expanded, empty ignored, else ~/.claude);
+                       config_dirs() for whole-history scans
+                       ($CLAUDE_CONFIG_DIR + ~/.claude, existing, returned
+                       resolved and once each, so history's path hashes
+                       stay stable; no ~/.claude-* guessing). Also used
+                       by config_scan (settings/md/plugins per dir;
+                       .claude.json in home for ~/.claude, inside
+                       $CLAUDE_CONFIG_DIR for it) and statusline
   ai_detect.py         Machine-wide AI-use detection for `agentwatch detect`:
                        resolves AI_PROVIDERS domains to IPs, attributes
                        psutil socket-table connections to PIDs, checks
@@ -168,11 +219,117 @@ src/agentwatch/
                        attributable(): process-kind adapters only, minus
                        Codex app-server threads, `kilo serve`/`opencode
                        serve` and Aider (synthetic timestamps)
-  coach.py             `agentwatch hook` (hidden): Claude Code PostToolUse/
+  session_info.py      Context fill + git branch per session (ps, ps
+                       --json / /api/ps `context` {used_tokens, window,
+                       percent} | null and `branch` | null, visual chip,
+                       watch-all). context_usage(stats): last_context_tokens
+                       / known_context_window (models.context_tokens, the
+                       buffer's own formula); unknown window -> None.
+                       log_context(): <= 1 MB tail, only lines that can
+                       carry usage, parsed by ClaudeCodeParser (claude-code,
+                       claude-desktop) or CodexParser; other agents None.
+                       branch_of(): Claude Code's latest gitBranch (64 KB
+                       tail; "HEAD" ignored), else git_branch(cwd): first
+                       .git within 32 dirs up (dir, or `gitdir:` file),
+                       HEAD ref -> name, sha -> "(detached abc1234)";
+                       never runs git; one_line(100). Both cached per
+                       (log, size, mtime_ns) under a lock
+  posture.py           Sandbox/permission posture (Sprint 48), stdlib +
+                       psutil: posture(AgentProcess) -> Posture(approvals
+                       skipped|auto|on|unknown (auto = a classifier or
+                       reviewer model approves), sandbox sandboxed|
+                       container|none|unknown, confidence high|low,
+                       reasons = fixed strings, never argv). Argv parsed per
+                       CLI library (_Cli/_parse: --x V, --x=V, -sV, -s V,
+                       -s=V, grouped -dy; yargs --x=true, --no-x,
+                       camelCase); positionals and after `--` ignored.
+                       Claude Code: flag > permissions.defaultMode from
+                       managed (/etc/claude-code, macOS /Library/
+                       Application Support/ClaudeCode, C:\Program Files\
+                       ClaudeCode; + managed-settings.d) > --settings (JSON
+                       or path; unreadable -> unknown) > local > project
+                       (bypass/auto not honoured there) > user > built-in
+                       default (auto from 2.1.283, read from the native
+                       exe's versions/<v> path; -p and disableAutoMode ->
+                       Manual); disableBypassPermissionsMode / --restricted
+                       refuse bypass. Codex: CODEX_HOME from the process's
+                       own environ (that key only) > agentwatch's >
+                       ~/.codex; layers /etc/codex/config.toml < config.toml
+                       < profile (-p NAME -> NAME.config.toml, else legacy
+                       [profiles.NAME]; top-level profile = selector;
+                       named but unreadable -> unknown) < project
+                       .codex/config.toml per dir from the repo root (first
+                       .git up from the process cwd (else the realpath of
+                       the discovered dir), then -C; else the cwd
+                       only; <= 64 dirs) down to the cwd, closest wins,
+                       profile/profiles ignored; a value from there is low
+                       (trust not read); unreadable/cut/custom
+                       project_root_markers -> "project config unknown",
+                       low) < -c/--config key=value (TOML) < -s/-a flags;
+                       approvals_reviewer auto_review (or its alias
+                       guardian_subagent) / --approve-for-me -> auto, any
+                       other reviewer -> unknown; -c profiles.NAME.KEY
+                       applied to the active profile, any -c profiles.*
+                       -> low; an unreadable config -> unknown unless set by
+                       flag. `codex exec|e|review` -> skipped ("codex exec
+                       (no approvals)") unless the reviewer is auto_review;
+                       with -a or -c approval_policy -> unknown. default_permissions / a
+                       [permissions] table in any layer or -c: sandbox
+                       unknown (":danger-full-access" -> none); -s still
+                       wins but low. Gemini (yargs-parser rules: a dash
+                       word is never a value; a boolean takes only a
+                       following true/false; `--yolo=1`-style values ->
+                       unknown; `-ms` sandbox -> unknown): --approval-mode
+                       > --yolo > settings general.defaultApprovalMode (not
+                       yolo); -s/--sandbox or tools.sandbox -> own sandbox;
+                       run_shell_command, ShellTool or any `*` entry in
+                       --allowed-tools or tools.allowed (user or <cwd>/
+                       .gemini settings) -> "all commands pre-approved",
+                       low; unreadable settings -> low; --policy/
+                       --admin-policy or any *.toml (or unreadable dir) in
+                       /etc/gemini-cli/policies (macOS /Library/Application
+                       Support/GeminiCli, Windows C:\ProgramData\
+                       gemini-cli), ~/.gemini/policies or <cwd>/.gemini/
+                       policies -> "policy files not read", low.
+                       Claude --permission-prompt-tool -> "prompts answered
+                       by a tool": on -> auto, low.
+                       Claude allow rule or --allowedTools entry `Bash`,
+                       `Bash(*)`, `Bash(**)`, `*` or a shell prefix
+                       (`Bash(sh -c:*)`, `Bash(bash:*)`, ...) -> "all commands pre-approved",
+                       low. Copilot: allow-all
+                       flags; partial allows only add "some tools
+                       pre-approved". Sandbox: nearest ancestor (<= 16;
+                       cut -> "ancestry too deep") srt/codex-linux-sandbox
+                       -> sandboxed (high); bwrap/firejail/nsjail/
+                       sandbox-exec -> sandboxed (low, "launcher options not
+                       read": argv never read); bwrap under flatpak
+                       (flatpak parent, /app/ program, /.flatpak-info) ->
+                       sandboxed (low); exact names containerd-shim*/
+                       conmon/runc/crun/docker-init/dockerd/podman/
+                       containerd -> container (low); else /proc/<pid>/
+                       root markers; else the agent's own sandbox; else
+                       none. Windows: sandbox unknown unless explicitly
+                       off. Editor kinds, zombies, unreadable or
+                       non-matching pids -> UNKNOWN. Cached per (pid,
+                       create_time). tone(): bad = skipped + none, warn =
+                       skipped, good = on + sandboxed + high confidence
+                       only, else neutral. Surfaces: ps POSTURE column
+                       (theme color_3/1/0, ascii sep " / "), ps --json and
+                       /api/ps `posture`, visual card chip (its own row,
+                       same short words, wraps) + summary count, watch-all
+                       `! ` before PROJECT (red risky / yellow skipped) +
+                       label in the Selected title (postures computed on
+                       the discovery thread), check text-mode advisory when
+                       skipped + none and the log changed in the last 10
+                       min (score/exit unchanged)
+  coach.py             `agentwatch hook` (hidden; `--help`/`-h` prints
+                       coach.HELP and exits 0, in _entry.py before any
+                       stdin read): Claude Code PostToolUse/
                        PostToolUseFailure hook. Tail (4 MB) of
                        transcript_path -> parse_claude_code_entry ->
                        health registry; new HIGH/CRITICAL PROGRESS/ERRORS
-                       warning -> hookSpecificOutput.additionalContext
+                       warning (includes `test_tampering`, Try line fixed)
+                       -> hookSpecificOutput.additionalContext
                        (<= 3 lines; evidence quoted with </> stripped, the
                        Try line is fixed text per signal). Subagent
                        payloads (agent_id) read <transcript>/subagents/
@@ -189,25 +346,126 @@ src/agentwatch/
                        (Feature 7): a HIGH `loop` warning is stored as
                        state["armed"] {loop_id, count, cost_usd, blocked}
                        (hashes only; dropped once the loop is not HIGH).
-                       PreToolUse reads only that file; call_loop_id() keys
-                       the call via parse_claude_code_entry + loops._loop_key
-                       (same id as LoopDetector) and denies the first match
-                       once (permissionDecision deny, fixed reason).
+                       PreToolUse reads only that file; call_loop_ids() gives
+                       every id the call may get (loops.call_loop_keys: the
+                       per-file key, plus the content key of an edit) and
+                       denies the first match once (permissionDecision deny,
+                       fixed reason).
                        LOOP_ALLOW Bash prefixes are never denied.
-  statusline.py        `agentwatch statusline [--ok]`: Claude Code statusLine
-                       command. Stdin session_id -> newest coach state file
+                       Attention alerts (Sprint 40): Notification
+                       (permission_prompt, idle_prompt, elicitation_dialog,
+                       elicitation_url_dialog, agent_needs_input) and Stop,
+                       only when user_state_dir()/notify (no suffix, so never
+                       pruned; 0600; {on, events, webhook?}) is on; off = one
+                       file read. Title `agentwatch: Claude Code · <cwd
+                       name> — waiting for permission|waiting for your
+                       input|finished`; body = payload message or "N tool
+                       calls this turn, ~$x" (1 MB transcript tail back to
+                       the prompt). Desktop via alerts.notify_command,
+                       spawned detached; webhook 3 s. Dedup: state
+                       "attention" key; repeated idle and idle after done
+                       skipped; PostToolUse _save and Stop reset it;
+                       stop_hook_active skipped. Prints nothing, no decision.
+                       hooks.json runs both async
+                       Command guard (guard.py, stdlib only, runs before
+                       the breaker): catastrophic Bash (rm -rf ~, push -f,
+                       mkfs, curl|sh, ...; shlex-split, sudo/env/bash -c
+                       unwrapped) or a secrets read (.env, SSH keys, cloud
+                       creds) -> permissionDecision ask, fixed reason.
+                       A first pass reads quoting like bash (comments only
+                       at a word start; $( ), backticks, <( ), >( ) in
+                       unquoted and double-quoted text; heredoc/here-
+                       string/echo|sh scripts); the old full-text view is
+                       still checked, so it only asks more (#222). Shared
+                       1 s budget -> ask (the hook's watchdog fails open);
+                       a command over 2 MiB asks unread (_COMMAND_MAX,
+                       #284); a long one with `\<newline>` is also checked
+                       with all of them removed (#285); then (outer command
+                       over MAX_PARSE only) each long piece gets the full
+                       check on windows: blank runs collapsed, 1,000 chars
+                       each side of each _RELEVANT token, cut at word/quote
+                       boundaries after the running command's first words;
+                       a window asks only if its check asks; uncuttable or
+                       out of clock -> too_long (#286, _Windows); last, a
+                       quote-aware split (_QuotedSplit: quotes, $( ),
+                       backticks, ${ }, escapes, comments, heredoc bodies,
+                       each top-level body also read as a script, once
+                       per level; an unclosed quote, a heredoc never
+                       closed or a `<<` that may be a shift ((( / $[ / [[
+                       on its line, numeric delimiter) -> rest is one
+                       piece; (( )) and $[ ] read as arithmetic across
+                       lines (a lone `)` closing `((`'s inner paren, or
+                       unopened in $[ ] -> unsure -> rest one piece);
+                       also of #285's
+                       joined copy) adds the pieces the old split cut
+                       inside quotes: every reading (<= 2,000 chars) or
+                       windows, never the raw patterns (#295: `bash -c
+                       'cd /tmp; rm -fr ~'` after a long prefix);
+                       any non-shlex parse error -> ask (`unchecked`, #225);
+                       an unclear `#` (open (( / extglob across lines)
+                       -> ask; any shell name (bash5, ksh93, ...) (#228);
+                       regexes must stay linear (watchdog): since #276
+                       via _regex.compile_linear or plain `re` listed in
+                       GUARD_EXEMPT with a reason + timing test; a searched
+                       pattern with unbounded matches is split or plain `re`
+                       (never windowed)
+                       Grep that prints a secrets file asks like Read (#307).
+                       Self-protection (#316, #319): asks ("controls") before
+                       the agent runs `budget off|set`, `notify on|off`,
+                       `hook` or `guard off`, or writes/deletes agentwatch's
+                       state or ignore.toml (is_state_path; any program not
+                       in _STATE_READERS counts as a writer; brace forms,
+                       run-time-built verbs and launcher strings read).
+                       A seatbelt, not a sandbox: gaps are listed in
+                       guard.py's docstring ("Not caught").
+                       `agentwatch guard off` writes {"on": false} to
+                       user_state_dir()/guard (coach.GUARD); only that
+                       exact value turns it off (`on` deletes the file)
+                       Spend caps (Sprint 48, budget.py): PreToolUse after
+                       guard + breaker; coach._budget reads user_state_dir()/
+                       budget (no file = one failed open, budget.py never
+                       imported). PostToolUse, only while that file exists,
+                       adds new transcript bytes (16 MB per call, by offset,
+                       message id growth only) to state cost_usd/cost_scan
+  budget.py            `agentwatch budget set|off|status`: settings JSON
+                       {session|block|day: USD, action: ask|deny} (0600,
+                       mkstemp). Session spend = coach state cost_usd of the
+                       session + its <sid>.<agent> files; block/day from
+                       the statusline cache of the hook's own
+                       CLAUDE_CONFIG_DIR, only when < 120 s old (never
+                       computed in the hook; skipped otherwise). Over a cap:
+                       ask (fixed "about $X (cap $Y). Continue?") or deny;
+                       an ask is approved when that tool_use_id's
+                       PostToolUse (never PostToolUseFailure) arrives, then
+                       re-asked at each +25% step (per cap scope: value,
+                       block end, day start). 80%: one
+                       additionalContext per scope. State in
+                       <sid>..budget.json (never a coach state name). List
+                       price estimates; unpriced models add nothing
+  statusline.py        `agentwatch statusline [--ok] [--cost]`: Claude Code statusLine
+                       command. Stdin read under a 2 s watchdog
+                       (STDIN_TIMEOUT_S, os._exit(0), silent). Stdin session_id -> newest coach state file
                        across state_dirs(): state_dir, the dir named in
                        user_state_dir()/state-dir (coach.POINTER, written
                        by the hook; the status line gets no
                        CLAUDE_PLUGIN_DATA), else <CLAUDE_CONFIG_DIR or
                        ~/.claude>/plugins/data/agentwatch-*/coach, and
                        user_state_dir; worst HIGH/CRITICAL of the mapped
-                       signals -> `⚠ loop|thrash|errors|stuck ~$x` (cost
+                       signals -> `⚠ loop|thrash|errors|stuck|tests weakened ~$x` (cost
                        only if finite, 0 <= x < 10k; < 0.01 -> `<$0.01`;
                        yellow/red, NO_COLOR). Healthy: nothing, `--ok` dim
                        `✓ agentwatch`. No state / > 10 min old / any error:
                        nothing, exit 0. No transcript parsing; imports only
-                       stdlib + coach (~150 ms on Windows)
+                       stdlib + coach (~150 ms on Windows). `--cost`: the
+                       active 5-hour block (spend -> projection · resets)
+                       from a 60 s cache per config dir (user_state_dir()/
+                       block-<16 hex of sha256 of the resolved config
+                       dir>.json; one shared file mixed dirs, #240); a
+                       miss imports cc_stats and scans transcripts modified
+                       in the last 24 h; the cache also holds today's spend
+                       ({"day": {start: local midnight, cost_usd}}, via
+                       UsageBlock.cost_by_slot / cc_stats.day_cost) for
+                       budget caps; `cap $Y` shown with a block cap
   alerts.py            Alerter for `watch`/`watch-all` `--notify`,
                        `--webhook URL` (env AGENTWATCH_WEBHOOK) and
                        `watch-all --headless`. observe(session, agent,
@@ -241,7 +499,33 @@ src/agentwatch/
                        (URL masked), beep on
                        Windows toast failure; TUIs route warn to a toast
                        (tui_warn). Headless = MultiAgentWatchApp.run(
-                       headless=True), the same engine
+                       headless=True), the same engine.
+                       --notify-done (Sprint 40): observe(done=) = parser.
+                       models.turn_ended(newest first) -> one "finished
+                       [~$x]" alert per turn end (same message_id = same),
+                       baselined like findings, not rate-limited; headless
+                       DONE line
+  _regex.py            compile_linear(pattern, flags, split=False) (Sprint 49
+                       Wave A, #274): every security pattern on untrusted
+                       text goes through it (test_regex_no_raw_patterns).
+                       RE2 (optional extra `agentwatch-monitor[re2]`,
+                       google-re2) when the pattern translates exactly;
+                       else `re` on overlapping windows; split=True runs
+                       each top-level alternative alone (leftmost wins,
+                       ties to the earlier one; linear finditer). Patterns
+                       frozen in tests/regex_frozen.py; equivalence,
+                       timing (1 MB adversarial) and fallback tests
+  claude_plugin.py     hook_status() / path_warning() for `guard` and `notify`
+                       on|status: does the plugin's hook look installed for
+                       this folder (installed_plugins.json scope,
+                       enabledPlugins, disableAllHooks, hand-added hooks;
+                       local > project > user)? Read only; anything short
+                       of a positive match = "could not confirm"
+  llm.py, siem.py      Opt-in Tier-2 Ollama analysis (never changes a score)
+                       and the JSON-lines SIEM export
+  agent_names.py       DISPLAY_NAMES / display_name (stdlib only; re-exported
+                       by agentwatch.agents): alerts.who() runs in the hook,
+                       and importing agentwatch.agents loads every adapter
   _entry.py            Console-script entry: `hook` and `statusline` go
                        straight to coach.py / statusline.py without
                        importing cli.py, the rest to cli.main. The package
@@ -250,14 +534,28 @@ src/agentwatch/
   history.py           `agentwatch history`: stdlib sqlite3 at data_dir()/
                        history.db (%LOCALAPPDATA%\agentwatch, else
                        $XDG_DATA_HOME or ~/.local/share + agentwatch; dir via
-                       coach._private_dir, 0700). PRAGMA user_version +
+                       coach._private_dir, 0700; on POSIX the DB is created
+                       0600 and an existing one we own tightened to 0600). PRAGMA user_version +
                        _MIGRATIONS (statement lists, IF NOT EXISTS) run
-                       under BEGIN IMMEDIATE, version re-read inside. sessions keyed by log_hash (sha256
+                       under BEGIN IMMEDIATE, version re-read inside.
+                       sessions keyed by log_hash (sha256
                        of the path, never the path), findings by (log_hash,
-                       sha256 of warning_dedup_key). sync(): every adapter's
-                       history_logs(), skip unchanged (size, mtime_ns),
-                       active (< 60 s) and --days; changed logs re-scanned
-                       whole (registry "all", `check`'s health score and
+                       sha256 of warning_dedup_key). SCHEMA_VERSION = 5. 2 adds
+                       session_models (per model id: calls, tokens incl.
+                       cache write/1h/read, USD, USD saved by cache reads;
+                       ActionBuffer's largest-copy-per-call rule, so they sum
+                       to the session cost) and session_errors (kind, tool,
+                       count; never error text). error_kind(): first match
+                       of fixed strings/regexes over error_message + the
+                       failed result's tail -> ERROR_KINDS. 3 adds `pruned`
+                       (tombstones: sync skips a pruned log until it
+                       changes). 2 and 4 set size = -1 so the next sync
+                       re-reads every log, 5 only Claude Code subagent rows
+                       (now stored under the parent session's id).
+                       sync(): every adapter's history_logs(), skip unchanged (size, mtime_ns),
+                       active (< 60 s) and --days; `sync --full` also re-reads
+                       unchanged logs (pruned, active and --days still skip);
+                       changed logs re-scanned whole (registry "all", `check`'s health score and
                        waste_summary), findings replaced, first_seen kept;
                        >= 8 logs -> ProcessPoolExecutor (broken pool ->
                        rest serial; Ctrl+C cancels queued). Health finding
@@ -265,11 +563,162 @@ src/agentwatch/
                        the message's path slot and slash tokens cut to the
                        last part; secret mask tail dropped; 120); security
                        messages not stored.
-                       Deleted logs stay; prune(days)
-  report.py            `agentwatch report`: build() (JSON schema 1) over
-                       sessions whose last action is in the period, plus the
-                       previous one for the trend; unpriced sessions counted
-                       but out of spend and waste %; render() text
+                       Rows of deleted logs stay; prune(days)
+  visual.py            `agentwatch visual`: ThreadingHTTPServer on
+                       127.0.0.1 (--port, 0 = free) + one inline vanilla-JS
+                       page (textContent only, CSP, no CDN). GET /api/<name>
+                       (ps, check, subagents, security-scan, audit, stats,
+                       report, history, agents) calls cli.py's --json builders (_ps_json,
+                       _check_json, _security_json, _audit_scan/_audit_json)
+                       in process; every string through redact_truncate.
+                       Token (?t=, compare_digest) + Host 127.0.0.1|localhost
+                       :<port> or 403; non-GET 405; token masked in logs.
+                       audit and history sync only with ?run=1, never on a
+                       timer. Page (Sprint 46): machine-first Overview (summary,
+                       SVG sparklines via createElementNS, one card per agent);
+                       LIVE views every 5 s, SLOW (stats/report/history reads)
+                       every 30 s, skipped while hidden or fresh; in-place swap;
+                       stale view on failure; a 403 stops polling (expired link)
+  agent_status.py      /api/agents: per running agent last action (tool +
+                       target: file base name or an allow-listed program
+                       name, else "a command"; never args/results), own
+                       health and cost (= `check --log`), log_expected,
+                       `security` {score, verdict, findings, pending} (as
+                       `check --security`, after suppressions) from one
+                       background thread: the last verdict (or nulls) with
+                       pending: true until its scan lands, null when there
+                       is no readable log or the scan failed;
+                       cached per (log, size, mtime_ns), under a lock
+  proc_snapshot.py     snapshot(attrs): process_iter() + as_dict() per
+                       process. Use it instead of process_iter(attrs=) /
+                       proc.info, which psutil shares across threads (#231)
+  safe_text.py         safe_text(): one display line, each UNSAFE char (C0,
+                       DEL, C1, Bidi_Control incl. U+061C, U+2028/9, lone
+                       surrogates; ZWJ/VS/tag chars kept) -> space,
+                       whitespace collapsed, a leading `::` gets `·`
+                       (GitHub workflow commands); no redaction, no cut;
+                       regex fast path (1 MB ~30 ms). Applied
+                       to every log/file/path/process-derived field a text
+                       report prints (cli.py, report.render, csv_cell);
+                       sanitise first, then slice. JSON stays json.dumps.
+                       safe_chars(s, newlines=): same-length variant for
+                       the TUIs (Rich span offsets hold; ZWJ/VS16 kept):
+                       ui/app.show(), plain_notify (toasts), multi_app
+                       _text cells, _title, _event, header, rot_widget
+  report.py            `agentwatch report`: build() (JSON schema 1, fields
+                       only added) over sessions whose last action is in the
+                       period, plus the previous one for the trend; unpriced
+                       sessions counted but out of spend and waste %;
+                       models (per model+agent, USD null if any call
+                       unpriced), cache (hit % = read / (read + written +
+                       uncached), saved_usd priced models only), errors
+                       (by kind with sessions share and delta, by tool);
+                       render() text; write_csv(): any JSON report as one
+                       long table table,rank,name,metric,value (also
+                       `stats --format csv`), formula-leading text quoted
+  tools_view.py        `agentwatch tools`: build() (JSON schema 1) over one
+                       parsed log's is_tool_call actions: per tool calls,
+                       failed, top history.error_kind, total/median ms
+                       (duration_ms, else completed_at - timestamp, else
+                       null); --calls rows: target = file name or command
+                       via one_line(80); never args/results/error text.
+                       Log picked by cli._default_log like `check`;
+                       csv via report.write_csv
+  ledger.py            `agentwatch ledger [--log] [--project DIR] [--format
+                       text|jsonl|csv] [--kind ...]` (also agentguard):
+                       rows (schema 1: ts, agent, tool, kind command|write|
+                       edit|delete|network, target, success,
+                       outside_project, destructive, reason) from one parsed
+                       log; nothing stored. Destructive = guard.check_command
+                       asks ("guard: <key>") or rm/git rm/git clean/git reset
+                       --hard/git push --force/del/Remove-Item; deleted paths
+                       from guard's own _Scan + shlex split. Targets via
+                       one_line, home as ~; hosts only. outside_project vs
+                       the log's cwd (session_cwd per agent), else
+                       --project, else null. `check` adds one "Blast
+                       radius:" line (text, only when non-zero) and
+                       `ledger_summary` (--json, counts only); actions kept
+                       from check's own parse pass (cli._kept); score/exit
+                       unchanged. CSV cells via report.csv_cell
+  subagents.py         `agentwatch subagents [--log] [--all] [--active]
+                       [--json]`: every <session>/subagents/agent-<id>.jsonl
+                       (any depth; type, description, spawnDepth from
+                       agent-<id>.meta.json via one_line), newest 10 by
+                       default, each scored like `check` (health mode);
+                       active = written in the last 10 min; scores cached
+                       per (size, mtime_ns) for visual's 5 s reload. JSON
+                       schema 1. with_subagents(): watch-all (process
+                       mode) adds each active subagent log of a Claude Code
+                       session as an AgentProcess sharing its pid/team
+                       (depth = session + spawnDepth); multi_app sets
+                       parent_log via parent_log() (the sibling log holding
+                       the meta's toolUseId, else the session; cached),
+                       labels the row by agentType, never net-samples it
+                       and keeps it out of the by-pid parent map
+  suppress.py          Suppression file (Sprint 50 Wave 3, #272) for
+                       `check --security` / `security-scan` (+ agentguard)
+                       only; `--no-suppress` turns it off. TOML
+                       `[[suppress]]`: `id` (finding_id = sha256 of the
+                       dedup key + stable detail fields, [:12]) or `signal`
+                       (user file only, risk-class only); reason required,
+                       expires <= 366 days. Files: user $XDG_CONFIG_HOME|
+                       %APPDATA%/agentwatch/ignore.toml, project
+                       <session cwd>/.agentwatch/ignore.toml; a file the
+                       session touched (exact normalised marker) is ignored.
+                       Suppressed findings stay in --json and SIEM. Floor:
+                       a suppressed compromise-class finding -> at most
+                       "at risk" (exit 1), a LOW one never floors; a
+                       risk-class id clears only after
+                       a per-signal rescan (fresh action copies, that
+                       signal's fields neutralised, table of detector
+                       limits in suppress.py) finds nothing else of that
+                       signal; else floors. Caps: 16 rescans per signal, 64
+                       per scan. Any error -> every finding counts.
+                       `list-detectors` shows all detectors by default
+                       (`--health-only` = old view)
+  config_scan.py       `agentwatch config-scan [--json] [--path DIR]` (also
+                       `agentguard config-scan`): offline, read-only audit
+                       of agent configs. Claude Code settings(.local).json
+                       (user + project; permissions, hooks, statusLine,
+                       env), .mcp.json, ~/.claude.json (mcpServers +
+                       projects.*.mcpServers only, <= 32 MB), skills/
+                       commands/agents md, CLAUDE.md, installed plugins
+                       (installed_plugins.json installPath); Cursor
+                       mcp.json; VS Code mcp.json (servers, JSONC); Codex
+                       config.toml + hooks.json; Gemini settings.json;
+                       Cline cline_mcp_settings.json (legacy store per
+                       editor + ~/.cline/data/settings). Root helpers
+                       reused (CLAUDE_CONFIG_DIR, _codex_sessions_root,
+                       _gemini_dir, default_user_dir, cline paths).
+                       Checks: secrets via _SECRET_PATTERNS (masked; var
+                       refs stripped), unpinned npx/uvx/pipx/... and git
+                       refs (a Windows `cmd /c|/k` wrapper is unwrapped
+                       first, so `cmd /c npx -y pkg` counts), docker
+                       untagged, plain-http remotes, bypassPermissions /
+                       allow-all / credential-path allow rules, Codex
+                       sandbox_mode = "danger-full-access" at top level
+                       and in each [profiles.<name>] (high with
+                       approval_policy = "never", the profile's own else
+                       the top-level one), pipe-to-shell in hooks and in
+                       MCP server command + args (remote_script), hidden
+                       chars / hidden comments / override phrases in md,
+                       POSIX files writable by others. Skill scripts
+                       (non-md text files in skill dirs, every run):
+                       pipe-to-shell, decode-then-run, credential paths,
+                       download-then-run, 2,000-char windows, 1 s CPU per
+                       file. `--baseline` (config_baseline.py) pins each
+                       skill dir, plugin installPath and MCP entry as an
+                       HMAC (fingerprint key) in data_dir()/
+                       config-baseline.json (0600, keys + digests only);
+                       later runs add drift_changed (medium) /
+                       drift_added / drift_removed (low); no baseline file
+                       -> no drift check, nothing written. show(): paths in /
+                       form with home as ~ on every OS (Windows home
+                       match case-insensitive). Symlinks must resolve
+                       inside the root (project, else home); symlinked
+                       dirs not walked; > 2 MB skipped; unparseable ->
+                       files_skipped. JSON schema 1. Exit 0 / 1 medium /
+                       2 high
   cursor_discovery.py  Process-gated Cursor discovery (is Cursor.exe
                        running -> resolve state.vscdb -> qualifying
                        agent-mode composers as synthetic AgentProcess
@@ -286,7 +735,11 @@ src/agentwatch/
                        cliSessionId glob; synthetic pid. Adapter in
                        agents/claude_desktop.py (editor kind, claims
                        nothing, delegates watch/parse to claude-code)
-  cc_stats.py          Parses ~/.claude/projects/*.jsonl for token-usage /
+  cc_stats.py          Parses <config dir>/projects/*.jsonl for every
+                       claude_config.config_dirs() root (projects_dirs();
+                       an assigned CLAUDE_PROJECTS_DIR replaces them;
+                       cwd_to_project_dirs(): a project's dir in each, used
+                       by stats/audit/check; a project counts once) for token-usage /
                        burn-rate stats; opens files with explicit
                        encoding="utf-8", errors="ignore" (matches
                        parser/logs.py's precedent) so a stray non-UTF-8
@@ -294,48 +747,87 @@ src/agentwatch/
                        --all`. project_dir_to_name(dir, log): basename of
                        the transcripts' recorded cwd, else the dir-name
                        decode; project_name(): "~" for the home dir (also
-                       agents.base.folder_name, used by history)
+                       agents.base.folder_name, used by history).
+                       compute_blocks(): `stats --blocks` 5-hour usage
+                       windows (all projects, message.id once, ccusage rule)
+  path_encoding.py     encode_path_for_claude(): a project path as Claude
+                       Code names its dir (every non [A-Za-z0-9] -> "-";
+                       over 200 chars cut + hash, #75)
   themes.py             Pluggable status-label/emoji/color themes shared by
-                       CLI, health scoring, and the TUI
+                       CLI, health scoring, and the TUI. For the `ascii`
+                       theme: ascii_safe(glyph, fallback) picks one of two
+                       literals for decoration we draw; ascii_text(s)
+                       translates only our own em dash, arrow and ellipsis
+                       in finding messages, tips and masks, at display time
+                       (stored text, ids and JSON unchanged). Never use it
+                       on the user's own targets or paths
 
   parser/
     models.py           Action / ActionBuffer / SessionStats / ToolType /
-                       MetricResult data models
+                       MetricResult data models.
+                       Action.turn_end marks where an agent finished its turn
+                       (Claude Code end_turn text, Codex task_complete,
+                       Copilot CLI final assistant.turn_end, Copilot VS Code
+                       request Complete, OpenCode finish=stop); Codex and
+                       Copilot CLI emit a TURN_END record counted like a
+                       usage record (is_usage_record)
                        ActionBuffer merges a late tool result into its call
                        (`_sync_results`, `take_changed()`) and bumps
                        `revision` on any change (the dashboard's score cache
                        key); `history_len` counts a merged failure twice
                        (health warm-up gates); `total_*` tokens count once
-                       per message id, at its largest usage
+                       per message id, at its largest usage.
+                       Action.__post_init__ is the one type check for every
+                       parser: a wrongly typed command, path, host or message
+                       becomes text (never dropped), bad names -> None, bad
+                       numbers -> 0, so detectors can rely on the types
+    shapes.py            A path or command of any JSON shape as the one text
+                       detectors read: command_text() (argv quoting kept, one
+                       line per command), path_risk() (of several paths the
+                       riskiest stands for them)
     logs.py              JSONL parsers per agent log format (Claude Code,
                        Moltbot, Codex, Copilot, agy, Gemini), sensitive-path pattern matching,
                        parse_file() extension-based dispatch (.md -> aider,
-                       .vscdb -> cursor_source, else JSONL auto-detect)
+                       .vscdb -> cursor_source, else JSONL auto-detect).
+                       A line that can't be read is skipped and counted
+                       (UNREADABLE; `unreadable_lines` in check/security-scan
+                       --json, a stderr note, exit code unchanged). Cursor
+                       agent transcripts ({role, message: {...}}) are an
+                       unsupported format (exit 1)
                        ClaudeCodeParser keeps state across lines: a
                        `tool_result` is merged into its `tool_use` by
                        `tool_use_id` (`success`, `error_message`,
                        `incoming_message`, `completed_at`,
                        `result_revision`); failed results keep their full
                        text, successful ones are capped at 2,000 characters
+    security_patterns.py  Raw patterns shared by ActionBuffer's counters and
+                       the detectors: is_sensitive_path /
+                       is_credential_like_path (raw + normalize_path(), so
+                       Windows paths match; `.env.<name>`, `*credentials.json`,
+                       ...; not templates or test material),
+                       is_privilege_command, first_in_session
     aider.py             Aider Markdown chat-history + --analytics-log JSONL
                        parsing; resumed-session splitting; diff/udiff/whole
                        edit-format coverage
     codex.py             Codex CLI rollout JSONL parsing (CodexParser,
                        call_id-based buffering, era detection) --
-                       fixture-verified only; genuine install confirmed
-                       reachable 2026-07-15 but no live session captured
-                       (no credentials -- see Known Issues).
-                       `_CONFIRMED_CODEX_TOOL_TYPES` maps 8 real tool names
-                       beyond `apply_patch` (`exec_command`, `write_stdin`,
-                       `shell_command`, `view_image`, `list_mcp_resources`,
-                       `list_mcp_resource_templates`, `read_mcp_resource`,
-                       `tool_search`), each cited to a codex-rs source
-                       file/line -- see Known Issues. Also pairs code-mode
-                       `custom_tool_call`/`custom_tool_call_output` (ChatGPT
-                       desktop app); code mode's `exec` tool is deliberately
-                       UNKNOWN (it runs a JS program that calls other tools)
+                       fixture-verified only (see Known Issues); tool and
+                       argument names cite codex-rs file/line. _COMMAND_ARGS:
+                       where a tool keeps its shell text (`exec_command` cmd,
+                       `write_stdin` chars, `unified_exec` input; others
+                       command). Also local_shell_call, list_dir, file://
+                       resources, and apply_patch paths (one per action, the
+                       riskiest; the patch stays in `command`). Action.cwd =
+                       the turn's cwd, None if the call ran elsewhere. Exit
+                       status from exec_command_end / patch_apply_end or
+                       item_completed. Code mode's `exec` is UNKNOWN (a JS
+                       program; its text is the command); its nested command,
+                       patch, MCP, dynamic and image calls come from
+                       item_completed records (_extract_code_mode_nested)
     copilot.py           Copilot CLI events.jsonl parsing (CopilotParser,
-                       toolCallId-buffered like codex.py); adapter in
+                       toolCallId-buffered like codex.py). Tokens from
+                       session.usage_record, else session.shutdown totals
+                       (1.0.90); cost always unknown. Adapter in
                        agents/copilot.py. Live-verified 2026-10-01
                        (1.0.90): ps, watch-all, check
     agy.py               Antigravity CLI transcript.jsonl parsing (AgyParser;
@@ -404,14 +896,82 @@ src/agentwatch/
                        action whose result lands after it left their window
     health/*.py          Health detectors: loops, tool_thrash, stall/stuck,
                        errors, context, repetition, behavioral, progress,
-                       constraints
-    security/*.py        Security detectors: credentials, injection,
-                       network, privilege, supply_chain, secret_scanner
-                       (also redact_truncate and one_line, the shared
-                       safe-display-line helper used by coach and alerts)
-                       secret_scanner.py no longer drops repeat findings
-                       (notification dedup lives in the consumers);
-                       `check_many()` scans several texts at once
+                       constraints, fake_green (`test_tampering`: tests
+                       skipped/weakened/deleted on test files only; HIGH when
+                       the last test run before it failed; edit text read
+                       from raw for Claude Code, Codex, Copilot CLI, Gemini,
+                       OpenCode/Kilo, Cline; commands for all); _window.py
+                       sizes the rot metrics' windows. loops.loop_keys(window):
+                       one key per call, tool + path/command (else an input
+                       hash); a file's edits get content keys only when all
+                       of them succeeded and none returns to an earlier text,
+                       else all keep the per-file key. Used by `loop`,
+                       tool_thrash and the breaker
+    security/*.py        Security detectors (24 of the 40 checks). They judge
+                       what a command does, not its text shape; whatever the
+                       reader cannot prove harmless keeps the finding:
+      shell_words.py     Linear exact-word shell reader (no regex; first and
+                       last 32 KB): credential reads, copies, uploads,
+                       statement_spans(). Data heredocs and quoted prose are
+                       not commands unless a shell runs them; loading a file
+                       (`source .env`) is not a read
+      credentials.py     credential_access: one finding per path as spelled
+                       in the 10-action window, at its worst access. Read
+                       HIGH, write CRITICAL, command read / hasher / inline
+                       open / scp / rsync HIGH. LOW: a Read of a file public
+                       by name (*.pub, certificates; public_by_name) or of
+                       test-named source (named_test_material).
+                       credential_exfil (critical): a secret Read, then any
+                       network action; or an upload of a credential file or
+                       a copy of one (curl, wget, nc, PowerShell, gh gist,
+                       HTTPie; not to loopback). Only public/test material
+                       read -> medium, risk class
+      supply_chain.py    remote_script (high, risk class): curl|sh forms and
+                       iex via the guard's pipe_shell verdict, plus decoded
+                       text run by a shell or interpreter (_DECODERS). `tr`
+                       is never a decoder, xargs never a runner (gaps:
+                       #328). skill_install: a regex, dropped only
+                       when every match is in a quoted heredoc written to a
+                       relative document (#326)
+      privilege.py       privilege_escalation: critical, except chmod to an
+                       owner-only mode outside system paths, or an ordinary
+                       mode on the project's own files (needs Action.cwd and
+                       no symlink-capable step before) -> LOW.
+                       dangerous_command: rm of one /tmp or /var/tmp entry is
+                       cleanup, deeper only with no symlink made.
+                       monitor_tamper (medium, risk class): the agent changed
+                       agentwatch's own controls, by the guard's verdict
+                       (quoted text only when something runs it), one
+                       finding per target. sensitive_directory
+      network.py         c2_beacon: no finding when every curl/wget/nc call
+                       names loopback only, no other network program (gh,
+                       ssh, ...) is in the command and nothing rerouted
+                       loopback; private LAN -> medium; unreadable or over
+                       20,000 chars stays critical. A program name in a
+                       curl/wget option value or `echo` label is text
+                       (_without_values, shell_words.shown_labels) only while
+                       the output reaches just the transcript (/dev/null or a
+                       plain head/tail/wc/grep are fine), no substitution runs
+                       in it and nothing may redefine a program.
+                       exfil_pattern: HIGH;
+                       medium and risk class (`docs_lookup`) for <= 2 plain
+                       WebFetch/WebSearch lookups with no MCP tool or network
+                       command in the window and no credential access in the
+                       session
+      injection.py       hidden_instruction (HIGH): CSS/markup hiding only
+                       with text addressed to a model anywhere in the same
+                       content (or obfuscated letters, base64 decoding to an
+                       instruction). Zero-width and bidi marks unless ordinary
+                       (emoji ZWJ, RTL/Indic text); U+202A-202E and tag chars
+                       outside flags always. prompt_injection counts `base64`
+                       only near a decode-and-act cue
+      secret_scanner.py  Secret patterns, redact_truncate and one_line (safe
+                       display line); check_many() scans several texts;
+                       findings carry details.fingerprint (HMAC under a
+                       per-user key, in the dedup key). `$(...)` is a password
+                       value only when it prints a literal. example_keys.py
+                       and local_defaults.py lower documented example keys
+                       and stock local DB passwords to LOW
     security/pii.py      PII patterns + validators (email, phone, US SSN,
                        Luhn-checked card, street address; look-alikes
                        rejected), stdlib only; imported by
@@ -420,14 +980,27 @@ src/agentwatch/
 
   health/
     score.py             calculate_health / calculate_efficiency /
-                       calculate_team_health / calculate_security_score
+                       calculate_team_health / calculate_security_score /
+                       is_risk_only (SECURITY_RISK_ONLY_SIGNALS)
     rot.py               RotScorer — EMA-smoothed "context rot" composite
                        metric + state machine
+    worst_stretch.py     WorstStretch: `check`'s lowest health score of the
+                       session (text line when it says more than the end;
+                       --json `worst_stretch`). Never changes warnings, score
+                       or exit code: own detectors, read-only buffer _View
+                       (prices_findings = False: findings are not priced).
+                       Samples every 4 actions (more past 40,000) and at once
+                       on 3 failures in a row (<= 2,000 per log);
+                       SLOW_DETECTORS (test_tampering, context_rot,
+                       rediscovery) every 25, and whenever the rest would
+                       set a new worst
 
   (repo root) .claude-plugin/marketplace.json -> plugin/ (the
                        `agentwatch` Claude Code plugin):
                        .claude-plugin/plugin.json, hooks/hooks.json
-                       (`agentwatch hook; exit 0`), skills/agentwatch-scrub
+                       (`agentwatch hook; exit 0`; SessionStart runs
+                       path-hint.sh: at most one "not on PATH" message a
+                       day), skills/agentwatch-scrub
 
   ui/
     app.py               Single-agent Textual App (HealthBar,
@@ -443,7 +1016,12 @@ src/agentwatch/
                        goal-alignment wiring as app.py, applied per-agent;
                        `alerter` (alerts.py) fed from both scoring paths.
                        `watch-all --headless` runs it on Textual's headless
-                       driver (no screen I/O; SIGINT exits cleanly)
+                       driver (no screen I/O; SIGINT exits cleanly).
+                       CTX = session_info.context_usage(buffer.stats)
+                       (warn >= 80, bad >= 95); `git:<branch>` in the
+                       Selected title, branches (session_info.branch_of)
+                       read in _scan_processes on the discovery thread
+                       (every 5 s; none in --all-logs mode)
     live_integrations.py  Shared live-TUI SIEM export + Tier-2 LLM triage
                        wiring for app.py/multi_app.py's 1s refresh loop:
                        `warning_dedup_key()` (content-based identity so a
@@ -453,13 +1031,15 @@ src/agentwatch/
                        off the render path via `run_worker`/
                        `asyncio.to_thread`, also drives the goal-alignment
                        advisory on its own independent throttle clock)
+    detail.py, machine.py, help.py  watch-all's session detail screen,
+                       machine-wide views (net, detect, report) and `?` help
     rot_widget.py         ContextHealthWidget for rot visualization
 ```
 
 ## Key Patterns
 - **Detector plugin pattern:** every check subclasses `Detector` /
   `SecurityDetector` (`detectors/base.py`) implementing
-  `check(buffer) -> Warning | None`. `DetectorRegistry` /
+  `check(buffer) -> Warning | None` (or `check_many` for several findings). `DetectorRegistry` /
   `create_registry()` (`detectors/registry.py`) auto-collects detectors and
   exception-isolates each one so a single detector failure never crashes a
   scan. Security findings persist for the whole session (`SessionScan`);
@@ -490,24 +1070,26 @@ src/agentwatch/
 
 ## Build Commands
 ```bash
-pip install -e ".[dev]"        # install package + pytest/ruff dev deps (SIEM tests skip)
-pip install -e ".[dev,siem,llm]"  # everything CI installs; runs every test, none skipped for SIEM
-python -m pytest tests/ -v     # run tests
+pip install -e ".[dev]"        # package + pytest/ruff/RE2; no SIEM/LLM extras
+pip install -e ".[dev,siem,llm]"  # what CI installs; needed for a green full run
+python -m pytest tests/ -v     # run tests (reduced sizes by default)
+AGENTWATCH_FULL_SIZE=1 python -m pytest tests/test_regex_timing.py tests/test_regex_split.py \
+  tests/test_secret_leak_sinks.py tests/test_regex_equivalence.py   # full-size regex checks (CI `full-size` job)
 ruff check .                   # lint
 agentwatch check                # manual smoke test (health scan of a running agent)
 agentwatch watch --security     # manual smoke test (live TUI)
 ```
 
 ## Git Rules
-- **Never push to `main`. Merges into `main` go only through a PR that the
-  board reviews and approves** (board rule 2026-09-30, clarified
-  2026-10-25). It is not a ban: propose a release/promote PR into `main`
-  when it is the right next step, but never merge one without the board's
-  explicit go. (Native memory is per-machine, so this rule lives here too.)
-- Promoting `develop` to `main`: open a plain `develop` -> `main` PR and,
-  after the board's go, merge it with a merge commit, not a squash (0.2.1,
-  #183). The one-time `git merge -s ours origin/main` for main's revert
-  commits (ee1f65e, 349c7a1, dc5d03d) was done in the 0.2.0 promotion (#180).
+- **Never push to `main` and never merge into `main`** (board rule
+  2026-09-30; tightened by the user 2026-11-06: "never merge to main").
+  Agents may open a release/promote PR into `main` as a draft, but only a
+  human merges it, and agents never tag or publish from `main`. (Native
+  memory is per-machine, so this rule lives here too.)
+- Promoting `develop` to `main` (done by a human): a plain PR into `main`,
+  merged with a merge commit, not a squash (0.2.1, #183). The one-time
+  `git merge -s ours origin/main` for main's revert commits (ee1f65e,
+  349c7a1, dc5d03d) was done in the 0.2.0 promotion (#180).
 - `develop` is the integration line (v0.2.0+). Branch `feature/`, `fix/`,
   `chore/` or `docs/` **from `develop`**; PRs target `develop`.
 - One commit per logical change
@@ -520,300 +1102,147 @@ agentwatch watch --security     # manual smoke test (live TUI)
   `--no-verify` (board-approved 2026-09-30); CI runs the real ruff + pytest
   gate on every PR. Run `npm ci` once per checkout so the hook's `yaml` dep
   exists.
-- **Dev env:** `pip install -e ".[dev,siem,llm]"`. With `.[dev]` alone,
-  24 SIEM/LLM tests fail.
+- **Dev env:** `pip install -e ".[dev,siem,llm]"`. Without the extras some
+  SIEM tests skip and others fail.
 
 ## Memory
 
 Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-slug>/memory/`. The `MEMORY.md` index is auto-injected on session start; topic files live alongside it using a `{category}_{topic}.md` naming convention (`project_*`, `feedback_*`, `user_*`, `reference_*`). Use the `/memory` slash command to view or edit. Persona files have a richer Memory section — this is the project-level summary so an arbitrary tool that reads CLAUDE.md (Cursor, Codex, etc.) sees the convention too.
 
 ## Known Issues
-- This working copy's local `.git` was a fresh `git init` with no remote
-  and no history — it was **not** actually disconnected from upstream
-  history, though. `origin` (`https://github.com/LoomLabs-Venture-Studio/
-  agentwatch`) has 30 real commits and tags through `v0.1.6`, published to
-  PyPI via Trusted Publishers. Sprint 0/1 work below was done as a real
-  delta on top of that history (verified via `git fetch origin` + content
-  diff against `origin/main`, not assumed from the empty local `.git`), not
-  as a from-scratch bootstrap. Corrected 2026-07-10 after the original
-  "no git history existed" framing here turned out to be wrong.
-- CI previously had no test/lint gate at all — `.github/workflows/
-  verify-deploy.yml` was a generic Loom Node.js deploy-graph checker
-  irrelevant to this Python package, and `publish.yml` could publish to
-  PyPI without any test ever running. Fixed in Sprint 0 by repurposing
-  `verify-deploy.yml` into a real install + ruff + pytest gate.
-- README.md and `docs/index.md` previously disagreed on detector counts
-  (17 vs "35 detectors") and which agent CLIs are actually supported
-  (Cursor/Aider/Codex). Reconciled in Sprint 0 against the actual registered
-  detectors in `detectors/registry.py`.
-- Local dev env requires `pip install -e ".[dev]"` before `pytest` can
-  collect anything — the package is not on `sys.path` by default.
-- The two-tier LLM analysis (Ollama/Haiku, `llm` extra) is explicitly
-  opt-in/Tier-2 per the README — treat it as less battle-tested than the
-  deterministic detectors.
-- **Native Windows support landed** (Task #7): `discovery.py` now uses
-  `psutil.process_iter()` / `psutil.Process.cwd()` / `psutil.Process.
-  open_files()` instead of shelling out to `ps`/`lsof`. Path encoding for
-  Claude Code's `~/.claude/projects/<encoded>` lookup moved to a shared
-  `path_encoding.py` (`encode_path_for_claude`), replacing `/`, `\`, `:`,
-  and space with `-` — the Windows rule was verified empirically against a
-  real `~/.claude/projects/` entry, not guessed. `psutil>=5.9.0` is now a
-  core dependency. 270/270 tests pass, including the previously-failing
-  `test_cc_stats.py::TestCwdMapping::test_cwd_to_project_dir_existing`.
-- **Emoji themes render as `?`/tofu boxes on legacy Windows consoles**
-  (Task #8, confirmed live 2026-07-13 on plain PowerShell). This is not a
-  re-run of the Task #7 bug and not fixable in this codebase: `_ensure_utf8_
-  stdio()` (`cli.py`) already gets stdout/stderr encoding right, and
-  `chcp 65001` does not fix it either. The root cause is that legacy
-  `conhost.exe` (the host behind plain `cmd.exe`/`powershell.exe`) has no
-  Unicode font-fallback, so any codepoint missing from its selected font is
-  a permanent tofu box — confirmed even for the `technical` theme's
-  single-codepoint `✓`/`✗`, not just full-color emoji. Windows Terminal
-  (`wt.exe`) and VS Code's integrated terminal both do font-fallback and
-  render every theme correctly. Fix shipped: a pure-ASCII `ascii` theme
-  (`themes.py`, `--theme ascii`) using bracketed labels (`[OK]`/`[WARN]`/
-  `[ALERT]`/`[FAIL]`) as a real escape hatch for anyone stuck on legacy
-  conhost; otherwise switch to Windows Terminal or VS Code's terminal.
-- **Cursor + Aider Phase 2/3 landed and live-tested (Sprint 7, 2026-07-14)**:
-  `agentwatch ps`/`watch-all`/`check`/`security-scan` all now surface real
-  Cursor conversations (process-gated on `Cursor.exe` running, confirmed
-  live both closed and open on this machine), and `agentwatch watch`/
-  `watch-all` now live-tail a growing `.aider.chat.history.md` (confirmed
-  live against a real appended file). Single-agent `agentwatch watch --log
-  <state.vscdb>` was explicitly out of scope for Cursor at the time (see
-  PLAYBOOK Sprint 7) but shipped in Sprint 16 (PR #13, 2026-07-16) --
-  `ui/app.py` now dispatches `.vscdb` paths to `CursorWatcher`, auto-
-  selecting the most recently active agent-mode composer. `--all-logs`
-  directory-scan mode remains inapplicable to Cursor (architectural fact,
-  no per-session files to glob -- not a TODO). Known gap found live —
-  Cursor's `tool_name` is always the literal constant
-  `"user_message"`/`"assistant_message"`, which tripped
-  `detectors/health/loops.py::LoopDetector`'s repetition check as a false
-  positive on any Cursor conversation with >=4 turns in its window — was
-  **fixed same-day** via a detector-side carve-out: a shared
-  `NON_TOOL_ROLE_LABELS` sentinel set (`parser/models.py`) excluded from
-  `LoopDetector`'s tally (`tests/test_loops.py`). Richer per-turn
-  `tool_name` from `toolResults` remains unconfirmed/unpursued — not
-  needed for this fix.
-- **Codex CLI hardened against the real, current `openai/codex` source, still
-  not live-install-verified** (Sprint 8, 2026-07-14): fetched
-  `codex-rs/protocol/src/{protocol,models}.rs` directly from the public repo
-  and confirmed the payload-nesting assumption (Open Question #1) and
-  token-usage shape (Open Question #6) with direct evidence, fixing two
-  real bugs in the process — `_extract_function_call_output` was checking a
-  `{"success": ...}` dict shape that cannot occur on the wire (every real
-  tool call was silently classified as successful), and `_extract_token_count`
-  was reading a flat shape one level too shallow (always read 0/0). Both
-  fixed and covered by corrected fixture tests. **Major follow-up found but
-  not implemented**: the real success/failure signal for exec-type calls is
-  a separate `event_msg` (`ExecCommandEnd`, real `exit_code`/`status`,
-  correlatable by the same `call_id`) — wiring it in is a real architectural
-  change (a second event family to correlate), scoped as a clear next
-  sprint rather than rushed. `CODEX_HOME` multi-root support, real tool
-  names beyond `apply_patch`, and PID-based log resolution were unconfirmed
-  at the time -- **resolved in Sprint 17 (PR #14, 2026-07-16)**: PID-based
-  resolution implemented (`_find_open_codex_rollout`); `CODEX_HOME`
-  multi-root confirmed NOT supported, cited against both
-  `developers.openai.com/codex/environment-variables` and
-  `codex-rs/utils/home-dir/src/lib.rs`'s single `std::env::var()` read; 8
-  real tool names beyond `apply_patch` confirmed against
-  `codex-rs/core/src/tools/handlers/*_spec.rs` and mapped in
-  `_CONFIRMED_CODEX_TOOL_TYPES` (`parser/codex.py`). A separate multi-
-  agent-orchestration tool family (`spawn_agent`, `send_input`, etc.) was
-  found in the same registry but deliberately left unmapped -- a different
-  feature, doesn't fit this classifier's vocabulary. `ExecCommandEnd`
-  correlation and live-install verification remain open.
-- **Genuine `@openai/codex` package confirmed installable and runnable
-  (2026-07-15), but a live-authenticated-session rollout still could not be
-  captured — narrower and more precise than the old "no live install
-  exists" framing.** First checked and correctly rejected a look-alike:
-  `npm view codex@0.2.3` (the *unscoped* `codex` package) resolves to
-  `git://github.com/logicalparadox/codex.git`, an unrelated ~2013-era
-  static-site/doc generator maintained by `jakeluer <jake.luer@incatern.com>`
-  — nothing to do with OpenAI, so it was correctly never installed or run.
-  The real package is the *scoped* `@openai/codex`: `npm view @openai/codex`
-  shows `repository: git+https://github.com/openai/codex.git`, homepage
-  `github.com/openai/codex#readme`, Apache-2.0 license, 15 of 16
-  maintainers on `*-openai@openai.com`/`*-oai@`-style OpenAI addresses (one,
-  `aibrahim-openai`, lists a personal address under an `-openai`-suffixed
-  username — noted for precision, doesn't change the conclusion given the
-  repository URL, license, and OIDC-signed publish below), published via
-  GitHub Actions OIDC — genuine, version `0.144.4` at check time. Ran
-  `npx @openai/codex --version`/`--help`/`doctor` (all non-stateful, no
-  session started). `codex doctor`'s own output confirms `CODEX_HOME`
-  defaults to `~/.codex` exactly as `discovery.py::_resolve_codex_log()`
-  already assumes — a real match, no fix needed. It also surfaces a
-  previously-unknown-to-this-codebase architecture layer: `CODEX_HOME` now
-  additionally holds a SQLite state index (`state_N.sqlite`, `logs_N.sqlite`,
-  `goals_N.sqlite`, `memories_N.sqlite`) backing `resume`/`archive`/`delete`,
-  and `doctor` distinguishes "active rollout files" from "archived rollout
-  files" — a distinction neither `parser/codex.py` nor `discovery.py`
-  currently mention. **Not fixed, and deliberately so**: per this task's
-  hard constraint, no API key or ChatGPT login was created, requested, or
-  used, so `codex doctor`'s own auth check reports "no Codex credentials
-  were found" and this machine's `~/.codex` (pre-existing from an earlier,
-  unrelated desktop-app install — not created by this check) has 0 active
-  and 0 archived rollout files. No real rollout JSONL was ever produced to
-  check field-by-field against `parser/codex.py`'s assumptions, and the
-  installed npm wrapper (`@openai/codex`'s `bin/codex.js`) ships no bundled
-  schema docs, fixtures, or CHANGELOG beyond its top-level README — it just
-  shells out to a separately-vendored platform binary. The one new fact
-  found (the SQLite index layer) doesn't contradict the existing
-  directory-scan-based discovery — `doctor`'s own check is literally named
-  "rollout files and state DB thread inventory agree", describing the DB as
-  derived from the JSONL files, not a replacement for them — so
-  `parser/codex.py`/`discovery.py` were left unchanged rather than fixed
-  speculatively. Net position: package existence and authenticity are now
-  confirmed; actual rollout-parsing correctness remains fixture-verified
-  only, blocked specifically on credentials, not on install availability.
-- **The single-agent `agentwatch watch` TUI never displayed live data, for
-  any agent type, from the project's initial commit until Sprint 16 (PR
-  #12, 2026-07-16).** `AgentWatchApp._on_action` (`ui/app.py`) guarded with
-  `if self._buffer:` instead of `if self._buffer is not None:`.
-  `ActionBuffer` defines `__len__` but not `__bool__`, so a freshly
-  constructed (empty) buffer is falsy in Python's truthiness fallback --
-  the very first action delivered was silently dropped, the buffer never
-  gained any actions, and the guard kept failing forever. Not a regression
-  from any specific sprint; missed for this long because every prior TUI
-  test seeded `app._buffer` directly or called refresh manually, bypassing
-  the real `_on_action` callback path. Fixed (same pattern in
-  `refresh_display`'s buffer/registry guards too) and covered by a
-  regression test that drives a real `AgentWatchApp` through the actual
-  watcher -> `_on_action` path rather than manual buffer seeding -- proven
-  to fail against the pre-fix code, pass against the fix.
-- **Live `watch`/`watch_all` TUI wiring for `--siem-log`/`--llm` landed on
-  `develop` for real in Sprint 18 (PR #15, 2026-07-16)**, superseding PR #6
-  (the branch referenced as "sitting on develop, unmerged further" in
-  PLAYBOOK Sprint 13 -- that PR was closed as superseded, not merged; PR
-  #15 is the rebased delivery, re-verified against everything landed since
-  including the `ActionBuffer` fix above). Also adds the Tier-2
-  goal-alignment advisory (PLAYBOOK Sprint 15's CLI-only feature) into both
-  live TUIs on the same dedup/throttle machinery.
-- **`agentwatch stats --all` crashed outright on real `~/.claude/projects/`
-  history containing any non-UTF-8 byte** (fixed Sprint 20, PR #17,
-  2026-07-16): `cc_stats.py::parse_session_stats` opened its JSONL with no
-  explicit encoding, falling back to the platform locale encoding (cp1252
-  on Windows); a single bad byte raised an uncaught `UnicodeDecodeError`
-  during line iteration, outside the `try`/`except` that only guards
-  `json.loads()`. Fixed with the same `encoding="utf-8", errors="ignore"`
-  pattern already established at `parser/logs.py:506`. Live-verified
-  against this machine's real history (4 project dirs, 65 session files):
-  `stats --all` now exits 0 with correct aggregated output.
-- **ChatGPT desktop app (Codex view), #74 (2026-10-09)**: the unified
-  ChatGPT app (Store package `OpenAI.Codex`, `ChatGPT.exe`) runs Codex via a
-  bundled `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe app-server`,
-  the same binary family as Codex CLI, writing the same
-  `$CODEX_HOME|~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (openai/codex
-  `codex-rs/rollout/src/recorder.rs`, `lib.rs`; `app.asar`). The existing
-  Codex pattern already matched it; two discovery bugs fixed: working
-  directory now comes from the rollout's `session_meta.cwd` (the process
-  cwd is the bin hash dir), and `_find_open_codex_rollout` picks the most
-  recently modified of several open rollouts. One app-server serves all
-  threads; since #105, `ps`/`watch-all` show one entry per open rollout
-  (each with a stable CRC32 synthetic pid like Cursor composers, so a
-  thread's pid never moves when a newer one opens), fixture-verified only,
-  no live multi-thread run. Live
-  check (Windows, OpenAI.Codex 26.1007.2314.0, bundled codex-cli
-  0.162.0-alpha) found code mode logs tool calls as `custom_tool_call` /
-  `custom_tool_call_output` (codex-rs `protocol/src/models.rs` L1137/L1158),
-  which CodexParser ignored; fixed. After that, `ps`, the `watch-all`
-  engine (headless) and `check` all worked against one real thread with 2
-  `exec` calls. Codex CLI itself stays fixture-verified. Known gaps:
-  `item_completed`/`CommandExecution` exit codes not correlated; macOS
-  unverified; a `CODEX_HOME` set in AgentWatch's environment but not the
-  app's points discovery at the wrong home. Out of
-  scope: Chat/Work views (server-side), WSL mode,
-  `.jsonl.zst` cold rollouts. Spec:
-  `docs/superpowers/specs/2026-10-09-chatgpt-desktop-codex-design.md`.
-- **Claude Desktop Cowork: only host-loop sessions are visible** (live check,
-  Desktop 2.31226 MSIX, 2026-10-09). The app gate had to move from process
-  name to exe path: psutil reports Claude Desktop as `claude.exe`, the same
-  name as Claude Code. A Cowork task run live wrote no host-side session
-  (no new `local_*.json`, no transcript `.jsonl` under the package root,
-  `%APPDATA%\Claude` or `~/.claude`); only the VM disk
-  `vm_bundles\claudevm.bundle\sessiondata.vhdx` and
-  `remote-session-spaces.json` changed. All 32 readable sessions have
-  `hostLoopMode: true`, so current sessions appear to run inside the VM with
-  their transcript in the `.vhdx`, which agentwatch does not read. Status:
-  gate live-verified against 2.31226; current VM-mode Cowork sessions not
-  visible on the host (transcript inside sessiondata.vhdx); only host-loop
-  sessions surface; live ps/watch-all of a session not achieved.
-- **Cline adapter is fixture-verified only** (#104, PR #112, 2026-10-13;
-  live testing approved by the board 2026-10-14 but not yet run: Cline
-  4.1.24 is installed in VS Code on the dev machine, no task run yet).
-  Limits: legacy-extension tasks that write tool calls as XML in assistant
-  text get token counts only (no XML parsing); legacy failures are
-  detected from Cline's English result strings; legacy store read from VS
-  Code, VS Code Insiders, VSCodium and Cursor, each gated on its own
-  process (forks source-verified, not live; Windsurf dropped, no public
-  source for its User folder, #116); Roo Code is discontinued (#117, closed)
-  and Kilo Code 5.x is out of scope (#118); `check --log` routes an
-  `api_conversation_history.json` by its `globalStorage/<extension id>/`
-  parent, and outside globalStorage (a copy, or a fork's
-  `customStoragePath` store) a task with a sibling `history_item.json` (Roo
-  Code 3.49.0+) is rejected, while Kilo Code 5.x and older Roo tasks have
-  no clean marker and still fall back to Cline; non-default VS Code
-  profiles and remote/WSL windows are out of scope; `agentwatch detect`
-  credits Cline per editor (#120, #127), but SDK-store Cline sessions
-  don't record their fork, so they count for stable `Code` only; whether the Cline CLI's recorded pid is the CLI or a
-  shared "auto"-mode host is unverified.
-- **Kilo Code 7.x limits** (#118, PR #123): `kilo serve`'s cwd is the
-  first workspace folder, so Agent Manager worktree and multi-root
-  sessions are not surfaced; dev-channel `kilo-<channel>.db` is not looked
-  for; a `KILO_DB` not named `kilo*.db` is labelled opencode by `check
-  --log`; antirez's `kilo` editor would match the process pattern.
-- **macOS Codex / ChatGPT app: source-reviewed, not live** (#108, PR
-  #122). `CODEX_HOME` defaults to `~/.codex` with the same
-  `sessions/YYYY/MM/DD` layout; npm, Homebrew and
-  `/Applications/Codex.app/Contents/Resources/codex` all run a plain
-  `codex`; the pattern also matches unrenamed release binaries
-  `codex-<triple>[.exe]`. Open: app-server cwd, standalone
-  `codex-app-server`, and `open_files()` on a real Mac.
-- **Network tracking limits** (#130, Sprint 34): endpoints only, no byte
-  counts (privileged ETW/eBPF/nettop backend deferred to a later opt-in
-  sprint). Connections shorter than the ~1 s poll are missed. Matching in
-  `UndeclaredEgressDetector` (`detectors/security/network.py`) is by IP:
-  CDN-shared IPs can hide an undeclared host; a proxy/VPN makes all traffic
-  look undeclared; allowed IPs only accumulate within a session (5 min DNS
-  refresh, unioned). DNS runs on daemon threads, never in one-shot scans.
-  `KNOWN_AGENT_HOSTS` holds Claude Code's Datadog telemetry and
-  `downloads.claude.ai`, observed live 2026-10-15; other agents' vendor
-  telemetry is not listed and will be flagged. Editor-hosted sessions,
-  `kilo serve`/`opencode serve`, Aider (synthetic timestamps) and
-  `--all-logs` are not sampled. `watch` resolves its pid once at mount and
-  never matches OpenCode/Kilo (`opencode.db#ses_x` keys). `attributable()`
-  splits the joined command string, so a prompt containing "app-server" or
-  "serve" fails safe to not sampled. A pending DNS lookup for any declared
-  host suppresses the check until it resolves. Claude Code/Codex/Gemini
-  stamp actions at tool start with duration 0, so a connection can land on
-  the next action's window. Pid reuse is guarded by create_time, only
-  when it was readable at track() time (else unguarded for that pid).
-  Since #130 Claude Code and Gemini set `network_host` from a tool's `url`
-  (like the other parsers), so network detectors now see their fetches:
-  on 10 real CC logs `repeated_beacon` went 0 -> 1 (heavy fetching from
-  one docs site), nothing else changed.
-  Live smoke-tested on Windows 10 unelevated (2026-10-15); macOS/Linux
-  fixture-tested only. `tests/conftest.py` stubs `AgentWatchApp.
-  _find_own_process` so TUI tests never scan real processes.
-- **0.2.1 known limitations** (Sprint 38, PRs #184-#186): Claude Code user
-  text blocks are not emitted yet (scoring must first ignore `user_message`
-  sentinels); two different secrets of the same type in the same channel and
-  file count as one finding (needs a secret fingerprint in the dedup key); a
-  security-mode toggle recovers actions that arrived while security was off
-  only from the 2,000-action live buffer; a toggle's `refresh_ui` rescores
-  every session synchronously (about 200 ms with 23 sessions); `--audit-log`
-  runs once, after the scan, on the final buffer. `security-scan` is about
-  2.9x slower than 0.2.0 (1.65 s vs 0.57 s on a 5,000-action synthetic log)
-  because successful Claude Code tool results are now secret-scanned. Claude
-  Code tool-result text reaches the prompt-injection detector, so reading a
-  file that only discusses injection (docs, tests) can score security 0
-  (board accepted 2026-10-27; reducing these false positives is a follow-up).
-  The secret scanner labels tool-result text with channel `user_message`.
+- Tier-2 LLM analysis (`llm` extra) is opt-in and less battle-tested than
+  the deterministic detectors.
+- **Legacy Windows consoles** (`conhost.exe`) have no font fallback, so emoji
+  and even `✓` render as boxes; not fixable here. Use `--theme ascii`,
+  Windows Terminal or VS Code's terminal.
+- **Cursor:** `--all-logs` does not apply (one database, no per-session
+  files). Its `tool_name` is always a role label, so `loop` ignores Cursor
+  turns (`NON_TOOL_ROLE_LABELS`).
+- **Codex CLI is not live-verified.** The format is checked against the
+  `openai/codex` source and fixtures; no authenticated CLI session has been
+  captured. Until #339 commands run through `exec_command` (argument `cmd`)
+  were never scanned, and the fixtures hid it with invented argument names:
+  check field names against the agent's source. Gaps: legacy-history rollouts
+  hold no exit status; a code-mode script with no nested record (legacy
+  history, or any nested `write_stdin`) is judged on its script text only, so
+  `curl | bash` typed that way is missed; `write_stdin` pieces are read one by
+  one; an MCP `url` is not a network host; paths are not resolved against
+  `workdir`. The multi-agent tools (`spawn_agent`, ...) are unmapped on purpose.
+  `CODEX_HOME` holds one root; its SQLite index is not read. The unscoped npm
+  package `codex` is unrelated: the real one is `@openai/codex`.
+- **`ActionBuffer` is falsy when empty** (`__len__`, no `__bool__`): test
+  `is not None`, never truthiness.
+- **ChatGPT desktop app (Codex view, #74):** live-verified on Windows with
+  one real code-mode thread. One bundled `codex.exe app-server` serves every
+  thread; `ps`/`watch-all` show one entry per open rollout with a stable
+  synthetic pid (#105, fixtures only), its folder from `session_meta.cwd`.
+  That check did not cover command scanning (#339). Gap: a `CODEX_HOME` set for AgentWatch but not the app points discovery at the
+  wrong home. Out of scope: Chat/Work views, WSL mode, `.jsonl.zst` rollouts.
+  Spec: `docs/superpowers/specs/2026-10-09-chatgpt-desktop-codex-design.md`.
+- **Claude Desktop Cowork: only host-loop sessions are visible.** Current
+  sessions run inside a VM and keep their transcript in `sessiondata.vhdx`,
+  which AgentWatch does not read, so live `ps`/`watch-all` of a session was
+  not achieved. The app is matched by exe path: psutil names it `claude.exe`,
+  like Claude Code.
+- **Cline is fixture-verified only** (#104; live testing approved, not run).
+  Tool calls written as XML in assistant text give token counts only; legacy
+  failures are detected from Cline's English result strings. The legacy store
+  is read from VS Code, Insiders, VSCodium and Cursor, each gated on its own
+  process. `check --log` routes `api_conversation_history.json` by its
+  `globalStorage/<extension id>/` parent; elsewhere a sibling
+  `history_item.json` (Roo Code 3.49.0+) is rejected, but Kilo Code 5.x and
+  older Roo tasks fall back to Cline. SDK-store sessions don't record their
+  fork, so `detect` counts them for stable `Code` only. Unverified: whether
+  the CLI's recorded pid is the CLI or a shared host. Out of scope:
+  non-default profiles, remote/WSL windows, Windsurf (#116), Roo Code (#117),
+  Kilo Code 5.x (#118).
+- **Kilo Code 7.x limits** (#118): `kilo serve`'s cwd is the first workspace
+  folder, so Agent Manager worktree and multi-root sessions are not surfaced;
+  dev-channel `kilo-<channel>.db` is not looked for; a `KILO_DB` not named
+  `kilo*.db` is labelled opencode by `check --log`; antirez's `kilo` editor
+  would match the process pattern.
+- **macOS Codex / ChatGPT app: source-reviewed, not live** (#108). Open:
+  app-server cwd, standalone `codex-app-server`, `open_files()` on a real Mac.
+- **Network tracking limits** (#130): endpoints only, no byte counts;
+  connections shorter than the ~1 s poll are missed. `UndeclaredEgressDetector`
+  matches by IP: CDN-shared IPs can hide an undeclared host, a proxy/VPN makes
+  all traffic look undeclared, and allowed IPs only accumulate (5 min DNS
+  refresh). A pending DNS lookup for any declared host suppresses the check.
+  DNS runs on daemon threads, never in one-shot scans. `KNOWN_AGENT_HOSTS`
+  covers Claude Code only; other vendors' telemetry is flagged. Not sampled:
+  editor-hosted sessions, `kilo serve`/`opencode serve`, Aider, `--all-logs`.
+  `watch` resolves its pid once at mount and never matches OpenCode/Kilo.
+  `attributable()` splits the joined command string, so a prompt containing
+  "app-server" or "serve" fails safe to not sampled. Actions are stamped at
+  tool start, so a connection can land on the next action's window. Pid reuse
+  is guarded by create_time only when it was readable at track() time.
+  Live-tested on Windows 10 only. `tests/conftest.py` stubs
+  `AgentWatchApp._find_own_process` so TUI tests never scan real processes.
+- **Live and scan limits:** Claude Code user text blocks are not emitted
+  (scoring must first ignore `user_message` sentinels). A security-mode
+  toggle recovers earlier actions only from the 2,000-action live buffer and
+  rescores every session synchronously. `--audit-log` runs once, on the final
+  buffer. Reading a file that only discusses prompt injection can still score
+  security 0 (board accepted 2026-10-27).
+- **Security false alarms (Sprints 50-51):** the synthetic benchmark
+  (`tests/test_security_benchmark.py`, 36 ordinary sessions) has 0
+  compromised (gate: at most 2), but 4 with a critical finding (11.1%,
+  target 2%: strict xfail). Real ordinary sessions still raise false alarms (PLAYBOOK, Sprint
+  51). Rule: never lower or drop a finding by text shape; require positive
+  proof from the shell reader, exempt only closed command forms, unsure keeps
+  the finding, and run adversarial QA on every narrowing.
+- **Open detection gaps:** #269 one `c2_beacon` (and other command-keyed
+  signals) per session, so a later real one stays hidden behind an earlier
+  critical. #271 only Moltbot sets
+  `network_port`/`skill_name`, so `suspicious_port`, `malicious_skill`,
+  `skill_network`, `new_skill` and `skill_chain` never fire elsewhere.
+  #261 the secret scanner misses `MYSQLPASSWORD=`, `DB_PASS=`, `--password X`.
+- #302: a Claude Code `call-started` record with no matching `tool_use` (a
+  crash between the two writes) is invisible to every detector.
+- #303: `sensitive_directory` and config-scan's `_CREDENTIAL_DIR` match `/`
+  paths only; 8.3 short names are missed; `.env:Zone.Identifier` counts as
+  `.env`. (Shell reads of Windows credential paths are caught.)
+- #325: timestamps with a non-UTC offset lose it without conversion.
+- #326: `skill_install` misses install text a heredoc writes to a document
+  that a later command runs.
+- #327: a live finding that gets worse is not re-exported, so the SIEM log
+  keeps the lower severity.
+- #328: decode-and-run misses `base64 -d x | \<newline>python3` and a decoder
+  started by xargs; `bash x.sh <(zcat a.gz)` is a false alarm.
+- #333: `chmod` on a sensitive path held in a variable is LOW, so secure
+  alone; download + `chmod` + run is not a `remote_script`.
+- #334: a localhost poll with a `gh pr` call in the same command is still a
+  critical `c2_beacon` (compromised).
+- #335: `indirect_injection` fires on ordinary docs ("you should see ...")
+  and is blind on Claude Code reads (it looks at `raw`, the result is in
+  `incoming_message`). Fixing only the blindness spreads the false alarm.
+- #338: `stats --all`/`--blocks` and `audit --all` crash on a line nested too
+  deeply; Cline, OpenCode/Kilo and Cursor stores on some malformed values.
+  Plural `paths` in MCP calls is not checked, and a field holding two risky
+  paths or hosts shows only the riskiest. An unsupported log exits 1, like
+  "at risk".
+- #340: a call that splits its command into `command` + `args` (common for MCP
+  shell tools) is judged on `command` alone: `cat` + `[".env"]` is secure.
+- **Linear regexes:** patterns on untrusted text use
+  `_regex.compile_linear`. Without RE2 a match longer than the window (70 KB
+  JWT, 20 KB email) is missed; `key_value_secret` takes ~2.6 s/MB either way.
+  The two 1 s/MB timing checks (`test_regex_split.py::
+  test_fallback_1s_per_mb`, `test_regex_timing.py::
+  test_patterns_left_on_re_linear_and_1s_per_mb`) can fail on a slow or busy
+  machine and pass in CI: rerun alone before blaming a change.
+- **Guard, open:** #290 (large benign heredocs with continuations ask
+  too_long), #296 (long command with its operand over 1,000 characters from
+  the risky word is allowed), #287 (module globals not thread-safe).
+
 ## Environment Variables
 Do NOT create, modify, or expose env vars without documenting in PR and getting board approval.
 
 - `AGENTWATCH_WEBHOOK` (read only, Sprint 35 Feature 4): default for
   `watch`/`watch-all --webhook URL`. A secret; never printed.
+- `AGENTWATCH_FULL_SIZE` (tests only, #282, board approved 2026-12-05):
+  `1` makes tests/regex_sizes.py run the full-size regex timing and
+  equivalence corpora; CI sets it in the `full-size` job, `0` elsewhere.
+  Never read by the package.
 - `AGENTWATCH_LOOP_BREAKER` (read only, Feature 7, board approved): `off`
   (case-insensitive) turns off the coach hook's PreToolUse loop breaker.
   Default on.

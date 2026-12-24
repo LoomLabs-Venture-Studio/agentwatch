@@ -124,6 +124,21 @@ def test_data_dir_created_0700(env):
     assert history.data_dir().stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_db_file_created_0600_and_existing_tightened(env):
+    old = os.umask(0o022)
+    try:
+        history.connect().close()
+        path = history.db_path()
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.chmod(0o644)  # a DB made by an older agentwatch
+        conn = history.connect()
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION
+    finally:
+        os.umask(old)
+
+
 # --- incremental sync --------------------------------------------------------
 
 def test_sync_is_incremental_and_idempotent(env):
@@ -399,6 +414,121 @@ def test_prune_and_path(env):
     conn = sqlite3.connect(path)
     assert conn.execute("SELECT count(*) FROM findings").fetchone() == (0,)
     assert runner.invoke(cli, ["history", "prune", "--older-than", "soon"]).exit_code == 2
+
+
+def test_prune_sticks_across_sync_and_report(env):
+    """Sweep A bug 4: a sync (or report's own sync) added every pruned session
+    back. The fixture's last action (2026-10-01) is older than its file's
+    mtime (an hour ago): a cutoff on mtime would not have kept it out."""
+    log = write_log(env / "a.jsonl")
+    runner = CliRunner()
+    assert runner.invoke(cli, ["history", "sync"]).exit_code == 0
+    out = runner.invoke(cli, ["history", "prune", "--older-than", "10d"])
+    assert "Removed 1 session" in out.output
+    out = runner.invoke(cli, ["history", "sync"])
+    assert "Synced 0 log(s)" in out.output and "1 pruned earlier, skipped" in out.output
+    assert runner.invoke(cli, ["report", "--days", "365", "--json"]).exit_code == 0
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(0,)]
+    assert runner.invoke(cli, ["history", "prune", "--older-than", "10d"]).output.startswith(
+        "Removed 0 session")
+
+    write_log(log, attempts=2, start=8)  # written to again: a live session
+    assert history.sync(conn)["new"] == 1
+    assert _rows(conn, "SELECT count(*) FROM pruned") == [(0,)]
+
+
+def test_prune_tombstone_of_a_row_marked_for_reread(env):
+    """A row migration 2 marked (size -1) is matched on its mtime alone."""
+    log = write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET size = -1")
+    conn.commit()
+    assert history.prune(conn, 10) == 1
+    assert history.sync(conn)["pruned"] == 1
+    os.utime(log, (time.time() - 60, time.time() - 60))
+    assert history.sync(conn)["new"] == 1
+
+
+def test_migration_3_keeps_existing_sessions(env):
+    write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("DROP TABLE pruned")
+    conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(1,)]
+    assert history.prune(conn, 10) == 1 and history.sync(conn)["pruned"] == 1
+
+
+def _stale_v3_db(env):
+    """A schema 3 DB as an older agentwatch left it: log a.jsonl's row has
+    wrong numbers but the file's exact size and mtime (so a plain sync calls
+    it unchanged), b.jsonl was pruned, gone.jsonl's file no longer exists."""
+    a, b = write_log(env / "a.jsonl"), write_log(env / "b.jsonl")
+    gone = write_log(env / "gone.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    gone.unlink()
+    conn.execute("UPDATE sessions SET actions = 999, tokens = 0, cost_usd = NULL"
+                 " WHERE log_hash IN (?, ?)", (history.log_hash(a), history.log_hash(gone)))
+    conn.execute("UPDATE session_models SET calls = 77")
+    conn.commit()
+    conn.execute("INSERT INTO pruned SELECT log_hash, size, mtime_ns FROM sessions"
+                 " WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("DELETE FROM sessions WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("PRAGMA user_version = 3")
+    conn.commit()
+    conn.close()
+    return a, b, gone
+
+
+def test_migration_4_rereads_every_log_once(env):
+    """Round-2 bug: an upgraded DB kept the numbers older parsers wrote."""
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION >= 4
+    counts = history.sync(conn)
+    assert (counts["updated"], counts["new"], counts["pruned"]) == (1, 0, 1)
+    row = _rows(conn, "SELECT actions, tokens FROM sessions WHERE log_hash = ?",
+                history.log_hash(a))[0]
+    assert row[0] < 999 and row[1] > 0
+    assert _rows(conn, "SELECT max(calls) FROM session_models WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 77
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]  # pruned stays out
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(gone)) == [(999,)]  # its log is gone: kept as is
+    assert history.sync(conn)["unchanged"] == 1  # once only
+
+
+def test_sync_full_rereads_unchanged_logs(env):
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET actions = 999 WHERE log_hash = ?", (history.log_hash(a),))
+    conn.commit()
+    assert history.sync(conn)["unchanged"] == 1
+    out = CliRunner().invoke(cli, ["history", "sync", "--full"])
+    assert out.exit_code == 0, out.output
+    assert "1 updated" in out.output and "1 pruned earlier, skipped" in out.output
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 999
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]
+
+
+@pytest.mark.parametrize("value", ["0d", "0", "00d"])
+def test_prune_zero_days_is_refused(env, value):
+    write_log(env / "a.jsonl")
+    runner = CliRunner()
+    assert runner.invoke(cli, ["history", "sync"]).exit_code == 0
+    out = runner.invoke(cli, ["history", "prune", "--older-than", value])
+    assert out.exit_code == 2 and "at least 1 day" in out.output
+    conn = sqlite3.connect(history.db_path())
+    assert conn.execute("SELECT count(*) FROM sessions").fetchone() == (1,)
 
 
 # --- each adapter's history_logs ---------------------------------------------
