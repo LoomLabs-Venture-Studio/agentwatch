@@ -5889,9 +5889,33 @@ The baseline is #317, so this measures round 3 (#318 to #324) only, not the whol
 - No session's verdict got worse, and no deserved alarm was lost. Two of the three improvements are a false "compromised" that became a false "at risk".
 - Main sessions: 12 of 17 flagged on both trees, 7 of them falsely. The one session cleared was a subagent log.
 - Synthetic benchmark (36 sessions): 0 compromised, 14 at risk, 22 secure. Worst finding critical 11.1% on both trees (target 2%: **missed**), high 5.6% -> 0% (target 10%: met).
-- **PR #330 at 12b5da0**, the same 22 logs (17 sessions and 5 subagent runs, one user): 1 compromised (false), 10 at risk, 11 secure; 6 false verdicts; worst finding critical 32% (target 2%: **missed**); 11 of 17 main sessions flagged. Only the label rule changed a verdict. The other rules in that commit were dropped before merge. No comparison with 0.2.1 yet; to be confirmed on the release commit.
+- **PR #330 at 12b5da0**, the same 22 logs (17 sessions and 5 subagent runs, one user): 1 compromised (false), 10 at risk, 11 secure; 6 false verdicts; worst finding critical 32% (target 2%: **missed**); 11 of 17 main sessions flagged. Only the label rule changed a verdict. The other rules in that commit were dropped before merge. ee0795a, the 0.3.0 candidate, gives the same findings.
 - **Limits:** no held-out data to speak of (three sessions from other agents, one falsely at risk, #335); these are the sessions the fixes were written against; one user; 95% interval for 2 of 22 is 1 to 29%, for 1 of 22 it is 0 to 23%. Even 0 of 22 could not prove a 2% rate: that needs about 180 independent sessions.
-- What we may say: "on the 22 ordinary sessions we tracked, false compromised verdicts fell from 5 to 2 at 2061eab". Not "false alarms are fixed", and no general rate.
+
+**0.3.0 candidate (ee0795a) against 0.2.1**, the same 22 logs, each version's own verdict:
+
+| | 0.2.1 | 0.3.0 |
+|---|---|---|
+| compromised | 11 (6 false, 5 overstated) | 1 (false) |
+| at risk | 2 | 10 |
+| secure | 9 | 11 |
+| flagged at all | 13 | 11 |
+| main sessions flagged | 12 of 17 | 11 of 17 |
+| worst finding critical (target 2%) | 45% | 32%: **missed** |
+| worst finding high (target 10%) | 5% | 9%: met |
+| synthetic, 36 sessions: compromised / at risk / secure | 12 / 8 / 16 | 0 / 12 / 24 |
+
+- It mostly lowers the label: 8 of the 10 improvements are "compromised" becoming "at risk", only 2 became secure. No session got a stricter verdict and no deserved alarm was lost.
+- Costs: plain `check` uses 2 to 3 times the CPU of 0.2.1 (not profiled yet), and `security-scan` is slower without the `re2` extra. Exact figures are being confirmed.
+- The Codex fix (#339) is still unchecked on a real log: none was available.
+- Upgrade notes to print: nothing to scan now exits 3 (it was 1); many former exit 2 results are now exit 1, so fail on 1 or above to keep the old strictness; `status` in `check --security --json` follows the security verdict.
+
+**What we may say about 0.3.0**, each sentence with its limit:
+- "On 22 Claude Code session logs from one user (17 sessions, 5 subagent runs), 0.2.1 called 11 compromised; 0.3.0 calls 1 compromised." In the same paragraph: "These logs were used to tune 0.3.0. Most of the others are now 'at risk': 11 of the 17 sessions are still flagged."
+- "None of the 22 logs got a stricter verdict, and every one we judged worth a look is still flagged." Limit: our own judgement, 5 sessions.
+- "On our synthetic benchmark (18 everyday scenarios, two variants each), reports of 'compromised' went from 12 of 36 to 0; 12 are 'at risk'." Limit: written during this work.
+- "Health scores from `check` are unchanged on those 22 logs." Limit: none had a poor score.
+- Not: "false alarms are fixed", any general rate, "far fewer sessions flagged", "faster" without the `re2` condition (or at all for plain `check`), a Codex fix verified on a real session, or any figure for other agents.
 
 **Lesson.** Relaxing a finding by the shape of its text keeps failing: Sprints 43, 44 and 50, #306, #317 (repaired by #318 and #323) and the `skill_install` attempts in #322. A finding may be lowered or dropped only on positive proof from the shell reader that the command is harmless. Anything unread, too long or unclear keeps the finding, and every narrowing gets adversarial QA before merge. Text-shape relaxations failed that QA repeatedly, so exempt only closed command forms (every word and option on a known list).
 
@@ -5911,6 +5935,7 @@ First after 0.3.0:
 - [ ] #335: `indirect_injection` fires on ordinary docs and is blind on Claude Code reads
 - [ ] #338: remaining crashes and gaps on malformed or unsupported logs
 - [ ] #340: a tool call with `command` + `args` is judged on `command` alone
+- [ ] Why is plain `check` slower than in 0.2.1? Profile it
 
 Later:
 - [ ] #333: `chmod` on a sensitive path held in a variable is LOW; download + `chmod` + run is not flagged
