@@ -125,7 +125,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from .logs import _redact_truncate, classify_tool
+from .logs import _parse_iso_timestamp, _redact_truncate, classify_tool
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import command_text, path_risk
@@ -782,26 +782,9 @@ def _extract_token_count(payload: dict, session_id: str | None, entry: dict) -> 
 
 
 def _parse_codex_timestamp(entry: dict):
-    """Parse a rollout line's top-level ``timestamp`` field.
-
-    Local, tiny copy of ``logs.py::_parse_timestamp`` (None when missing
-    or unparseable, never ``datetime.now()``, #44), kept independent (rather than
-    imported) so this module has no module-level import of ``logs.py`` —
-    ``logs.py::parse_file`` constructs a ``CodexParser`` lazily inside its
-    own function body precisely to avoid a ``logs.py`` <-> ``codex.py``
-    circular import; importing a private helper back from ``logs.py``
-    here would reintroduce that cycle at module-import time.
-    """
-    from datetime import datetime
-
+    """Parse a rollout line's top-level timestamp as naive UTC."""
     timestamp_str = entry.get("timestamp") or entry.get("ts") or entry.get("time")
-    if timestamp_str:
-        try:
-            parsed = datetime.fromisoformat(str(timestamp_str).replace("Z", "+00:00"))
-            return parsed.replace(tzinfo=None)
-        except (ValueError, AttributeError):
-            pass
-    return None
+    return _parse_iso_timestamp(str(timestamp_str)) if timestamp_str else None
 
 
 class CodexParser:
