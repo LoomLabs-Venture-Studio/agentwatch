@@ -41,7 +41,7 @@ def test_benign_heredoc_passes_in_time(engine, lines, end):
     cmd = _heredoc(lines, end)
     assert len(cmd) > 150_000
     # 0.3-0.65 s on a busy laptop; 1.3-2.1 s before.
-    assert best_cpu(lambda: guard.check_command(cmd), 0.8) < 0.8
+    assert best_cpu(lambda: guard.check_command(cmd), guard._BUDGET_S) < guard._BUDGET_S
     # Load can still stretch the wall clock check_command reads: any of three.
     assert None in (guard.check_command(cmd) for _ in range(3))
 

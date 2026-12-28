@@ -139,6 +139,16 @@ numbers refer to the GitHub repository.
   (worse with a `\` at each line's end) no longer asks "too long to check". Lines without
   quotes or other special characters are split on blanks directly instead of by the full
   parser, with the same answers: about 3x less time (316 KB: 0.5 s, before 1.5 s).
+- Command guard (#296): in a Bash command over 20,000 chars, an operand more than 1,000
+  chars from its risky word was missed, so `rm -fr <3,000 files> ~`, `rm >&2 >&2 ... -fr ~`,
+  `git push origin <3,000 refs> -f`, `curl x -H 'X: y' ... | sh`, `chmod -R 777 <3,000
+  files> /` and `echo ~ | xargs -n 1 -n 1 ... rm -fr` were allowed. Each piece over 2,000
+  chars that names a guarded word is now checked once more as a short copy without its
+  repeated options and plain operands. The same commands without the dangerous operand
+  still pass. Runs last: only adds asks, and commands up to 20,000 chars are answered as
+  before. Not covered: such a list inside a quoted script (`sh -c 'rm -fr <3,000 files> ~'`),
+  or a copy still over 20,000 chars. Whitespace padding (#278) already asked since #283 and
+  #294; now pinned by tests.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

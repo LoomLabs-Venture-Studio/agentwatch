@@ -84,7 +84,12 @@ there (#286, _Windows); a window that cannot be cut, or windows that do not fit
 the clock, ask. Last, each long command is split again where bash splits it
 (quotes, substitutions, escapes, comments and heredoc bodies read, _QuotedSplit),
 and each piece that split joins gets the same checks (#295: `bash -c 'cd /tmp;
-rm -fr ~'` after a long prefix). A command over _COMMAND_MAX (2 MiB) asks unread
+rm -fr ~'` after a long prefix). When all of that allowed, each long piece that
+names a guarded word is checked once more as a short copy without its repeated
+options and plain operands, so an operand far from its program is seen (#296,
+_Windows.reduced: `rm -fr <3,000 files> ~`, `git push origin <3,000 refs> -f`;
+not inside a quoted script, `sh -c 'rm -fr <3,000 files> ~'`, nor when the copy
+is still over MAX_PARSE chars). A command over _COMMAND_MAX (2 MiB) asks unread
 (#284).
 
 The guard also asks before it is turned off: `agentwatch guard off` or
@@ -395,6 +400,18 @@ _SUB_OPEN = re.compile(r"[A-Za-z_]\w*\[")
 _FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
                "NotebookEdit": "notebook_path"}
 
+# #296 reduced copies (_Windows.reduced): what splits commands, the two-char
+# redirections that hold one of those.
+_CUTS = frozenset(";\n" + _STARTS)
+_AMP_REDIRS = (">&", "<&", "&>", ">|")
+_REDIR_CHARS = frozenset("<>")
+# Before a command's program (reduced): prefixes and keywords, xargs, and git (its
+# program here is the subcommand).
+_LEAD = _KEYWORDS | _XARGS | set(_PREFIXES) | {"git"}
+_UNQUOTE = str.maketrans("", "", "'\"\\")
+# chmod's modes (_check_argv): kept in a reduced copy wherever they stand.
+_OPEN_MODES = ("777", "0777", "a+rwx")
+
 REASONS = {
     "rm_root": "agentwatch: this command deletes the whole filesystem. Allow it?",
     "rm_home": "agentwatch: this command deletes your home directory. Allow it?",
@@ -529,6 +546,9 @@ class _State(threading.local):
         # #295: the long commands _check_long saw (with their depth), split again
         # where their quoting says (_QuotedSplit) by _quoted_pieces, last of all.
         self.quoted: dict[str, int] = {}
+        # #296: the windowed pieces that hold a _RELEVANT token, with their depth,
+        # for _reduced_pieces.
+        self.views: list[tuple[_Windows, int]] = []
 
 
 _st = _State()
@@ -1530,7 +1550,7 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
     if wrapped is None and prog not in _STATE_PRECISE and not _state_reader(prog, args):
         _state_operands(args)  # G4: any other program asks on a state path
     if prog == "chmod" and flags & {"R", "--recursive"} and any(
-            op in ("777", "0777", "a+rwx") for op in ops) and any(
+            op in _OPEN_MODES for op in ops) and any(
             _target(op) in ("root", "home") for op in ops):
         return REASONS["chmod"]
     if prog.startswith("mkfs"):
@@ -2698,7 +2718,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
                 or (_win_raw(command) if depth == 0 and not _sub else None)
                 # Round 3 (G3): a control change anywhere in the raw text, last.
                 or (_launch_raw(command) if depth == 0 and not _sub and launch_raw
-                    else None))
+                    else None)
+                or _reduced_pieces())  # #296
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
@@ -2902,7 +2923,10 @@ def _near_risky() -> str | None:
         if i < len(items):
             piece, depth = items[i]
             i += 1
-            for window in _Windows(piece):
+            view = _Windows(piece)
+            for n, window in enumerate(view):
+                if not n:
+                    _st.views.append((view, depth))
                 if window is None:
                     return REASONS["too_long"]
                 if window in seen:
@@ -2926,6 +2950,49 @@ def _near_risky() -> str | None:
             n_quoted = len(_st.quoted)  # _quoted_pieces split those added meanwhile
         else:
             return None
+
+
+def _aims(word: str) -> bool:
+    """An operand some rule reads wherever it stands in a command (_check_argv):
+    an rm or chmod target, chmod's mode, git push's `+ref`."""
+    if word[0] == "+" or word in _OPEN_MODES:
+        return True
+    if len(word) > 2 * _HEAD:
+        return False
+    if "{" in word and _aimed_alts(word):
+        return True
+    op = word.translate(_UNQUOTE)
+    name = op[op.rfind("/") + 1:]  # `../f1`: no target ends in a plain name (_target is slower)
+    if name not in ("", ".", "..", "*", ".*") and "/" in op:
+        return False
+    return (op[:1] in ("~", "$", "/", ".", "*") or ".." in op) and _target(op) is not None
+
+
+def _aimed_alts(word: str) -> str:
+    """The alternatives _aims names in a brace list, as a short one (`{f0,f1,~}`
+    -> `{x,~}`), or ""."""
+    alts = []
+    for k, alt in enumerate(dict.fromkeys(word.replace("{", ",").replace("}", ",").split(","))):
+        if not k & 1023:
+            _tick()
+        if alt and _aims(alt):
+            alts.append(alt)
+    return "{x," + ",".join(alts) + "}" if alts else ""
+
+
+def _reduced_pieces() -> str | None:
+    """#296: a window holds _CONTEXT chars around a _RELEVANT token, so an operand
+    further away was missed (`rm -fr <3,000 files> ~`, `git push origin <3,000
+    refs> -f`, `echo ~ | xargs <800 options> rm -fr`). Each windowed piece with a
+    token is also checked once as a short copy without its repeated options and
+    plain operands (_Windows.reduced). Runs after everything else allowed, so no
+    other reason changes. A copy still over MAX_PARSE is not checked."""
+    for view, depth in _st.views:
+        _tick()
+        copy = view.reduced()
+        if copy is not None and (reason := _readings(copy, depth, False)):
+            return reason
+    return REASONS[_st.deferred] if _st.deferred else None
 
 
 def _quoted_pieces(begin: int = 0) -> str | None:
@@ -3153,6 +3220,96 @@ class _Windows:
                 if i >= 0 and self.ends[i] <= n:
                     suffix = text[self.starts[i]]
         return "".join(parts) + prefix + text[x:y] + suffix, y
+
+    def reduced(self) -> str | None:
+        """#296: the piece without the words that cannot change its check, or None
+        when that is still over MAX_PARSE. Kept, per simple command (every
+        separator is kept):
+
+        * its first _HEAD chars, its last word and any `#`;
+        * the words up to its program: after assignments, _LEAD words and their
+          options (a repeated pair, `-n 1 -n 1`, is dropped whole, so xargs still
+          finds its command); for git, up to its subcommand;
+        * the first of each option or redirection, with the word after it;
+        * every operand _aims names (`~`, `/`, `$HOME`, `777`, `+ref`), with a
+          repeated option before it.
+
+        A word over 2 * _HEAD chars becomes `x` (a brace list: its alternatives
+        _aims names); one whose quote never closes ends at that quote. Linear:
+        one pass over the words."""
+        text, masked = self.text, self.masked
+        # An escaped space is part of its word. An escaped or quoted separator on
+        # its own (`\;`, `';'`) splits here as it does in _simple_commands.
+        masked = masked.replace("\\\\", "__").replace("\\ ", "__")
+        unclosed = self.starts[-1] if self.ends and self.ends[-1] > len(text) else len(text)
+        out: list[str] = []
+        at = steps = size = used = 0  # used: chars kept of this command
+        seen: set[object] = set()  # this command's options and (option, next word) pairs
+        lead = True  # its program (or git's subcommand) is still to come
+        option, kept = "", False  # the word before, when it is an option
+        last = ""  # the word before, when dropped
+        dull: set[str] = set()  # plain operands dropped once: dropped again unread
+        for w in masked.split(" "):
+            a, at = at, at + len(w) + 1
+            steps += 1
+            if not steps & 1023:
+                _tick()
+            if not w:
+                continue
+            if w in dull and not (lead or option or used < _HEAD):
+                last = w
+                continue
+            word = text[a:a + len(w)]
+            if torn := at > unclosed + 1:  # its quote stays open: the copy must not parse either
+                word = word[:unclosed - a + 1]
+                word = word if len(word) <= 2 * _HEAD else "x" + word[-1]
+            elif len(w) > 2 * _HEAD and "{" in w and (alts := _aimed_alts(word)):
+                w = word = alts
+            before, option = option, ""
+            if cut := not _CUTS.isdisjoint(w):
+                rest = w
+                for r in _AMP_REDIRS:
+                    rest = rest.replace(r, "")
+                cut = not _CUTS.isdisjoint(rest)
+            elif w[0] == "_" and len(w) <= 4:
+                cut = _CUTS.issuperset(word.translate(_UNQUOTE) or "x")
+            keep = cut or torn or used < _HEAD or w[0] == "#"
+            if not cut and ((w[0] == "-" and w != "-") or not _REDIR_CHARS.isdisjoint(w)):
+                key = w.split("=", 1)[0]
+                keep = keep or key not in seen
+                seen.add(key)
+                option, kept, before = word, keep, ""
+            elif not cut:
+                if before:  # maybe the option's value
+                    keep = keep or kept or (
+                        (before, word) not in seen if lead else _aims(word))
+                    seen.add((before, word))
+                elif lead and not _ASSIGN_WORD.match(w):
+                    keep, lead = True, _prog(word) in _LEAD
+                else:
+                    keep = keep or _aims(word)
+            if not keep:
+                last = word
+                if w == word and not option and not before:
+                    dull.add(w)
+                continue
+            parts = [last] if cut and last else [before] if before and not kept else []
+            for part in (*parts, word):
+                if len(part) > 2 * _HEAD and not cut:
+                    part = "x=x" if _ASSIGN_WORD.match(part) else "-x" if part[0] == "-" else "x"
+                out.append(part)
+                size += len(part) + 1
+                used += len(part) + 1
+            if size > MAX_PARSE:
+                return None
+            last = ""
+            if cut:  # the next command, which may start in this word (`x|sh`)
+                first = "" if w[0] == "_" else w[max(w.rfind(c) for c in _CUTS) + 1:]
+                used, seen = len(first), set()
+                lead = not first or _prog(first) in _LEAD or _ASSIGN_WORD.match(first) is not None
+        if last:
+            out.append(last if len(last) <= 2 * _HEAD else "x")
+        return " ".join(out)
 
     def _token(self, pos: int) -> tuple[int, int] | None:
         """The span of the next _RELEVANT match from pos, searched a slice at
