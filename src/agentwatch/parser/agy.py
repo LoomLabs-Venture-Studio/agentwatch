@@ -31,7 +31,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
+from .logs import _parse_timestamp, add_paths, classify_tool, error_text, url_hostname
 from .models import Action, ToolType
 
 _PATH_ARGS = ("AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath")
@@ -113,6 +113,7 @@ class AgyParser:
                     session_id=self.session_id,
                     raw=call_raw,
                 ))
+                add_paths(self._pending[-1], args)
             return emitted
 
         if entry.get("type") != "GENERIC":

@@ -592,7 +592,10 @@ src/agentwatch/
   proc_snapshot.py     snapshot(attrs): process_iter() + as_dict() per
                        process. Use it instead of process_iter(attrs=) /
                        proc.info, which psutil shares across threads (#231)
-  safe_text.py         safe_text(): one display line, each UNSAFE char (C0,
+  safe_text.py         json_loads(): the json.loads for every log line, store row
+                       and hook payload (#347): lone surrogate / bad byte ->
+                       U+FFFD, too deep -> ValueError. safe_text(): one
+                       display line, each UNSAFE char (C0,
                        DEL, C1, Bidi_Control incl. U+061C, U+2028/9, lone
                        surrogates; ZWJ/VS/tag chars kept) -> space,
                        whitespace collapsed, a leading `::` gets `·`

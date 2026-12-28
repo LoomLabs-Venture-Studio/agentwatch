@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 from agentwatch.cc_stats import usage_cost_usd
+from agentwatch.safe_text import json_loads
 
 from .security_patterns import (
     is_credential_like_path,
@@ -141,6 +142,22 @@ def host_text(value: Any) -> str | None:
 
     bad = re.compile("|".join(NetworkAnomalyDetector.SUSPICIOUS_HOSTS), re.IGNORECASE)
     return _one_of(value, lambda h: int(bad.search(h) is not None))
+
+
+def worst_path(path: Any, args: Any, write: bool = False) -> Any:
+    """*path*, or the riskiest of the call's ``paths`` (an MCP tool that takes
+    several) if it is worse. Ordinary ones are left out: a call is not about one
+    of them, and calls that share a first path are not a loop."""
+    more = args.get("paths") if isinstance(args, dict) else None
+    if not more:
+        return path
+    if isinstance(more, str) and more.lstrip()[:1] == "[":  # a list sent as JSON text
+        try:
+            more = json_loads(more)
+        except ValueError:
+            pass
+    worst = max([*strings(path), *strings(more)], key=lambda p: path_risk(p, write), default=None)
+    return worst if worst is not None and path_risk(worst, write) else path
 
 
 @dataclass

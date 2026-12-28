@@ -2902,6 +2902,7 @@ def audit(
             sys.exit(EXIT_NO_DATA)
 
     all_findings, sessions_scanned, project_names = _audit_scan(dirs, session_id, pat)
+    _unreadable_note()
 
     if sessions_scanned == 0:
         if all_projects:
@@ -3037,6 +3038,7 @@ def _audit_scan(dirs: list[Path], session_id: str | None, pat: dict) -> tuple[li
     from agentwatch.cc_stats import project_dir_to_name
     from agentwatch.detectors.security.secret_scanner import audit_log_file
 
+    UNREADABLE.set([])
     all_findings: list = []
     sessions_scanned = 0
     project_names: list[str] = []
@@ -3103,6 +3105,8 @@ def _audit_json(
         "skipped_active": sorted(set(skipped_active)) if skipped_active else [],
         "backups": [str(b) for b in backups],
         "redact_errors": list(redact_errors),
+        # Only when there are any: what was not scanned must not look clean.
+        **({"unreadable_lines": n} if (n := _unreadable_lines()) else {}),
         "findings": finding_dicts,
     }
 

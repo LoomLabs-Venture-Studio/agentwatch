@@ -40,7 +40,7 @@ cumulative, an undercount if they are per run; not verified).
 
 from __future__ import annotations
 
-from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
+from .logs import _parse_timestamp, add_paths, classify_tool, error_text, url_hostname
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 
 
@@ -129,7 +129,7 @@ class CopilotParser:
             written = [args[k] for k in ("new_str", "file_text") if isinstance(args.get(k), str)]
             if written:
                 action.raw["input"] = {"content": "\n".join(written)}
-            self._pending[call_id] = action
+            self._pending[call_id] = add_paths(action, args)
             return []
 
         if event_type == "tool.execution_complete" and call_id in self._pending:

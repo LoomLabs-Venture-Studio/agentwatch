@@ -780,14 +780,16 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
             continue
         try:
             obj = json_loads(line)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except ValueError:  # also: nested too deeply, or an absurd number
+            continue
+        if not isinstance(obj, dict):
             continue
 
         line_type = obj.get("type")
 
         # Index user messages for prompt lookups
         if line_type == "user":
-            uuid = obj.get("uuid", "")
+            uuid = _str(obj.get("uuid"))
             msg = obj.get("message", {})
             content = msg.get("content", "") if isinstance(msg, dict) else ""
             # Shown by `stats --show-prompts`: redact before cutting.
@@ -796,7 +798,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
             elif isinstance(content, list) and uuid:
                 # Content can be a list of blocks
                 texts = [
-                    b.get("text", "")
+                    _str(b.get("text"))
                     for b in content
                     if isinstance(b, dict) and b.get("type") == "text"
                 ]
@@ -809,7 +811,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
         msg = obj.get("message")
         if not isinstance(msg, dict):
             continue
-        msg_id = msg.get("id")
+        msg_id = _str(msg.get("id"))
         if not msg_id:
             continue
 
@@ -819,7 +821,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
 
         if msg_id not in messages:
             messages[msg_id] = {
-                "model": msg.get("model", ""),
+                "model": "",
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_write": 0,
@@ -829,7 +831,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
                 "has_thinking": False,
             }
             # Track parentUuid from the first chunk of this message
-            p_uuid = obj.get("parentUuid", "")
+            p_uuid = _str(obj.get("parentUuid"))
             if p_uuid:
                 parent_map[msg_id] = p_uuid
 
@@ -837,35 +839,35 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
 
         # Take max across streaming chunks
         md["input_tokens"] = max(
-            md["input_tokens"], usage.get("input_tokens", 0)
+            md["input_tokens"], _count(usage.get("input_tokens"))
         )
         md["output_tokens"] = max(
-            md["output_tokens"], usage.get("output_tokens", 0)
+            md["output_tokens"], _count(usage.get("output_tokens"))
         )
         md["cache_write"] = max(
-            md["cache_write"], usage.get("cache_creation_input_tokens", 0)
+            md["cache_write"], _count(usage.get("cache_creation_input_tokens"))
         )
         md["cache_read"] = max(
-            md["cache_read"], usage.get("cache_read_input_tokens", 0)
+            md["cache_read"], _count(usage.get("cache_read_input_tokens"))
         )
         split = usage.get("cache_creation")
         if isinstance(split, dict):
             md["cache_write_1h"] = max(
-                md["cache_write_1h"], split.get("ephemeral_1h_input_tokens") or 0
+                md["cache_write_1h"], _count(split.get("ephemeral_1h_input_tokens"))
             )
-        if msg.get("model"):
-            md["model"] = msg["model"]
+        md["model"] = _str(msg.get("model")) or md["model"]
 
         # Collect content blocks
-        for block in msg.get("content", []):
+        content = msg.get("content")
+        for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
             if btype == "tool_use":
-                bid = block.get("id", "")
+                bid = _str(block.get("id"))
                 if bid and bid not in md["tool_blocks"]:
                     md["tool_blocks"][bid] = (
-                        block.get("name", ""),
+                        _str(block.get("name")),
                         block.get("input", {}),
                     )
             elif btype == "thinking":
@@ -894,7 +896,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
             categories.append(cat)
             if cat == ToolCategory.Bash:
                 cmd = (
-                    tool_input.get("command", "")
+                    _str(tool_input.get("command"))
                     if isinstance(tool_input, dict)
                     else ""
                 )
@@ -1123,14 +1125,22 @@ def _parse_ts(value: object) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(value)
-        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+        dt + BLOCK_LENGTH  # a block's end must exist too
+        return dt
     except (ValueError, OverflowError):  # e.g. year 1 with a positive offset
         return None
 
 
 def _count(value: object) -> int:
-    """A token count from a log line; anything not a plain int is 0."""
-    return value if type(value) is int else 0
+    """A token count from a log line; anything not a plain int, or too big to
+    be one, is 0."""
+    return value if type(value) is int and abs(value) < 2**63 else 0
+
+
+def _str(value: object) -> str:
+    """A name or id from a log line; anything not a string is ""."""
+    return value if isinstance(value, str) else ""
 
 
 @dataclass

@@ -126,7 +126,7 @@ from urllib.parse import unquote
 
 from agentwatch.safe_text import json_loads
 
-from .logs import _redact_truncate, classify_tool
+from .logs import _redact_truncate, classify_tool, worst_path
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import command_text, path_risk
@@ -245,7 +245,8 @@ def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
         cmd = _argv_command(cmd)
     elif not isinstance(cmd, str):
         cmd = command_text(cmd)  # wrong shape: still scanned
-    return path, cmd or None
+    write = classify_codex_tool(name) in (ToolType.WRITE, ToolType.EDIT)
+    return worst_path(path, args, write), cmd or None
 
 
 def _is_patch(name: str) -> bool:

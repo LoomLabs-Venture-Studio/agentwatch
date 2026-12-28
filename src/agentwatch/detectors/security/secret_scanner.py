@@ -1167,6 +1167,8 @@ def _claude_user_entries(
     a JSONL log: prompt text is ``user_message``, a ``tool_result`` block is
     ``tool_result`` (the live scanner's label for the same text). Unparseable
     lines and other shapes are skipped."""
+    from agentwatch.parser.logs import note_unreadable
+
     with log_path.open("rb") as fh:
         for raw_line in fh:
             # Cheap pre-filter: most lines are assistant entries.
@@ -1180,7 +1182,10 @@ def _claude_user_entries(
             if not isinstance(message, dict) or message.get("role") != "user":
                 continue
             items: list[tuple[str, str, str | None]] = []
-            _user_content_items(message.get("content"), "user_message", items)
+            try:
+                _user_content_items(message.get("content"), "user_message", items)
+            except RecursionError:  # what comes before the deep block is kept
+                note_unreadable()
             if items:
                 ts = entry.get("timestamp")
                 yield (ts if isinstance(ts, str) else None), items
@@ -1648,7 +1653,7 @@ def _json_skeleton(text: str) -> Any:
 
     try:
         return _shape(json.loads(text))
-    except ValueError:
+    except (ValueError, RecursionError):  # nested too deeply: redacted as plain text
         return _NOT_JSON
 
 

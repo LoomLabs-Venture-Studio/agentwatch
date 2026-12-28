@@ -33,7 +33,14 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname
+from .logs import (
+    LogUnreadableError,
+    _redact_truncate,
+    add_paths,
+    classify_tool,
+    note_unreadable,
+    url_hostname,
+)
 from .models import Action, ToolType
 
 # Tool names from packages/opencode/src/tool/*.ts (v1.18.34). Only read,
@@ -54,7 +61,9 @@ def open_readonly(db_path: Path) -> sqlite3.Connection:
 
     Waits up to 1s on a writer's lock before "database is locked".
     """
-    return sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
+    conn.text_factory = lambda b: b.decode("utf-8", "replace")  # one bad row is not fatal
+    return conn
 
 
 def _ms(value: Any) -> datetime | None:
@@ -65,6 +74,12 @@ def _ms(value: Any) -> datetime | None:
         except (OverflowError, OSError, ValueError):
             return None
     return None
+
+
+def _num(value: Any) -> int | float:
+    """A count or cost from a row; anything else, or an absurd one, is 0."""
+    ok = isinstance(value, (int, float)) and abs(value) < 2**63
+    return value if ok else 0
 
 
 def latest_session(
@@ -101,7 +116,7 @@ def _tool_action(part: dict, session_id: str, interrupted: bool = False) -> Acti
         state = {**state, "status": "error", "error": "interrupted"}
     elif state.get("status") not in ("completed", "error"):
         return None
-    name = part.get("tool") or "unknown"
+    name = part.get("tool") if isinstance(part.get("tool"), str) else "unknown"
     args = state.get("input") if isinstance(state.get("input"), dict) else {}
     times = state.get("time") if isinstance(state.get("time"), dict) else {}
     raw = dict(part)
@@ -124,15 +139,16 @@ def _tool_action(part: dict, session_id: str, interrupted: bool = False) -> Acti
         raw=raw,
     )
     if isinstance(times.get("start"), int) and isinstance(times.get("end"), int):
-        action.duration_ms = max(times["end"] - times["start"], 0)
+        action.duration_ms = max(_num(times["end"] - times["start"]), 0)
     if not action.success:
         action.error_message = _redact_truncate(str(state.get("error") or "Tool error"), 500)
     else:
-        exit_code = (state.get("metadata") or {}).get("exit")
+        metadata = state.get("metadata")
+        exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
         if isinstance(exit_code, int) and exit_code != 0:
             action.success = False
             action.error_message = f"exit code {exit_code}"
-    return action
+    return add_paths(action, args)
 
 
 def message_actions(
@@ -148,7 +164,8 @@ def message_actions(
         if p.get("type") == "text" and isinstance(p.get("text"), str)
         and p["text"] and not p.get("synthetic")
     ]
-    created = _ms((message.get("time") or {}).get("created"))
+    times = message.get("time")
+    created = _ms(times.get("created") if isinstance(times, dict) else None)
     if message.get("role") == "user":
         if not texts:
             return []
@@ -184,11 +201,11 @@ def message_actions(
         first = actions[0]
         tokens = message.get("tokens") if isinstance(message.get("tokens"), dict) else {}
         cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-        first.tokens_in = int(tokens.get("input") or 0)
-        first.tokens_out = int(tokens.get("output") or 0) + int(tokens.get("reasoning") or 0)
-        first.cache_read_tokens = int(cache.get("read") or 0)
-        first.cache_creation_tokens = int(cache.get("write") or 0)
-        first.cost_usd = float(message.get("cost") or 0.0)
+        first.tokens_in = int(_num(tokens.get("input")))
+        first.tokens_out = int(_num(tokens.get("output")) + _num(tokens.get("reasoning")))
+        first.cache_read_tokens = int(_num(cache.get("read")))
+        first.cache_creation_tokens = int(_num(cache.get("write")))
+        first.cost_usd = float(_num(message.get("cost")))
         first.outgoing_data = "\n".join(texts) or None
     return actions
 
@@ -212,7 +229,10 @@ def read_session(
             msg = json_loads(data)
         except (TypeError, ValueError):
             msg = None
-        decoded.append(msg if isinstance(msg, dict) else None)
+        if not isinstance(msg, dict):
+            note_unreadable()
+            msg = None
+        decoded.append(msg)
     for i, (mid, _) in enumerate(messages):
         message = decoded[i]
         if mid in skip or message is None:
@@ -224,9 +244,11 @@ def read_session(
             try:
                 part = json_loads(pdata)
             except (TypeError, ValueError):
-                continue
+                part = None
             if isinstance(part, dict):
                 parts.append(part)
+            else:
+                note_unreadable()
         running = any(
             p.get("type") == "tool"
             and isinstance(p.get("state"), dict)
@@ -255,6 +277,7 @@ def read_session(
             actions = message_actions(message, parts, session_id, interrupted)
         except (AttributeError, TypeError, ValueError):
             # A malformed row (wrong JSON types, #70): skip it, don't end the scan.
+            note_unreadable()
             actions = []
         for action in actions:
             action.message_id = mid  # the step's usage sits on its first action
@@ -280,8 +303,8 @@ def parse_opencode_session(db_path: Path, session_id: str | None = None) -> list
         if sid is None:
             return []
         return [a for _, acts in read_session(conn, sid, set(), True) for a in acts]
-    except sqlite3.OperationalError as e:
-        # e.g. "database is locked" after open_readonly's busy wait (#70)
+    except sqlite3.Error as e:
+        # e.g. "database is locked" after open_readonly's busy wait (#70), or damaged
         raise LogUnreadableError(db_path, str(e)) from e
     finally:
         conn.close()

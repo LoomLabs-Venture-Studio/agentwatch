@@ -47,7 +47,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import classify_tool
+from .logs import LogUnreadableError, classify_tool, note_unreadable
 from .models import Action, ToolType
 
 
@@ -64,7 +64,9 @@ def open_readonly(db_path: Path) -> sqlite3.Connection:
     uri = f"file:{db_path.as_posix()}?mode=ro"
     # timeout: wait up to 1s on a lock held by Cursor's writer instead of
     # failing immediately (matches parser/opencode.py).
-    return sqlite3.connect(uri, uri=True, timeout=1.0)
+    conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+    conn.text_factory = lambda b: b.decode("utf-8", "replace")  # one bad row is not fatal
+    return conn
 
 
 def fetch_composer_headers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -104,11 +106,12 @@ def fetch_composer_headers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]
                 if isinstance(parsed, dict):
                     header = parsed
             except (TypeError, ValueError):
-                header = {}
+                note_unreadable()
         header["composerId"] = composer_id
         header["workspaceId"] = workspace_id
         header["createdAt"] = created_at
-        header["lastUpdatedAt"] = last_updated_at
+        header["lastUpdatedAt"] = (
+            last_updated_at if isinstance(last_updated_at, (int, float)) else None)
         header["isArchived"] = bool(is_archived)
         header["isSubagent"] = bool(is_subagent)
         header["recency"] = recency
@@ -150,8 +153,9 @@ def fetch_bubbles(conn: sqlite3.Connection, composer_id: str) -> list[dict[str, 
         try:
             bubble = json_loads(value)
         except (TypeError, ValueError):
-            continue
+            bubble = None
         if not isinstance(bubble, dict):
+            note_unreadable()
             continue
         bubble["bubbleId"] = key.split(":", 2)[-1]
         bubbles.append(bubble)
@@ -173,6 +177,9 @@ def fetch_checkpoint(
     available), so the *populated* item shape of ``files`` is unconfirmed --
     see ``_extract_checkpoint_file_path``.
     """
+    if not isinstance(checkpoint_id, str):
+        note_unreadable()
+        return None
     row = conn.execute(
         "SELECT value FROM cursorDiskKV WHERE key = 'checkpointId:' || ? || ':' || ?",
         (composer_id, checkpoint_id),
@@ -182,8 +189,11 @@ def fetch_checkpoint(
     try:
         data = json_loads(row[0])
     except (TypeError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        data = None
+    if isinstance(data, dict):
+        return data
+    note_unreadable()
+    return None
 
 
 def _extract_checkpoint_file_path(checkpoint: dict[str, Any] | None) -> str | None:
@@ -262,6 +272,13 @@ def classify_cursor_tool(bubble: dict[str, Any]) -> ToolType:
     return ToolType.UNKNOWN
 
 
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):  # not a number, or infinite
+        return 0
+
+
 def bubble_to_action(
     bubble: dict[str, Any],
     composer_id: str,
@@ -317,10 +334,10 @@ def bubble_to_action(
     tokens_in = 0
     tokens_out = 0
     if isinstance(token_count, dict):
-        tokens_in = int(token_count.get("inputTokens") or 0)
-        tokens_out = int(token_count.get("outputTokens") or 0)
+        tokens_in = _int(token_count.get("inputTokens"))
+        tokens_out = _int(token_count.get("outputTokens"))
 
-    duration_ms = int(bubble.get("turnDurationMs") or 0)
+    duration_ms = _int(bubble.get("turnDurationMs"))
 
     if is_user:
         tool_name = "user_message"
@@ -387,8 +404,8 @@ def parse_cursor_session(db_path: Path, composer_id: str | None = None) -> list[
     recent, no explicit selection" convention every other agent's one-shot
     ``check``/``security-scan`` path already uses.
 
-    Returns an empty list (rather than raising) for every failure mode: no
-    such composer, unreadable DB, or a *composer_id* that doesn't exist --
+    Raises ``LogUnreadableError`` for a locked or damaged DB. Returns an empty
+    list for no such composer, or a *composer_id* that doesn't exist --
     consistent with ``parse_file()``'s existing "no actions found" handling
     in ``cli.py`` for any other empty/unparseable log.
     """
@@ -407,5 +424,7 @@ def parse_cursor_session(db_path: Path, composer_id: str | None = None) -> list[
                 checkpoint = fetch_checkpoint(conn, target, checkpoint_id)
             actions.append(bubble_to_action(bubble, target, checkpoint))
         return actions
+    except sqlite3.Error as e:  # locked or damaged, as parser/opencode.py
+        raise LogUnreadableError(db_path, str(e)) from e
     finally:
         conn.close()
