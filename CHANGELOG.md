@@ -131,6 +131,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- A Claude Code tool call that was started but never written as a call (Claude
+  Code died in between, leaving only its `call-started` record) is checked
+  again: `check`, `security-scan` and the other one-shot commands read it at
+  the end of the log, `watch` and `watch-all` when the next user prompt
+  arrives. A call that is still running, or whose record comes before or after
+  the call itself, still counts once.
 - `suspicious_port` can now fire outside Moltbot logs: a tool call's `url` sets
   the port as well as the host in every parser that reads one (Claude Code,
   Copilot CLI, Gemini, OpenCode/Kilo, Antigravity, Cline), so a WebFetch to

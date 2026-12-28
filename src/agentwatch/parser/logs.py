@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
-from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text
+from .models import CONTEXT_WINDOW_1M, USAGE_RECORD, Action, ToolType, host_text
 
 # Sensitive path patterns for security detection -- moved to
 # `security_patterns.py` (Sprint 14) so `parser.models.ActionBuffer.add()`'s
@@ -118,23 +118,78 @@ class ClaudeCodeParser:
       buffer counts each ``message.id`` once, at its maximum); within one
       line only the first Action carries it.
 
+    A third fact is held back: a ``call-started`` record is written when a call
+    starts to run, before or after its ``tool_use``. One with no ``tool_use``
+    (Claude Code died in between) is an orphan, and ``flush`` returns it as the
+    call it is (#302). Only the caller knows when no ``tool_use`` can come any
+    more: ``parse_file`` at the end of the file, ``LogWatcher`` at the next user
+    prompt.
+
     Use one instance per file: ``parse_file`` and ``LogWatcher`` each make one.
     """
 
     def __init__(self) -> None:
         self._calls: OrderedDict[str, Action] = OrderedDict()  # tool_use id -> Action
+        self._started: dict[str, dict] = {}  # call-started records with no tool_use yet
+        self._used: set[str] = set()  # tool_use ids seen
+        self._flushed: set[str] = set()  # ids flush() returned
 
     def parse_entry(self, entry: dict) -> list[Action]:
+        if entry.get("type") == "call-started":
+            tool_use_id = entry.get("toolUseId")
+            if isinstance(tool_use_id, str) and tool_use_id not in self._used:
+                self._started[tool_use_id] = entry
+            return []
         result = _parse_claude_code(entry, self)
         if result is None:
             return []
         return result if isinstance(result, list) else [result]
 
+    def flush(self) -> list[Action]:
+        """The orphaned calls, once each, parsed like any ``tool_use``."""
+        started, self._started = self._started, {}
+        actions = [action for tool_use_id, record in started.items()
+                   for action in self.parse_entry({
+                       "type": "assistant",
+                       "timestamp": record.get("timestamp"),
+                       "sessionId": record.get("sessionId"),
+                       "message": {"role": "assistant", "content": [{
+                           "type": "tool_use", "id": tool_use_id,
+                           "name": record.get("name") or "unknown",
+                           "input": record.get("input"),
+                       }]}})]
+        self._flushed.update(started)
+        return actions
+
     def _remember_call(self, tool_use_id: Any, action: Action) -> None:
         if isinstance(tool_use_id, str):
+            self._used.add(tool_use_id)
+            self._started.pop(tool_use_id, None)
+            if tool_use_id in self._flushed:
+                # Its tool_use came after all: the call is already out, so this
+                # line only adds its tokens.
+                action.tool_name, action.tool_type = USAGE_RECORD, ToolType.UNKNOWN
+                action.file_path = action.command = None
+                action.network_host = action.network_port = None
+                action.raw = {}
+                return
             self._calls[tool_use_id] = action
             if len(self._calls) > _MAX_PENDING_CALLS:
                 self._calls.popitem(last=False)
+
+
+def is_user_prompt(entry: dict) -> bool:
+    """A Claude Code line that starts a new turn: a user line that is not a tool
+    result, a note Claude Code added (isMeta) or a compaction summary."""
+    message = entry.get("message")
+    if entry.get("type") != "user" or not isinstance(message, dict):
+        return False
+    if entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    content = message.get("content")
+    blocks = content if isinstance(content, list) else []
+    return bool(content) and not any(
+        isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks)
 
 
 def parse_claude_code_entry(entry: dict) -> Action | list[Action] | None:
@@ -451,8 +506,9 @@ def _parse_timestamp(entry: dict) -> datetime | None:
 # "api-request-blob" (request message copies) is untimed and its type is
 # neither user nor assistant, so it never yields an action; listed so that
 # stays true. Claude Code 2.1.351+ writes "call-started" (toolUseId, name,
-# input) before each tool call runs; the call itself still arrives as an
-# assistant tool_use, so as a flat entry it was a phantom second call.
+# input) when a tool call starts to run; the call itself still arrives as an
+# assistant tool_use, so as a flat entry it was a phantom second call
+# (ClaudeCodeParser keeps the ones whose tool_use never comes).
 # tests/test_non_action_entries.py lists every known type: add new ones there.
 _NON_ACTION_TYPES = frozenset(
     {
@@ -945,12 +1001,12 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
 
         # One-shot batch read: end-of-file legitimately means "this is
         # everything", so flush any function_call left waiting for output
-        # that will now never arrive in this file. (LogWatcher's live-tail
+        # (Claude Code: call-started left waiting for its tool_use) that will
+        # now never arrive in this file. (LogWatcher's live-tail
         # equivalent deliberately does NOT do this — see watcher.py.)
-        if codex_parser is not None:
-            for action in codex_parser.flush():
-                if session_id is None or action.session_id == session_id:
-                    yield action
+        for action in (codex_parser or claude_parser).flush():
+            if session_id is None or action.session_id == session_id:
+                yield action
 
 
 def parse_file(

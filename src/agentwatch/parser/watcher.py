@@ -32,6 +32,7 @@ from .logs import (
     ClaudeCodeParser,
     FormatSniffer,
     ensure_supported_log,
+    is_user_prompt,
     parse_moltbot_entry,
 )
 from .models import Action
@@ -115,7 +116,11 @@ class LogWatcher:
             # this by unifying with parse_file()'s flush-at-EOF behavior.
             return self._codex_parser.parse_line(entry)
         else:
-            result = self._claude_parser.parse_entry(entry)
+            # As with codex above, never flush at the end of the file: a call
+            # may just be running. A new user prompt ends the turn, so a
+            # call-started still without its tool_use is an orphan (#302).
+            orphans = self._claude_parser.flush() if is_user_prompt(entry) else []
+            result = orphans + self._claude_parser.parse_entry(entry)
 
         if isinstance(result, list):
             return result

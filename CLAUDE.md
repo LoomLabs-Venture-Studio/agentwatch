@@ -803,6 +803,13 @@ src/agentwatch/
                        `incoming_message`, `completed_at`,
                        `result_revision`); failed results keep their full
                        text, successful ones are capped at 2,000 characters
+                       A `call-started` with no `tool_use` (Claude Code died)
+                       is an orphan: `flush()` emits it as that call, at end
+                       of file (parse_file) or the next user prompt
+                       (LogWatcher, is_user_prompt; never at end of file:
+                       the call may be running) (#302)
+                       url_hostname()/url_port(): every parser's
+                       network_host/network_port from a tool's `url` (#271)
     security_patterns.py  Raw patterns shared by ActionBuffer's counters and
                        the detectors: is_sensitive_path /
                        is_credential_like_path (raw + normalize_path(), so
