@@ -200,6 +200,7 @@ import os
 import posixpath
 import re
 import shlex
+import threading
 import time
 from bisect import bisect_right
 from itertools import islice
@@ -270,23 +271,6 @@ _RELEVANT = compile_linear(r"rm|git|mkfs|dd|chmod|curl|wget|/dev/|\.env|\.ssh|\.
 # ponytail: wall-clock cap on one check; past it the guard asks instead of
 # finishing. Raise it (under coach.BUDGET_S) if real commands hit it.
 _BUDGET_S = 1.0
-_deadline: float | None = None  # set by the outermost check_command
-_legacy = False  # the reading in progress (see check_command)
-_subscripts = False  # the third reading: `name[...]` read up to its `]`
-_split_ops = False  # the fourth reading: `)<<<` split, redirections after `)` (see check_command)
-_long: dict[str, None] = {}  # long pieces whose head passed (_check_long), set by check_command
-# Per outermost check_command (reset with _long): each long command's unique
-# pieces, None for a fork bomb (_long_pieces; the readings each re-ran the split),
-# and the long commands with a `\<newline>` whose joined copy _continued_pieces
-# checks after every reading allowed (#285), with their depth.
-_pieces: dict[str, list[str] | None] = {}
-_continued: dict[str, int] = {}
-# #286: the long pieces (over _SMALL chars, of commands over MAX_PARSE, also
-# joined ones) with their depth, whose windows _near_risky checks last.
-_windowed: dict[str, int] = {}
-# #295: the long commands _check_long saw (with their depth), split again where
-# their quoting says (_QuotedSplit) by _quoted_pieces, last of all.
-_quoted: dict[str, int] = {}
 # #286 windows: the text kept on each side of a _RELEVANT token (blank runs
 # collapsed), one window's length (tokens within it share it), and the most of
 # a command's first words (or of a long word's head) kept when the window
@@ -503,18 +487,51 @@ _GLOB_CHARS = "*?["
 # near the protected dirs) cannot name them: not checked (rm a a a ..., #M2 perf).
 _HOT = ("agentwatch", ".cache", ".config", "appdata", "coach", "ignore", "plugin",
         "$", "%", "~", "*", "?", "[", "..")
-_cwd: str | None = None  # the hook payload's cwd, set by check() for one call
-_top: str | None = None  # the outermost command, set by check_command
-_top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
-_deferred: str | None = None  # the first deferred REASONS key (_defer)
-_roots_cache: list[tuple[str, str]] | None = None  # _roots(), per outermost check
-_cwd_hot: bool | None = None  # _cwd is near a protected dir (_hot_cwd)
-# Per outermost check (T1): each distinct Bash operand's state verdict
-# (_state_operand), and the distinct glob forms is_state_path matched; past
-# _GLOB_OPS_MAX of them the check asks ("unchecked") instead of matching more.
-_state_cache: dict[tuple[str, bool, bool], bool] = {}
-_glob_seen: set[tuple[str, bool, bool]] = set()
+# Distinct glob forms matched per outermost check; more ask "unchecked" (T1).
 _GLOB_OPS_MAX = 256
+
+
+class _State(threading.local):
+    """What one check_command call keeps while it runs. Per thread (#287):
+    `agentwatch visual` checks commands from several request threads at once.
+    threading.local runs __init__ once in each thread that uses it."""
+
+    def __init__(self) -> None:
+        self.cwd: str | None = None  # the hook payload's cwd, set by check() for one call
+        # The reading in progress (see check_command): develop's #222 one; the
+        # third (`name[...]` read up to its `]`); the fourth (`)<<<` split,
+        # redirections after `)`).
+        self.legacy = self.subscripts = self.split_ops = False
+        self.reset()
+
+    def reset(self) -> None:
+        """Before and after each outermost check_command."""
+        self.deadline: float | None = None  # set while a check runs
+        self.top: str | None = None  # the outermost command
+        self.top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
+        self.deferred: str | None = None  # the first deferred REASONS key (_defer)
+        self.roots_cache: list[tuple[str, str]] | None = None  # _roots()
+        self.cwd_hot: bool | None = None  # cwd is near a protected dir (_hot_cwd)
+        # T1: each distinct Bash operand's state verdict (_state_operand), and the
+        # distinct glob forms is_state_path matched (_GLOB_OPS_MAX).
+        self.state_cache: dict[tuple[str, bool, bool], bool] = {}
+        self.glob_seen: set[tuple[str, bool, bool]] = set()
+        self.long: dict[str, None] = {}  # long pieces whose head passed (_check_long)
+        # Each long command's unique pieces, None for a fork bomb (_long_pieces;
+        # the readings each re-ran the split), and the long commands with a
+        # `\<newline>` whose joined copy _continued_pieces checks after every
+        # reading allowed (#285), with their depth.
+        self.pieces: dict[str, list[str] | None] = {}
+        self.continued: dict[str, int] = {}
+        # #286: the long pieces (over _SMALL chars, of commands over MAX_PARSE,
+        # also joined ones) with their depth, whose windows _near_risky checks last.
+        self.windowed: dict[str, int] = {}
+        # #295: the long commands _check_long saw (with their depth), split again
+        # where their quoting says (_QuotedSplit) by _quoted_pieces, last of all.
+        self.quoted: dict[str, int] = {}
+
+
+_st = _State()
 
 
 def _home() -> str:
@@ -564,10 +581,9 @@ def _norm(p: str) -> str:
 def _roots() -> list[tuple[str, str]]:
     """The protected dirs as (normalised path, kind): "state" (everything in it:
     the hook's settings and state files) or "config" (its ignore.toml). Read once
-    per outermost check (_roots_cache)."""
-    global _roots_cache
-    if _roots_cache is not None:
-        return _roots_cache
+    per outermost check (_st.roots_cache)."""
+    if _st.roots_cache is not None:
+        return _st.roots_cache
     from agentwatch import coach  # lazy: stdlib only, already loaded by the hook
 
     out: list[tuple[str, str]] = []
@@ -591,8 +607,8 @@ def _roots() -> list[tuple[str, str]]:
         item = (_norm(d), kind)
         if item[0] != "/" and item not in out:
             out.append(item)
-    if _deadline is not None:  # inside a check_command: kept until it ends
-        _roots_cache = out
+    if _st.deadline is not None:  # inside a check_command: kept until it ends
+        _st.roots_cache = out
     return out
 
 
@@ -671,16 +687,15 @@ def _glob_hits(pattern: str, delete: bool, tree: bool) -> bool:
 def _hot_cwd(cwd: str | None) -> bool:
     """Relative operands must be checked: *cwd* is in, at or above a protected
     dir, or names one (cached per outermost check)."""
-    global _cwd_hot
-    if _cwd_hot is not None and _deadline is not None:
-        return _cwd_hot
+    if _st.cwd_hot is not None and _st.deadline is not None:
+        return _st.cwd_hot
     hot = False
     if cwd:
         c = _norm(cwd.replace("\\", "/"))
         hot = any(t in c + "/" for t in ("/agentwatch/", "/.agentwatch/", "/coach/")) or any(
             d == c or d.startswith(c + "/") or c.startswith(d + "/") for d, _ in _roots())
-    if _deadline is not None:
-        _cwd_hot = hot
+    if _st.deadline is not None:
+        _st.cwd_hot = hot
     return hot
 
 
@@ -697,7 +712,7 @@ def is_state_path(path: str, delete: bool = False, cwd: str | None = None,
     written and normalised: either counts."""
     if not isinstance(path, str) or not path:
         return False
-    cwd = cwd if cwd is not None else _cwd
+    cwd = cwd if cwd is not None else _st.cwd
     low = path.lower()
     if not any(t in low for t in _HOT) and not _is_abs(path) and not _hot_cwd(cwd):
         return False  # cannot name a protected path: the cheap common case
@@ -716,11 +731,11 @@ def is_state_path(path: str, delete: bool = False, cwd: str | None = None,
         return rest == "/coach" or rest.startswith("/coach/")
     for form in dict.fromkeys(("/" + p.lower().strip("/"), _norm(p))):
         if any(c in form for c in _GLOB_CHARS):
-            if _deadline is not None and (form, delete, tree) not in _glob_seen:
-                if len(_glob_seen) >= _GLOB_OPS_MAX:  # T1: too many to match in time
+            if _st.deadline is not None and (form, delete, tree) not in _st.glob_seen:
+                if len(_st.glob_seen) >= _GLOB_OPS_MAX:  # T1: too many to match in time
                     _defer("unchecked")
                     return True
-                _glob_seen.add((form, delete, tree))
+                _st.glob_seen.add((form, delete, tree))
             if _glob_hits(form, delete, tree):
                 return True
         if _STATE_TAIL in form + "/" or _plugin_state(form, delete):
@@ -849,7 +864,7 @@ def _state_operand(path: str, delete: bool = False, tree: bool = False) -> bool:
     """is_state_path for a Bash operand: brace-expanded first (G1: `co{ach,x}`;
     too complex to expand: _brace_over), cached per outermost check (T1)."""
     key = (path, delete, tree)
-    hit = _state_cache.get(key)
+    hit = _st.state_cache.get(key)
     if hit is not None:
         return hit
     if "{" in path:
@@ -858,8 +873,8 @@ def _state_operand(path: str, delete: bool = False, tree: bool = False) -> bool:
             is_state_path(a, delete, tree=tree) for a in dict.fromkeys(alts) if a)
     else:
         hit = is_state_path(path, delete, tree=tree)
-    if _deadline is not None:
-        _state_cache[key] = hit
+    if _st.deadline is not None:
+        _st.state_cache[key] = hit
     return hit
 
 
@@ -1146,24 +1161,22 @@ def _defer(key: str) -> None:
     """Note an ask added since develop (agentwatch's other controls, its state
     files, a built program name): check_command gives it only when nothing else
     asks, so every command develop asked about keeps develop's reason."""
-    global _deferred
-    if _deferred is None:
-        _deferred = key
+    if _st.deferred is None:
+        _st.deferred = key
 
 
 def _names_agentwatch() -> bool:
     """The outermost command (check_command's) names agentwatch or agentguard."""
-    global _top_aw
-    if _top_aw is None:
-        _top_aw = bool(_top and _AW_RAW.search(_top))
-    return _top_aw
+    if _st.top_aw is None:
+        _st.top_aw = bool(_st.top and _AW_RAW.search(_st.top))
+    return _st.top_aw
 
 
 def _simple_commands(tokens: list[str]) -> list[tuple[list[str], str]]:
     """(argv, separator before it) per simple command."""
     out, argv, sep = [], [], ""
     for tok in tokens:
-        if _split_ops and (k := tok.find("<")) > 0 and set(tok[:k]) <= _OPS \
+        if _st.split_ops and (k := tok.find("<")) > 0 and set(tok[:k]) <= _OPS \
                 and set(tok[k:]) <= _OPS | {"<", ">"}:
             # `( bash )<<<'x'`: shlex glues `)<<<`; the new reading splits it.
             if argv:
@@ -1250,7 +1263,7 @@ def _strip_prefixes(argv: list[str], develop: bool | None = None) -> list[str]:
     `VAR=x` assignments, as develop did, not `x+=1` or `a[1]=x` (by default:
     in every reading but the subscript one, so develop's readings are unchanged)."""
     if develop is None:
-        develop = not _subscripts
+        develop = not _st.subscripts
     i, redirs = 0, []
     while i < len(argv):
         word = argv[i]
@@ -1673,7 +1686,6 @@ def _win_raw(command: str) -> str | None:
             piece = []
         else:
             piece.append(ch)
-    global _deferred
     for text in pieces:
         _tick()
         words = _win_words(text)
@@ -1683,7 +1695,7 @@ def _win_raw(command: str) -> str | None:
                     a.lower() == "/s" for a in words[i + 1:])):
                 _check_targets(_win_targets("rd" if prog == "rmdir" else prog, words[i + 1:]))
                 break
-    reason = REASONS[_deferred] if _deferred else None
+    reason = REASONS[_st.deferred] if _st.deferred else None
     return reason
 
 
@@ -1890,8 +1902,8 @@ class _Scan:
 
     def __init__(self, s: str):
         self.s, self.out, self.n = s, [], 0
-        self.new = not _legacy  # False: the #222 reading (see check_command)
-        self.subs = self.new and _subscripts  # read `name[...]` like bash (#228)
+        self.new = not _st.legacy  # False: the #222 reading (see check_command)
+        self.subs = self.new and _st.subscripts  # read `name[...]` like bash (#228)
         self._pairs: dict[int, int] | None = None
         self._has_shell: bool | None = None
         self.unclosed = False  # a `name[` without its `]` was seen (try_subscript)
@@ -2561,7 +2573,7 @@ def _check_tokens(command: str, depth: int, heredocs: list[str] | None = None) -
         argv = _strip_prefixes(argv)
         # `(echo X) 2>/dev/null | bash`: the redirections belong to the subshell,
         # which stays on the pipeline (fourth reading only).
-        group_redir = _split_ops and sep == ")" and _only_redirs(argv)
+        group_redir = _st.split_ops and sep == ")" and _only_redirs(argv)
         if sep not in _PIPES and not group_redir:
             pipeline, stdin = set(), []
         prog = _prog(argv[0]) if argv else ""
@@ -2621,7 +2633,8 @@ class _TimeUpError(Exception):
 
 
 def _tick() -> None:
-    if _deadline is not None and time.monotonic() > _deadline:
+    deadline = _st.deadline  # read once: a thread-local, in every inner loop
+    if deadline is not None and time.monotonic() > deadline:
         raise _TimeUpError
 
 
@@ -2649,16 +2662,13 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     follows a `)` or is glued to an operator) the new one with `)<<<` split and
     redirections after a subshell's `)` kept on its pipeline (#228). Any asking
     asks, so each extra reading can only add asks; develop's two run unchanged."""
-    global _deadline, _long, _pieces, _continued, _windowed, _quoted, _top, _top_aw, _deferred
-    global _roots_cache, _cwd_hot, _state_cache, _glob_seen
-    if _deadline is not None:  # a nested check: the outermost one owns the clock
+    if _st.deadline is not None:  # a nested check: the outermost one owns the clock
         return _check_command(command, depth, _sub)
     if len(command) > _COMMAND_MAX:  # #284: before any pass over the whole command
         return REASONS["too_long"]
     budget = _BUDGET_S if budget_s is None else budget_s
-    _deadline, _long, _pieces, _continued = time.monotonic() + budget, {}, {}, {}
-    _windowed, _quoted, _top, _top_aw, _deferred = {}, {}, command, None, None
-    _roots_cache, _cwd_hot, _state_cache, _glob_seen = None, None, {}, set()
+    _st.reset()
+    _st.deadline, _st.top = time.monotonic() + budget, command
     try:
         # #278: the whole of each long piece only after every reading allowed,
         # so any reason develop gave is still the one given; #285: likewise the
@@ -2669,7 +2679,7 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
         # Last, an ask added since develop (_defer), only when nothing else asked.
         return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
                 or (_near_risky() if len(command) > MAX_PARSE else None)
-                or (REASONS[_deferred] if _deferred else None)
+                or (REASONS[_st.deferred] if _st.deferred else None)
                 or (_win_raw(command) if depth == 0 and not _sub else None)
                 # Round 3 (G3): a control change anywhere in the raw text, last.
                 or (_launch_raw(command) if depth == 0 and not _sub and launch_raw
@@ -2679,43 +2689,40 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
     except Exception:  # a bug in the guard asks, never allows
         return REASONS["unchecked"]
     finally:
-        _deadline, _long, _pieces, _continued, _windowed = None, {}, {}, {}, {}
-        _quoted, _top, _top_aw, _deferred = {}, None, None, None
-        _roots_cache, _cwd_hot, _state_cache, _glob_seen = None, None, {}, set()
+        _st.reset()
 
 
 def _readings(command: str, depth: int, _sub: bool) -> str | None:
     """check_command's readings, under its clock."""
-    global _legacy, _subscripts, _split_ops
     try:
-        _legacy = True
+        _st.legacy = True
         if reason := _check_command(command, depth, _sub):
             return reason
         if _group_redir(command):  # a fourth reading: `(bash)<<<X`, `(...)2>x | sh`
-            _legacy, _split_ops = False, True
+            _st.legacy, _st.split_ops = False, True
             if reason := _check_command(command, depth, _sub):
                 return reason
-            _split_ops = False
+            _st.split_ops = False
         _tick()
         if _NEW_SYNTAX.search(command):
-            _legacy = False
+            _st.legacy = False
             if reason := _check_command(command, depth, _sub):
                 return reason
         if "[" not in command and "+=" not in command:
             return None
         # A third reading: `name[...]` read up to its `]`, and `a[1]=x` / `x+=1`
         # prefixes skipped (`a[1]=1 rm -rf ~`), so neither can change develop's.
-        _legacy, _subscripts = False, True
+        _st.legacy, _st.subscripts = False, True
         return _check_command(command, depth, _sub)
     finally:
-        _legacy, _subscripts, _split_ops = False, False, False
+        _st.legacy, _st.subscripts, _st.split_ops = False, False, False
 
 
 def _whole_pieces(start: int = 0) -> str | None:
     """The raw patterns on the whole of each long piece _check_long saw: its
     head check alone allowed `rm -rf<1M spaces>~` (#278). Linear: _FALLBACK is
     split, _GUARD_RAW plain `re` by its shape, _AW_RAW short matches."""
-    for piece in islice(_long, start, None):
+    for piece in islice(_st.long, start, None):
         _tick()
         if len(piece) > _WHOLE_MAX:
             return REASONS["too_long"]
@@ -2771,14 +2778,14 @@ def _long_pieces(command: str) -> list[str] | None:
     over the whole command, without reading the clock (#284). Same answers:
     `\(\)` in _FORK_BOMB needs a literal `()`, and a piece repeated used to be
     skipped once found safe."""
-    if command in _pieces:
-        return _pieces[command]
+    if command in _st.pieces:
+        return _st.pieces[command]
     _tick()
     pieces = None
     if "()" not in command or not _FORK_BOMB.search(command):
         _tick()
         pieces = list(dict.fromkeys(_SPLIT.split(command)))
-    _pieces[command] = pieces
+    _st.pieces[command] = pieces
     return pieces
 
 
@@ -2802,13 +2809,13 @@ def _check_long(command: str, depth: int) -> str | None:
         if len(piece) > _SMALL:
             if reason := _head(piece):
                 return reason
-            _long[piece] = None  # the whole piece: _whole_pieces, after every reading
-            _windowed.setdefault(piece, depth)  # its windows: _near_risky, after those
+            _st.long[piece] = None  # the whole piece: _whole_pieces, after every reading
+            _st.windowed.setdefault(piece, depth)  # its windows: _near_risky, after those
         elif _RELEVANT.search(piece) and (reason := check_command(piece, depth)):
             return reason
     if "\\\n" in command:
-        _continued.setdefault(command, depth)  # joined: _continued_pieces, after every reading
-    _quoted.setdefault(command, depth)  # #295: split by its quoting, last (_near_risky)
+        _st.continued.setdefault(command, depth)  # joined: _continued_pieces, after every reading
+    _st.quoted.setdefault(command, depth)  # #295: split by its quoting, last (_near_risky)
     return None
 
 
@@ -2823,8 +2830,8 @@ def _continued_pieces(begin: int = 0) -> str | None:
     more, with no quote tracking. Runs after every other check allowed, so any
     reason develop gave is still the one given. Linear: one replace, one split.
     A check here can add long commands or pieces (xargs input): they are checked
-    too. *begin*: the first of _continued not checked yet (_near_risky)."""
-    start, items, i = len(_long), list(_continued.items()), begin
+    too. *begin*: the first of _st.continued not checked yet (_near_risky)."""
+    start, items, i = len(_st.long), list(_st.continued.items()), begin
     while i < len(items):
         command, depth = items[i]
         i += 1
@@ -2833,7 +2840,7 @@ def _continued_pieces(begin: int = 0) -> str | None:
         if "()" in joined and _FORK_BOMB.search(joined):
             return REASONS["fork_bomb"]
         _tick()
-        _quoted.setdefault(joined, depth)  # #295: its quote-aware split, last
+        _st.quoted.setdefault(joined, depth)  # #295: its quote-aware split, last
         known = set(_long_pieces(command) or ())
         for piece in dict.fromkeys(_SPLIT.split(joined)):
             if piece in known:
@@ -2846,11 +2853,11 @@ def _continued_pieces(begin: int = 0) -> str | None:
                     return REASONS["too_long"]
                 if reason := _raw(piece):
                     return reason
-                _windowed.setdefault(piece, depth)  # #286
+                _st.windowed.setdefault(piece, depth)  # #286
             elif _RELEVANT.search(piece) and (reason := _readings(piece, depth, False)):
                 return reason
-        if len(_continued) > len(items):
-            items = list(_continued.items())
+        if len(_st.continued) > len(items):
+            items = list(_st.continued.items())
     return _whole_pieces(start)
 
 
@@ -2868,11 +2875,11 @@ def _near_risky() -> str | None:
     long pieces are windowed here in turn."""
     seen: set[str] = set()
     items: list[tuple[str, int]] = []
-    i, n_long, n_cont, n_quoted = 0, len(_long), len(_continued), 0
+    i, n_long, n_cont, n_quoted = 0, len(_st.long), len(_st.continued), 0
     while True:
         _tick()
-        if i == len(items) and len(_windowed) > i:
-            items = list(_windowed.items())
+        if i == len(items) and len(_st.windowed) > i:
+            items = list(_st.windowed.items())
         if i < len(items):
             piece, depth = items[i]
             i += 1
@@ -2884,20 +2891,20 @@ def _near_risky() -> str | None:
                 seen.add(window)
                 if reason := _readings(window, depth, False):
                     return reason
-        elif len(_long) > n_long:
-            start, n_long = n_long, len(_long)
+        elif len(_st.long) > n_long:
+            start, n_long = n_long, len(_st.long)
             if reason := _whole_pieces(start):
                 return reason
-        elif len(_continued) > n_cont:
-            begin, n_cont = n_cont, len(_continued)
+        elif len(_st.continued) > n_cont:
+            begin, n_cont = n_cont, len(_st.continued)
             if reason := _continued_pieces(begin):
                 return reason
-            n_long = len(_long)  # _continued_pieces ran _whole_pieces on those
-        elif len(_quoted) > n_quoted:  # #295: only once everything above allowed
-            begin, n_quoted = n_quoted, len(_quoted)
+            n_long = len(_st.long)  # _continued_pieces ran _whole_pieces on those
+        elif len(_st.quoted) > n_quoted:  # #295: only once everything above allowed
+            begin, n_quoted = n_quoted, len(_st.quoted)
             if reason := _quoted_pieces(begin):
                 return reason
-            n_quoted = len(_quoted)  # _quoted_pieces split those added meanwhile
+            n_quoted = len(_st.quoted)  # _quoted_pieces split those added meanwhile
         else:
             return None
 
@@ -2915,8 +2922,8 @@ def _quoted_pieces(begin: int = 0) -> str | None:
     the old split also gave are skipped. Runs last in _near_risky, after every
     other check allowed, so any reason develop gave is still the one given. A
     check here can add long commands (xargs input): they are split too.
-    *begin*: the first of _quoted not split yet."""
-    items, i = list(_quoted.items()), begin
+    *begin*: the first of _st.quoted not split yet."""
+    items, i = list(_st.quoted.items()), begin
     while i < len(items):
         command, depth = items[i]
         i += 1
@@ -2931,11 +2938,12 @@ def _quoted_pieces(begin: int = 0) -> str | None:
             if len(piece) > _SMALL:
                 if len(piece) > _WHOLE_MAX:
                     return REASONS["too_long"]
-                _windowed.setdefault(piece, depth)  # no raw patterns: `dd if=x; of=/dev` in quotes
+                # No raw patterns: `dd if=x; of=/dev` in quotes.
+                _st.windowed.setdefault(piece, depth)
             elif _RELEVANT.search(piece) and (reason := _readings(piece, depth, False)):
                 return reason
-        if len(_quoted) > len(items):
-            items = list(_quoted.items())
+        if len(_st.quoted) > len(items):
+            items = list(_st.quoted.items())
     return None
 
 
@@ -3172,7 +3180,7 @@ class _QuotedSplit:
     r"""#295: a long command's pieces where bash splits it: at `;`, `&&`, `||`
     and newlines outside quotes, substitutions, `${...}`, escapes (`\;`),
     comments and heredoc bodies. `\<newline>` is left to _continued_pieces,
-    which adds the joined copy to _quoted.
+    which adds the joined copy to _st.quoted.
 
     One pass over the command with _Scan's rules (comments at a word start,
     `'...'`, `"..."` with `$(...)`, backticks and `${...}` inside, `$'...'`,
@@ -3710,15 +3718,14 @@ class _QuotedSplit:
 def check(tool_name: str, tool_input: object, cwd: str | None = None) -> str | None:
     """The ask reason for a PreToolUse call, or None. *cwd*: the payload's, for
     relative paths into agentwatch's state (is_state_path)."""
-    global _cwd
     if not isinstance(tool_input, dict):
         return None
     if tool_name == "Bash" and isinstance(tool_input.get("command"), str):
-        _cwd = cwd if isinstance(cwd, str) and cwd else None
+        _st.cwd = cwd if isinstance(cwd, str) and cwd else None
         try:
             return check_command(tool_input["command"])
         finally:
-            _cwd = None
+            _st.cwd = None
     path = tool_input.get(_FILE_TOOLS.get(tool_name, ""))
     if isinstance(path, str) and is_guard_file(path):
         return REASONS["guard_off"]

@@ -131,6 +131,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Command guard (#287): the state of one check is now per thread, so checks running at the
+  same time (`agentwatch visual` serves `/api/check` from several threads) no longer mix
+  their clocks and piece lists; a ledger or blast-radius count could differ. The hook runs
+  one check per process and was not affected.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

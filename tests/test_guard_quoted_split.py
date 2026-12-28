@@ -58,11 +58,11 @@ def no_clock(monkeypatch):
 
 def _split(text: str) -> list[str]:
     """_QuotedSplit's pieces, under a far clock."""
-    guard._deadline = time.monotonic() + 600
+    guard._st.deadline = time.monotonic() + 600
     try:
         return guard._QuotedSplit(text).pieces()
     finally:
-        guard._deadline = None
+        guard._st.deadline = None
 
 
 # --- the issue: every rule x quote kind x separator x wrapper -----------------------
@@ -325,14 +325,14 @@ def test_comment_after_continuations_matches_a_walk():
         return j == 0 or s[j - 1] in guard._BREAKS
 
     rnd = random.Random(295)
-    guard._deadline = time.monotonic() + 600
+    guard._st.deadline = time.monotonic() + 600
     try:
         for _ in range(20_000):
             t = "".join(rnd.choice(["\\", "\n", "\\\n", "a", " ", ";"])
                         for _ in range(rnd.randint(0, 24))) + "#"
             assert guard._QuotedSplit(t)._comment(len(t) - 1) == walk(t, len(t) - 1), repr(t)
     finally:
-        guard._deadline = None
+        guard._st.deadline = None
 
 
 def test_continuation_joined_copy_is_split_too(no_clock):
@@ -447,7 +447,7 @@ def test_out_of_clock_in_the_split_asks(engine, monkeypatch):
     real = guard._QuotedSplit.pieces
 
     def pieces(self):
-        guard._deadline = time.monotonic() - 1  # check_command resets it
+        guard._st.deadline = time.monotonic() - 1  # check_command resets it
         return real(self)
 
     monkeypatch.setattr(guard._QuotedSplit, "pieces", pieces)
@@ -462,7 +462,7 @@ def test_out_of_clock_in_the_pieces_asks(engine, monkeypatch):
     real = guard._quoted_pieces
 
     def quoted_pieces(*args):
-        guard._deadline = time.monotonic() - 1
+        guard._st.deadline = time.monotonic() - 1
         return real(*args)
 
     monkeypatch.setattr(guard, "_quoted_pieces", quoted_pieces)

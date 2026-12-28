@@ -666,7 +666,7 @@ def test_qa225_xargs_input_is_capped(command, cpu):
 def test_budget_expiry_asks(monkeypatch):
     monkeypatch.setattr(guard, "_BUDGET_S", -1.0)
     assert guard.check_command("ls") == guard.REASONS["too_long"]
-    assert guard._deadline is None  # the next check gets a fresh clock
+    assert guard._st.deadline is None  # the next check gets a fresh clock
     monkeypatch.setattr(guard, "_BUDGET_S", 1.0)
     assert guard.check_command("ls") is None
 
@@ -704,7 +704,7 @@ def test_pr225_parser_error_asks(monkeypatch, target):
     command = "printf '%s' x | xargs echo"
     assert guard.check_command(command) == guard.REASONS["unchecked"]
     assert _asks(_hook({"command": command}), "could not check")
-    assert guard._deadline is None
+    assert guard._st.deadline is None
 
 
 def test_pr225_shlex_error_still_falls_back_to_raw_patterns():
