@@ -26,6 +26,7 @@ message is created).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -210,7 +211,7 @@ def read_session(
     for _, data in messages:
         try:
             msg = json_loads(data)
-        except (TypeError, ValueError):
+        except (TypeError, json.JSONDecodeError):
             msg = None
         decoded.append(msg if isinstance(msg, dict) else None)
     for i, (mid, _) in enumerate(messages):
@@ -223,7 +224,7 @@ def read_session(
         ):
             try:
                 part = json_loads(pdata)
-            except (TypeError, ValueError):
+            except (TypeError, json.JSONDecodeError):
                 continue
             if isinstance(part, dict):
                 parts.append(part)

@@ -23,6 +23,7 @@ PLAYBOOK.md "Sprint 6 -- Aider Log Parser, Phase 2"):
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -391,7 +392,7 @@ def _read_analytics_entries(path: Path) -> list[dict]:
                 continue
             try:
                 entry = json_loads(line)
-            except ValueError:
+            except json.JSONDecodeError:
                 continue
             entries.append(entry)
     entries.sort(key=lambda e: e.get("time", 0))

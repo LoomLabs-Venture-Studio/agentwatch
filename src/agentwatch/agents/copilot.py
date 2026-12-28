@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,7 +22,7 @@ def _session_start_cwd(path: Path) -> str | None:
     try:
         with open(path, encoding="utf-8", errors="ignore") as f:
             entry = json_loads(f.readline())
-    except (OSError, ValueError):
+    except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(entry, dict) or entry.get("type") != "session.start":
         return None

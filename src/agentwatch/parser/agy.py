@@ -26,6 +26,7 @@ is the directory name), so the parser is given one.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -50,7 +51,7 @@ def _decode(value: Any) -> Any:
     if isinstance(value, str):
         try:
             return json_loads(value)
-        except ValueError:
+        except json.JSONDecodeError:
             return value
     return value
 

@@ -118,6 +118,7 @@ against a live Codex CLI install" note above).
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from dataclasses import dataclass
@@ -430,7 +431,7 @@ def _coerce_json(value: Any) -> Any:
     if isinstance(value, str):
         try:
             return json_loads(value)
-        except (TypeError, ValueError):
+        except (json.JSONDecodeError, TypeError):
             return value
     return value
 

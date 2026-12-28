@@ -41,6 +41,7 @@ duplicated here.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -103,7 +104,7 @@ def fetch_composer_headers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]
                 parsed = json_loads(value)
                 if isinstance(parsed, dict):
                     header = parsed
-            except (TypeError, ValueError):
+            except (json.JSONDecodeError, TypeError):
                 header = {}
         header["composerId"] = composer_id
         header["workspaceId"] = workspace_id
@@ -149,7 +150,7 @@ def fetch_bubbles(conn: sqlite3.Connection, composer_id: str) -> list[dict[str, 
             continue
         try:
             bubble = json_loads(value)
-        except (TypeError, ValueError):
+        except (json.JSONDecodeError, TypeError):
             continue
         if not isinstance(bubble, dict):
             continue
@@ -181,7 +182,7 @@ def fetch_checkpoint(
         return None
     try:
         data = json_loads(row[0])
-    except (TypeError, ValueError):
+    except (json.JSONDecodeError, TypeError):
         return None
     return data if isinstance(data, dict) else None
 
