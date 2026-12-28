@@ -136,9 +136,11 @@ numbers refer to the GitHub repository.
   lowered finding is still written once. The `watch-all` event feed and its alert count
   also pick up a finding that gets worse (#327).
 - `--siem-log` in `watch` and `watch-all` no longer loses a finding whose write failed (a disk
-  full for a moment): it is tried again on each refresh while the finding is open and written
-  once when the log recovers, at its severity then. The error is still reported once. A line
-  the full disk cut short no longer runs into the next one (#350).
+  full for a moment): it is tried again on each refresh, in a quiet session too, and once more
+  when the session is removed and at exit. It is written when the log recovers, at its severity
+  then. The error is still reported once per session. A line the full disk cut short no longer
+  runs into the next one. A `--siem-log` FIFO whose reader is gone no longer stops the monitor;
+  it is written to again when a reader is back (#350).
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

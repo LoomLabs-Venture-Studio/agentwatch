@@ -295,6 +295,17 @@ class TestFailedSiemWriteIsRetried:
         assert lines[0] == '{"cut'
         assert [json.loads(x)["details"]["file_path"] for x in lines[1:]] == ["a", "b"]
 
+    @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="needs a file this user can't read")
+    def test_cut_line_in_a_write_only_log(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        path.write_text('{"cut', encoding="utf-8")
+        path.chmod(0o200)
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("a")])
+        path.chmod(0o600)
+        assert json.loads(path.read_text(encoding="utf-8").splitlines()[1])["signal"]
+
     def test_line_that_cannot_be_formatted_does_not_hold_up_the_rest(self, tmp_path):
         path = tmp_path / "siem.jsonl"
         exporter = LiveSiemExporter(path)

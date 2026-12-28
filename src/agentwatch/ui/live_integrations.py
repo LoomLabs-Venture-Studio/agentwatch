@@ -75,7 +75,8 @@ class LiveSiemExporter:
     already exported (like `Alerter`'s headless lines), not a re-dump on every
     tick. A finding that clears and comes back no worse is not exported again.
     One whose write failed doesn't count as exported: while it is still open,
-    each tick tries it again, at its severity then.
+    it is tried again, at its severity then (`export_new()` when the session
+    is rescored, `retry()` on the ticks when it is not).
 
     One instance per agent being watched (a single `AgentWatchApp` owns
     one; a `MultiAgentWatchApp` owns one per tracked agent, so each
@@ -94,7 +95,21 @@ class LiveSiemExporter:
         self._source_log = source_log
         self._logger: SiemLogger | None = None
         self._exported: dict[str, int] = {}  # key -> highest severity rank exported
+        self._unwritten: list["Warning"] = []  # still to write, as last scored
+        self._session_id: str | None = None
         self._error_notified = False
+
+    def _to_write(self, warnings: list["Warning"]) -> list["Warning"]:
+        return [
+            w for w in warnings
+            if _RANK[w.severity] > self._exported.get(warning_dedup_key(w), -1)
+        ]
+
+    def retry(self) -> None:
+        """Try again what the last `export_new()` could not write (its error
+        was already returned). Free when there is nothing."""
+        if self._unwritten:
+            self.export_new(self._unwritten, session_id=self._session_id)
 
     def export_new(
         self, warnings: list["Warning"], *, session_id: str | None = None
@@ -107,10 +122,8 @@ class LiveSiemExporter:
         failure after the first (already surfaced -- must not spam a
         notification every tick for a persistently broken path).
         """
-        new_warnings = [
-            w for w in warnings
-            if _RANK[w.severity] > self._exported.get(warning_dedup_key(w), -1)
-        ]
+        new_warnings = self._unwritten = self._to_write(warnings)
+        self._session_id = session_id
         if not new_warnings:
             return None
         failed: Exception | None = None
@@ -121,6 +134,7 @@ class LiveSiemExporter:
                     agent_type=self._agent_type,
                     session_id=session_id,
                     source_log=self._source_log,
+                    wait=False,
                 )
             for w in new_warnings:
                 error = self._logger.log_warning(w)
@@ -133,6 +147,7 @@ class LiveSiemExporter:
                 self._exported[key] = max(_RANK[w.severity], self._exported.get(key, -1))
         except (SiemExportError, OSError) as exc:
             failed = exc
+        self._unwritten = self._to_write(new_warnings) if failed else []
         if failed is None or self._error_notified:
             return None
         self._error_notified = True

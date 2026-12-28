@@ -58,6 +58,19 @@ class _FileHandler(logging.FileHandler):
     last_error: Exception | None = None  # of the latest write, None if it worked
     _torn = False
 
+    def __init__(self, path: Path, *, wait: bool) -> None:
+        self._wait = wait  # for a FIFO's reader, on open; used by super().__init__
+        super().__init__(path, mode="a", encoding="utf-8")
+
+    def _opener(self, path: str, flags: int) -> int:
+        """Without `wait`, a FIFO that has no reader fails at once (ENXIO).
+        Only the open is non-blocking: writes then go out whole."""
+        if self._wait or not hasattr(os, "O_NONBLOCK"):
+            return os.open(path, flags, 0o666)
+        fd = os.open(path, flags | os.O_NONBLOCK, 0o666)
+        os.set_blocking(fd, True)
+        return fd
+
     def _open(self):
         # A line may also have been cut by an earlier run or handler. Only a
         # regular file is read (reading a FIFO would take its data).
@@ -67,9 +80,9 @@ class _FileHandler(logging.FileHandler):
                     if f.seek(0, os.SEEK_END):
                         f.seek(-1, os.SEEK_END)
                         self._torn = f.read(1) != b"\n"
-            except OSError:  # write-only file
-                pass
-        return open(self.baseFilename, "ab", buffering=0)
+            except OSError:  # write-only: a blank line at worst, never a merged one
+                self._torn = os.path.getsize(self.baseFilename) > 0
+        return open(self.baseFilename, "ab", buffering=0, opener=self._opener)
 
     def emit(self, record: logging.LogRecord) -> None:
         self.last_error = None
@@ -145,7 +158,10 @@ class SiemLogger:
         agent_type: str | None = None,
         session_id: str | None = None,
         source_log: str | None = None,
+        wait: bool = True,
     ) -> None:
+        """*wait*: opening a FIFO waits for its reader. The live dashboards
+        pass False: they open (and reopen) it on the UI loop."""
         json_formatter_cls = _import_json_formatter()
 
         self.path = Path(path)
@@ -163,7 +179,7 @@ class SiemLogger:
         self._logger.setLevel(logging.INFO)
         self._logger.propagate = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handler = _FileHandler(self.path, mode="a", encoding="utf-8")
+        handler = _FileHandler(self.path, wait=wait)
         handler.setFormatter(
             # `fmt` controls which LogRecord attributes are extracted at all
             # (JsonFormatter's field set is NOT "everything on the record"
