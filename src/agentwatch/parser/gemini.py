@@ -26,6 +26,7 @@ from typing import Any
 
 from .logs import _parse_timestamp, classify_tool, url_hostname
 from .models import Action, ToolType
+from .shapes import tool_command
 
 # CoreToolCallStatus (packages/core/src/scheduler/types.ts); the rest
 # (validating/scheduled/executing/awaiting_approval) are still in flight.
@@ -172,7 +173,7 @@ class GeminiParser:
             error_message = f"exit code {exit_codes[-1]}"
 
         path = args.get("file_path") or args.get("dir_path")
-        command = args.get("command")
+        command = tool_command(args)
         url = args.get("url")
         if url is None and name == "web_fetch" and isinstance(args.get("prompt"), str):
             # web_fetch takes a prompt with the URLs in it (packages/core/src/tools/web-fetch.ts)

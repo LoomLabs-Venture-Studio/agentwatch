@@ -32,6 +32,7 @@ from typing import Any
 
 from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
 from .models import Action, ToolType
+from .shapes import tool_command
 
 _PATH_ARGS = ("AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath")
 # Text written to disk: replace_file_content's ReplacementContent (seen live) and
@@ -95,7 +96,7 @@ class AgyParser:
                 args = call.get("args") if isinstance(call.get("args"), dict) else {}
                 args = {k: _decode(v) for k, v in args.items()}
                 path = next((args[k] for k in _PATH_ARGS if args.get(k)), None)
-                command = args.get("CommandLine")
+                command = tool_command(args, "CommandLine", "command", "cmd")
                 call_raw = dict(raw)  # per call: the result is stored into it
                 written = [args[k] for k in _WRITE_ARGS if isinstance(args.get(k), str)]
                 if written:

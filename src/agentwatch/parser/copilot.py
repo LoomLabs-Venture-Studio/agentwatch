@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
+from .shapes import tool_command
 
 
 class CopilotParser:
@@ -119,7 +120,7 @@ class CopilotParser:
                 tool_type=classify_tool(name),
                 success=True,  # provisional; set by tool.execution_complete
                 file_path=args.get("path"),
-                command=args.get("command"),
+                command=tool_command(args),
                 network_host=url_hostname(args.get("url")),  # web_fetch
                 session_id=self.session_id,
                 raw=entry,

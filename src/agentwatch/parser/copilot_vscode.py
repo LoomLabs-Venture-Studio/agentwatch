@@ -25,6 +25,7 @@ from typing import Any
 from .logs import _redact_truncate, note_unreadable
 from .models import Action, ToolType
 from .opencode import _ms
+from .shapes import command_text, tool_command
 
 # Only toolIds seen in a real session; add more when a real session shows them.
 _FILE_TOOLS = {
@@ -170,6 +171,11 @@ def _tool_action(part: dict, request: dict, session_id: str | None) -> Action:
         term = tsd.get("terminalCommandState")
         if isinstance(term, dict):
             action.duration_ms = _int(term.get("duration"))
+    elif tsd.get("kind") == "input":
+        # An MCP or extension tool's input: IChatToolInputInvocationData {kind, rawInput}
+        # (microsoft/vscode chatService.ts; not yet seen in a real session).
+        command = tool_command(tsd.get("rawInput"))
+        action.command = command if isinstance(command, str) else command_text(command)
     elif tool_id in _FILE_TOOLS:
         action.tool_type = _FILE_TOOLS[tool_id]
         action.file_path = _uri_path(part.get("invocationMessage"))

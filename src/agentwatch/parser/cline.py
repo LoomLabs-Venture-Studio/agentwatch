@@ -31,6 +31,7 @@ from typing import Any
 from .logs import _redact_truncate, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
+from .shapes import command_text, tool_command
 
 # L shared/tools.ts:8-36 (ClineDefaultTool).
 _LEGACY_TOOLS = {
@@ -103,11 +104,8 @@ def _int(value: Any) -> int:
 def _cmd(entry: Any) -> str | None:
     if isinstance(entry, str):
         return entry
-    if isinstance(entry, dict) and isinstance(entry.get("command"), str):
-        args = entry.get("args")
-        extra = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
-        return " ".join([entry["command"], *extra])
-    return None
+    value = entry if isinstance(entry, list) else tool_command(entry)
+    return value if isinstance(value, str) else command_text(value)
 
 
 def _commands(inp: Any) -> str | None:
@@ -115,7 +113,7 @@ def _commands(inp: Any) -> str | None:
     (N extensions/tools/schemas.ts:162-171)."""
     if isinstance(inp, dict) and "commands" in inp:
         inp = inp["commands"]
-    elif isinstance(inp, dict) and "cmd" in inp:
+    elif isinstance(inp, dict) and isinstance(inp.get("cmd"), list):
         inp = inp["cmd"]
     items = inp if isinstance(inp, list) else [inp]
     return "\n".join(c for c in map(_cmd, items) if c) or None
@@ -159,13 +157,14 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
             first = reqs[0] if isinstance(reqs, list) and reqs else None
             url = first.get("url") if isinstance(first, dict) else None
             action.network_host = url_hostname(url)
+        elif name not in _SDK_TOOLS:  # an MCP server's tool
+            action.command = _cmd(d)
     else:
         # L handlers read block.params.path || absolutePath (WriteToFileToolHandler.ts:32-36).
         path = d.get("path") or d.get("absolutePath")
         if isinstance(path, str):
             action.file_path = path
-        if isinstance(d.get("command"), str):
-            action.command = d["command"]
+        action.command = _cmd(d)  # use_mcp_tool: inside its `arguments`
         action.network_host = url_hostname(d.get("url"))
     return action
 
