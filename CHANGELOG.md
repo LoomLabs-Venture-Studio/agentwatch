@@ -161,8 +161,11 @@ numbers refer to the GitHub repository.
   arguments (`args`, `arguments` or `argv`) are now read with the program (`command`, `cmd`,
   `program` or `executable`) for every agent whose log holds tool inputs, also inside an MCP
   wrapper's `arguments`, and for Cline's and VS Code's MCP tools, whose commands were not
-  read at all. An argument stays one word, so a commit message that names a command is not
-  one (a `$(...)` in it is still read as one). Calls that differ only in their arguments no longer count as one repeated step.
+  read at all. A split call is judged like the same command in one string, so a commit
+  message or search that names a dangerous command can be flagged, as it already was in
+  one string. Calls that differ only in their arguments no longer count as one repeated
+  step. Inside an MCP wrapper, a bare word with other fields beside it (`click`, `view`)
+  is an action's name, not a command.
   Numbers in an argument list are kept, an object is read as program + arguments in any key
   order, and a huge command with an open quote no longer takes minutes.
 - `check --security` no longer lists empty details (`file_path: None`).

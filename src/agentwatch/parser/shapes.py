@@ -88,6 +88,8 @@ _IN_DOUBLE = re.compile(r"[\\\"]")
 _SPACE = re.compile(r"\s")
 _SPECIAL = re.compile(r"[\s'\"\\;|&()<>#`]")
 _OPERATOR = re.compile(r"[|&;()]+|\d*[<>]\S*|[^\s'\"\\;|&()<>#`]+;")
+_SHELL_TEXT = re.compile(r"[;|&()<>`\n]")
+_BARE = re.compile(r"[\w./:-]+")
 _SCRIPT_FLAG = re.compile(r"-[a-z]*c|-command|/[ck]", re.I)
 
 
@@ -137,12 +139,15 @@ def _base(program: str) -> str:
     return program.replace("\\", "/").rsplit("/", 1)[-1]
 
 
-def _with_args(program: Any, d: dict) -> Any:
-    """*program* and the arguments beside it in *d*, as one shell text, or
-    *program* itself when there are none."""
-    text = program.rstrip() if isinstance(program, str) else (
-        _quoted(_words(program)) if isinstance(program, list)
-        and not any(isinstance(x, (list, dict)) for x in program) else command_text(program))
+def _joined(program: Any, d: dict) -> str | None:
+    """*program* and the arguments beside it in *d* as one command, None when
+    there are none."""
+    if isinstance(program, str):
+        text = program.rstrip()
+    elif isinstance(program, list) and not any(isinstance(x, (list, dict)) for x in program):
+        text = _quoted(_words(program))
+    else:
+        text = (command_text(program) or "").split("\n")[0]
     added = []
     for key in _ARGS_KEYS:
         args = _json(_json(d.get(key), "["), "{")
@@ -151,20 +156,37 @@ def _with_args(program: Any, d: dict) -> Any:
         elif isinstance(args, list):
             words = _words(args)
             if len(words) > 1 and (words[0] == text or key == "argv"
-                                   and _base(words[0]) == _base(text or "")):
+                                   and _base(words[0]) == _base(text)):
                 words = words[1:]  # execve style: argv[0] is the program again
-            last = (text or "").rsplit(None, 1)
+            last = text.rsplit(None, 1)
             added.append(_quoted(words, last[-1] if last else ""))
     added = [a for a in added if a.strip()]
-    return " ".join([_closed(text or ""), *added]) if added else program
+    return _closed(" ".join([_closed(text), *added])) if added else None
 
 
-def is_editor_action(inp: dict) -> bool:
-    """The text editor tool's input (`{"command": "view", "path": ...}`): its
-    ``command`` is no program."""
-    value = next((inp[k] for k in ("command", "cmd") if inp.get(k)), None)
-    return (isinstance(value, str) and value.strip() in _EDITOR_ACTIONS
-            and any(inp.get(k) for k in _PATH_KEYS))
+def _with_args(program: Any, d: dict) -> Any:
+    """*program* with the arguments beside it in *d*, or *program* itself when
+    there are none. Arguments never hide what the program alone shows (`... |
+    sh` + `a` runs a file `a`): one that is shell text of its own, or is not a
+    string, is kept as its own first line."""
+    joined = _joined(program, d)
+    if joined is None:
+        return program
+    alone = program if isinstance(program, str) else command_text(program) or ""
+    if isinstance(program, str) and not _SHELL_TEXT.search(program) or alone == joined:
+        return joined
+    return f"{_closed(alone)}\n{joined}"
+
+
+def nested_command(inp: Any, _depth: int = 3) -> Any:
+    """tool_command() for an input whose command is not the tool's own for sure
+    (inside an MCP wrapper, a Cline MCP tool): one bare word with other fields
+    beside it (`{"command": "click", "x": 1}`, `{"command": "view", "path":
+    ...}`) is an action's name, not a command. Read as one, calls that differ
+    in those fields would look like one repeated call."""
+    command = tool_command(inp, _depth=_depth)
+    text = command if isinstance(command, str) else command_text(command)
+    return None if text and len(inp) > 1 and _BARE.fullmatch(text) else command
 
 
 def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
@@ -185,9 +207,8 @@ def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
     ``program`` and ``executable`` count only with such arguments (they name
     other things too). With no command here, the inner input of an MCP wrapper
     (``arguments``, ``input``, ...: an object, or one as JSON text) is read the
-    same way, except an editor action, which is no command there: `view` alone
-    would make views of different files look like one repeated call. A command
-    without arguments is returned as it was sent."""
+    same way, except a bare word with other fields beside it (nested_command).
+    A command without arguments is returned as it was sent."""
     if not isinstance(inp, dict):
         return None
     has_args = any(isinstance(inp.get(k), (str, list)) for k in _ARGS_KEYS)
@@ -195,10 +216,11 @@ def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
     value = next((inp[k] for k in (keys + _PROGRAM_KEYS if has_args else keys) if inp.get(k)),
                  None)
     if value is None:
-        inner = (_json(inp.get(k), "{") for k in (_NESTED_KEYS if _depth else ()))
-        return next((c for d in inner if isinstance(d, dict) and not is_editor_action(d)
-                     and (c := tool_command(d, _depth=_depth - 1))), None)
-    if not has_args or is_editor_action(inp):
+        inner = (nested_command(_json(inp.get(k), "{"), _depth - 1)
+                 for k in (_NESTED_KEYS if _depth else ()))
+        return next((c for c in inner if c), None)
+    if not has_args or (isinstance(value, str) and value.strip() in _EDITOR_ACTIONS
+                        and any(inp.get(k) for k in _PATH_KEYS)):
         return value
     return _with_args(value, inp)
 
@@ -208,37 +230,37 @@ def command_text(value: Any) -> str | None:
     numbers is an argv (`bash -lc SCRIPT` keeps its quoting). Any string of
     several words may also be a command of its own, so it gets its own line, as
     does each string in a mixed list or an object; an object's program and
-    arguments are joined first, in whatever order they come (`{"args":
+    arguments are also joined, in whatever order they come (`{"args":
     [".env"], "program": "cat"}`), and else its words are. Without any string:
     the value as JSON."""
     from .codex import _argv_command
 
     lines: list[str] = []
+    joined: list[str | None] = []  # after the rest, so they can hide none of it
 
     def walk(v: Any) -> None:
         if isinstance(v, str):
             lines.append(v)
-        elif isinstance(v, list) and any(isinstance(x, str) for x in v) and not any(
-                isinstance(x, (list, dict)) for x in v):
-            argv = _words(v)
-            lines.append(_argv_command(argv))
-            lines.extend(x for x in argv if len(x.split(None, 1)) > 1)
+        elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+            lines.append(_argv_command(v))
+            lines.extend(x for x in v if len(x.split(None, 1)) > 1)
         elif isinstance(v, (list, dict)):
             items = v if isinstance(v, list) else list(v.values())
             if isinstance(v, dict):
-                program = next((v[k] for k in _PROGRAM_KEYS if isinstance(v.get(k), str)), None)
-                joined = program and _with_args(program, v)
-                if joined != program:
-                    lines.append(joined)
-                elif any(isinstance(x, list) for x in items):
+                if any(isinstance(x, list) for x in items):
                     lines.append(" ".join(
                         s for x in items for s in (x if isinstance(x, list) else [x])
                         if isinstance(s, str)))
+                program = next((v[k] for k in _PROGRAM_KEYS if isinstance(v.get(k), str)), None)
+                joined.append(program and _joined(program, v))
+            elif not any(isinstance(x, (list, dict)) for x in v):  # an argv with numbers
+                joined.append(_argv_command(_words(v)))
             for x in items:
                 walk(x)
 
     walk(value)
-    lines = [x for x in dict.fromkeys(lines) if x.strip()]
+    has_text = any(x.strip() for x in lines)
+    lines = [x for x in dict.fromkeys([*lines, *joined]) if x and x.strip()] if has_text else []
     if not lines:
         return json.dumps(value, ensure_ascii=False, default=str) if value else None
     if len(lines) > 1:  # a heredoc takes in the lines after it: last
