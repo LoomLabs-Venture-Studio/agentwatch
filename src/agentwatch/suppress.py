@@ -175,9 +175,13 @@ def ambiguous_id(warning: Any) -> bool:
     return False
 
 
-def _action_value(a: Any, source: str, limit: int | None, redact: Callable) -> Any:
-    """The detail value a detector derives from action *a* (see SIGNAL_FIELDS)."""
-    if source == "path_or_command":
+def _action_value(a: Any, source: str, limit: int | None, redact: Callable,
+                  risk: bool = False) -> Any:
+    """The detail value a detector derives from action *a* (see SIGNAL_FIELDS);
+    with *risk*, from its risk_path instead of its file_path."""
+    if risk and source in ("path_or_command", "file_path"):
+        value = a.risk_path
+    elif source == "path_or_command":
         value = a.file_path or a.command or ""
     else:
         value = getattr(a, source, None)
@@ -347,8 +351,8 @@ def _candidates(a: Any) -> Iterable[tuple[str, str]]:
     """(kind, text) of every string in *a* that may name a written file or a command."""
     if a.command:
         yield "command", a.command
-    if a.file_path:
-        yield "path", a.file_path
+    for path in a.scan_paths:
+        yield "path", path
     raw = getattr(a, "raw", None)
     for src in (raw, raw.get("input") if isinstance(raw, dict) else None):
         if isinstance(src, dict):
@@ -497,14 +501,19 @@ def resolve(supp: Suppressions, warnings: Iterable[Any], actions: list[Any],
         wanted = [(details.get(k), source, limit) for k, source, limit in keys]
         if all(v is None for v, _, _ in wanted):
             return False
-        found = [a for a in actions
-                 if all(_action_value(a, source, limit, redact_truncate) == v
-                        for v, source, limit in wanted)]
+        # An action has up to two paths: only the one behind *w* is cleared, so
+        # a finding on the other still shows.
+        found = [(a, ("risk_path",) if risk else fields)
+                 for risk in ((False, True) if "file_path" in fields else (False,))
+                 for a in actions
+                 if (a.risk_path or not risk)
+                 and all(_action_value(a, source, limit, redact_truncate, risk) == v
+                         for v, source, limit in wanted)]
         if not found:
             return False
         mine = neutral.setdefault(w.signal, {})
-        for a in found:
-            mine.setdefault(id(a), set()).update(fields)
+        for a, cleared in found:
+            mine.setdefault(id(a), set()).update(cleared)
         return True
 
     def consider(w: Any) -> bool:

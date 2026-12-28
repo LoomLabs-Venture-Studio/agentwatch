@@ -30,14 +30,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import (
-    _redact_truncate,
-    add_paths,
-    json_or_text,
-    note_unreadable,
-    url_hostname,
-    worst_path,
-)
+from .logs import _redact_truncate, add_paths, json_or_text, note_unreadable, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -160,7 +153,8 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
         elif name == "read_files":
             # files / file_paths / paths forms: N extensions/tools/schemas.ts:88-105.
             files = next((d[k] for k in ("files", "file_paths", "paths") if k in d), inp)
-            action.file_path = worst_path(_first_path(files), {"paths": files})
+            action.file_path = _first_path(files)
+            add_paths(action, {"paths": files})
         elif name == "editor" and isinstance(d.get("path"), str):
             action.file_path = d["path"]
         elif name == "fetch_web_content":

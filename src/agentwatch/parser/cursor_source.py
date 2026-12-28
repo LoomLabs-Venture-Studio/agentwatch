@@ -110,8 +110,12 @@ def fetch_composer_headers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]
         header["composerId"] = composer_id
         header["workspaceId"] = workspace_id
         header["createdAt"] = created_at
-        header["lastUpdatedAt"] = (
-            last_updated_at if isinstance(last_updated_at, (int, float)) else None)
+        if last_updated_at is not None and not isinstance(last_updated_at, (int, float)):
+            try:  # wrong type: a number sent as text, else the oldest there is
+                last_updated_at = float(last_updated_at)
+            except (TypeError, ValueError):
+                last_updated_at = 0
+        header["lastUpdatedAt"] = last_updated_at
         header["isArchived"] = bool(is_archived)
         header["isSubagent"] = bool(is_subagent)
         header["recency"] = recency

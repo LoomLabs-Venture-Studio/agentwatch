@@ -124,7 +124,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from .logs import _redact_truncate, classify_tool, json_or_text, worst_path
+from .logs import _redact_truncate, add_paths, classify_tool, json_or_text
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import command_text, path_risk
@@ -145,6 +145,7 @@ class _FunctionCall:
     file_path: str | None
     command: str | None
     workdir: Any = None  # as sent
+    args: Any = None
 
 
 @dataclass
@@ -243,8 +244,7 @@ def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
         cmd = _argv_command(cmd)
     elif not isinstance(cmd, str):
         cmd = command_text(cmd)  # wrong shape: still scanned
-    write = classify_codex_tool(name) in (ToolType.WRITE, ToolType.EDIT)
-    return worst_path(path, args, write), cmd or None
+    return path, cmd or None
 
 
 def _is_patch(name: str) -> bool:
@@ -458,7 +458,7 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
         workdir = args.get("workdir")
 
     return _FunctionCall(call_id=call_id, name=name, file_path=file_path, command=command,
-                         workdir=workdir)
+                         workdir=workdir, args=args)
 
 
 def _extract_function_call_output(payload: dict, era: str) -> _FunctionCallOutput | None:
@@ -658,8 +658,8 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
         path, command = _args_target(name, args) if isinstance(args, dict) else (None, None)
         failed = status == "failed"
         error = _redact_truncate(_error_text(item.get("error")) or "", 200) if failed else ""
-        return [action(classify_codex_tool(name), not failed, error or None, name,
-                       file_path=path, command=command)]
+        return [add_paths(action(classify_codex_tool(name), not failed, error or None, name,
+                                 file_path=path, command=command), args)]
     if kind == "ImageView":
         return [action(ToolType.READ, True, None, "view_image",
                        file_path=_uri_to_path(item.get("path")) or item.get("path"))]
@@ -850,6 +850,7 @@ class CodexParser:
                 cwd=_own_cwd(self._cwd, call.workdir),
                 raw=entry,
             )
+            add_paths(action, call.args)
             if not call.call_id:
                 # No call_id to correlate on -- surface immediately rather
                 # than buffering under a key that can never be matched.

@@ -93,7 +93,7 @@ class MaliciousSkillDetector(SecurityDetector):
                 )
 
             # Check for skill accessing sensitive files
-            if action.file_path and self._file_pattern.search(action.file_path):
+            for path in filter(self._file_pattern.search, action.scan_paths):
                 return Warning(
                     category=self.category,
                     severity=Severity.HIGH,
@@ -101,7 +101,7 @@ class MaliciousSkillDetector(SecurityDetector):
                     message=f"Skill '{action.skill_name}' accessing sensitive file",
                     details={
                         "skill": action.skill_name,
-                        "path": action.file_path,
+                        "path": path,
                     },
                 )
 

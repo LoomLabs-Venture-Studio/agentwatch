@@ -428,8 +428,14 @@ def url_hostname(url: Any) -> str | None:
 
 
 def add_paths(action: Action, args: Any) -> Action:
-    """*action*, standing for the riskiest of the ``paths`` in its *args*."""
-    action.file_path = worst_path(action.file_path, args, action.is_file_edit)
+    """*action*, with the riskiest of the ``paths`` in its *args* (an MCP tool
+    that takes several) as risk_path."""
+    more = args.get("paths") if isinstance(args, dict) else None
+    if isinstance(more, str) and more.lstrip()[:1] == "[":  # a list sent as JSON text
+        more = json_or_text(more)
+    if more:
+        action.risk_path = worst_path(
+            action.risk_path or action.file_path, more, action.is_file_edit) or action.risk_path
     return action
 
 

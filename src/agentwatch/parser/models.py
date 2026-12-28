@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 from agentwatch.cc_stats import usage_cost_usd
-from agentwatch.safe_text import json_loads
 
 from .security_patterns import (
     is_credential_like_path,
@@ -144,20 +143,23 @@ def host_text(value: Any) -> str | None:
     return _one_of(value, lambda h: int(bad.search(h) is not None))
 
 
-def worst_path(path: Any, args: Any, write: bool = False) -> Any:
-    """*path*, or the riskiest of the call's ``paths`` (an MCP tool that takes
-    several) if it is worse. Ordinary ones are left out: a call is not about one
-    of them, and calls that share a first path are not a loop."""
-    more = args.get("paths") if isinstance(args, dict) else None
-    if not more:
-        return path
-    if isinstance(more, str) and more.lstrip()[:1] == "[":  # a list sent as JSON text
-        try:
-            more = json_loads(more)
-        except ValueError:
-            pass
-    worst = max([*strings(path), *strings(more)], key=lambda p: path_risk(p, write), default=None)
-    return worst if worst is not None and path_risk(worst, write) else path
+def _strings(value: Any) -> list[str]:
+    """``shapes.strings`` for a value nested to any depth."""
+    out, todo = [], [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, (list, dict)):
+            todo.extend(reversed(v.values() if isinstance(v, dict) else v))
+    return out
+
+
+def worst_path(path: str | None, paths: Any, write: bool = False) -> str | None:
+    """The riskiest of a call's *paths*, if it is worse than *path*, else None."""
+    worst = max(_strings(paths), key=lambda p: path_risk(p, write), default=None)
+    floor = path_risk(path, write) if path else 0
+    return worst if worst is not None and path_risk(worst, write) > floor else None
 
 
 @dataclass
@@ -214,6 +216,15 @@ class Action:
     # per-entry `cwd`); None when the log records none.
     cwd: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    # The riskiest of an MCP call's ``paths``, when worse than file_path
+    # (worst_path). For the security checks only: the call is not about this one
+    # file, so loops, thrash and the other health checks read file_path.
+    risk_path: str | None = None
+
+    @property
+    def scan_paths(self) -> tuple[str, ...]:
+        """Every path the security checks read."""
+        return tuple(p for p in (self.file_path, self.risk_path) if p)
 
     def __post_init__(self) -> None:
         # The one place every parser's values pass: detectors, scoring and the
@@ -547,7 +558,7 @@ class ActionBuffer:
         # exact same regex/logic as its corresponding detector (imported
         # from `security_patterns.py`, or `Action.is_network` itself for
         # network activity) rather than reimplementing new detection logic.
-        if action.file_path and is_credential_like_path(action.file_path):
+        if any(map(is_credential_like_path, action.scan_paths)):
             self._stats.credential_accesses += 1
         elif isinstance(action.command, str) and _command_reads_credentials(action.command):
             # A shell read (`cat .env`): the same rule as the

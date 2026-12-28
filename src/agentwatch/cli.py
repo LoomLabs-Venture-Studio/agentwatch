@@ -2870,8 +2870,9 @@ def audit(
     Use --redact to replace found secrets with [REDACTED] in the log files.
 
     \b
-    Exit codes: 0 = no high or critical findings, 1 = at least one high,
-    2 = at least one critical, 3 = no session logs to scan. Medium, low
+    Exit codes: 0 = no high or critical findings, 1 = at least one high
+    or a file --redact could not rewrite, 2 = at least one critical, 3 = no
+    session logs to scan. Medium, low
     and --pii findings never fail.
     """
     from agentwatch.cc_stats import (
@@ -3024,11 +3025,11 @@ def audit(
                 )
             click.echo()
 
-    # Exit code: 2 if critical, 1 if high, 0 if clean
+    # Exit code: 2 if critical, 1 if high or a file could not be redacted, 0 if clean
     severities = {f.severity for f in all_findings}
     if "critical" in severities:
         sys.exit(2)
-    elif "high" in severities:
+    elif "high" in severities or redact_errors:
         sys.exit(1)
     sys.exit(0)
 

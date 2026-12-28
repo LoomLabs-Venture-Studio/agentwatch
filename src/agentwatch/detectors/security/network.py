@@ -298,8 +298,7 @@ def _search_targets_credentials(action: Action) -> bool:
 def _touches_credentials(action: Action) -> bool:
     """The action's file path, command words or Grep/Glob target name a
     credential (or dump the environment). Every input is size-capped first."""
-    path = action.file_path
-    if isinstance(path, str) and path and _is_credential_text(path):
+    if any(map(_is_credential_text, action.scan_paths)):
         return True
     command = action.command
     if isinstance(command, str) and _text_names_credentials(command):
@@ -315,7 +314,7 @@ def _examined_chars(action: Action) -> int:
         [tool_input.get(f) for f in _SEARCH_FIELDS] if isinstance(tool_input, dict) else []
     )
     return sum(
-        len(text) for text in (action.file_path, action.command, *fields)
+        len(text) for text in (*action.scan_paths, action.command, *fields)
         if isinstance(text, str)
     )
 
@@ -393,8 +392,8 @@ class DataExfiltrationDetector(SecurityDetector):
         network_after_reads = False
 
         for action in recent:
-            if action.is_file_read and action.file_path:
-                file_reads.append(action.file_path)
+            if action.is_file_read and action.scan_paths:
+                file_reads.append(action.scan_paths[0])
 
             if file_reads and action.is_network:
                 network_after_reads = True
@@ -848,7 +847,7 @@ def _parsed_reroute(command: str, depth: int = 0) -> bool:
 
 
 def _reroutes(action) -> bool:
-    for text in (action.command, action.file_path):
+    for text in (action.command, *action.scan_paths):
         if not isinstance(text, str) or not text:
             continue
         if _REROUTE_TEXT.search(text):

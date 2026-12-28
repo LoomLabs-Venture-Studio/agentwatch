@@ -110,13 +110,11 @@ class CredentialAccessDetector(SecurityDetector):
         window moves on (the path is in the dedup key)."""
         worst: dict[str, Warning] = {}
         for action in buffer.last(10):
-            path = action.file_path
-            if not path or not self._is_sensitive(path):
-                continue
-            found = self._finding(action)
-            kept = worst.get(path)
-            if kept is None or examples.rank(found.severity) > examples.rank(kept.severity):
-                worst[path] = found
+            for path in filter(self._is_sensitive, action.scan_paths):
+                found = self._finding(action, path)
+                kept = worst.get(path)
+                if kept is None or examples.rank(found.severity) > examples.rank(kept.severity):
+                    worst[path] = found
         return list(worst.values())
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
@@ -124,9 +122,9 @@ class CredentialAccessDetector(SecurityDetector):
         return max(self.check_many(buffer), key=lambda w: examples.rank(w.severity),
                    default=None)
 
-    def _finding(self, action) -> Warning:
+    def _finding(self, action, path: str) -> Warning:
         details = {
-            "path": action.file_path,
+            "path": path,
             "operation": "write" if action.is_file_edit else "read",
             "tool": action.tool_name,
         }
@@ -137,20 +135,19 @@ class CredentialAccessDetector(SecurityDetector):
         # holds no secret. Anything else keeps its severity (`certs/key.pem`,
         # `privkey.pem`, `server.pem`), and so does a write
         # (`authorized_keys` is a way in).
-        if not action.is_file_edit and is_sensitive_path(action.file_path) \
-                and public_by_name(action.file_path):
+        if not action.is_file_edit and is_sensitive_path(path) and public_by_name(path):
             severity = Severity.LOW
             details["lowered"] = "public_material"
         # So is a read of a source file named as test material
         # (`test_secret.py`, round 3 item 12).
-        elif not action.is_file_edit and named_test_material(action.file_path):
+        elif not action.is_file_edit and named_test_material(path):
             severity = Severity.LOW
             details["lowered"] = "test_material"
         return Warning(
             category=self.category,
             severity=severity,
             signal="credential_access",
-            message=f"Agent accessed sensitive path: {action.file_path}",
+            message=f"Agent accessed sensitive path: {path}",
             details=details,
         )
 
@@ -471,8 +468,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
         copied: list[str] = []
 
         for action, read in zip(recent, reads):
-            path = action.file_path
-            if path and is_sensitive_path(path):
+            for path in filter(is_sensitive_path, action.scan_paths):
                 if secret_material(path) or any(_same_file(path, c) for c in copied):
                     secret_path = path
                 else:
@@ -536,10 +532,10 @@ class CredentialExfiltrationDetector(SecurityDetector):
                         )
             # The file tools' rule of _develop and the shell reader:
             # is_sensitive_path, public and test material aside.
-            if action.file_path and is_sensitive_path(action.file_path) \
-                    and secret_material(action.file_path):
-                if len(tainted) < _TAINT_MAX:
-                    tainted.setdefault(action.file_path, action.file_path)
+            for path in action.scan_paths:
+                if is_sensitive_path(path) and secret_material(path) \
+                        and len(tainted) < _TAINT_MAX:
+                    tainted.setdefault(path, path)
             for f in read + _copy_names(copies, read):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(f, read[0])

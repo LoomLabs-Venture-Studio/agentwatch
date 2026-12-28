@@ -774,6 +774,9 @@ src/agentwatch/
                        request Complete, OpenCode finish=stop); Codex and
                        Copilot CLI emit a TURN_END record counted like a
                        usage record (is_usage_record)
+                       Action.risk_path: the riskiest of an MCP call's `paths`
+                       (worst_path); security checks read scan_paths (both),
+                       health checks file_path only (loop keys unchanged)
                        ActionBuffer merges a late tool result into its call
                        (`_sync_results`, `take_changed()`) and bumps
                        `revision` on any change (the dashboard's score cache
