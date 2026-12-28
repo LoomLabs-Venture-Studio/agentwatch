@@ -131,6 +131,20 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `sensitive_directory` and config-scan's credential allow-rule check recognise Windows paths
+  (`C:\Users\dev\.ssh\...`, `~\.aws\...`), and the short names `AWS~1`, `SSH~1`, `GNUPG~1`
+  and `CREDEN~1` count as the credential paths they stand for. `.env:Zone.Identifier`, the
+  mark Windows puts on a downloaded file, is no longer reported as the `.env` file (#303).
+- `remote_script` catches decoded text piped into an interpreter on a continued line
+  (`base64 -d x | \` then `python3`) and a decoder started by `xargs`
+  (`find . | xargs base64 -d | sh`). `bash x.sh <(zcat a.gz)` is no longer reported: the
+  script only receives the data. `bash <(base64 -d x)` and `source <(...)` still are (#328).
+- `chmod` on a system path held in a variable (`L=/etc/shadow; chmod 600 $L`) is CRITICAL,
+  as when the path is spelled out; it was LOW. A variable the command does not give a
+  literal value stays LOW (#333).
+- `remote_script` also reports a command that saves a download to a file and runs that same
+  file (`curl -o x URL && chmod +x x && ./x`, `wget -O x URL; bash x`). Running a different
+  file, or only downloading, is not reported (#333).
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

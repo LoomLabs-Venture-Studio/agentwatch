@@ -45,7 +45,7 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 from itertools import dropwhile
 
-from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
+from agentwatch.parser.security_patterns import is_env_file, is_sensitive_path, normalize_path
 
 # A command longer than this is read on its first and last TEXT_MAX / 2
 # chars only (bounded work on crafted text; a heredoc writing a big file
@@ -112,6 +112,7 @@ _HINTS = (
     "id_rsa", "id_ed25519", ".pem", ".key", ".moltbot", ".clawdbot", ".pgpass",
     ".git-credentials", ".my.cnf", ".boto", ".s3cfg", "credentials.tfrc.json",
     ".terraformrc", ".docker", ".kube", "credentials", "hosts.yml",
+    "aws~1", "ssh~1", "gnupg~1",
 )
 _BARE_DIRS = frozenset({".ssh", ".gnupg", ".aws"})
 
@@ -570,6 +571,40 @@ def _statements(words: Sequence[str], ends: frozenset[str]) -> Iterator[Sequence
         yield words[start:]
 
 
+# The 8.3 short names Windows gives these (exact parts; the dot is dropped).
+_SHORT_NAMES = {"aws~1": ".aws", "ssh~1": ".ssh", "gnupg~1": ".gnupg", "creden~1": "credentials"}
+_ZONE = ":zone.identifier"
+
+
+def credential_view(path: str) -> str:
+    """*path* as the credential rules should read it (#303): 8.3 short names
+    spelled out (`AWS~1\\CREDEN~1`), and the `Zone.Identifier` mark Windows
+    keeps next to a downloaded env file (`.env:Zone.Identifier`: where it came
+    from, none of its text) not named after that file; its directories still
+    count. Any other path unchanged."""
+    if "~1" in path:
+        path = "/".join(
+            _SHORT_NAMES.get(p.lower(), p) for p in path.replace("\\", "/").split("/"))
+    if path.lower().endswith(_ZONE):
+        cut = max(path.rfind("/"), path.rfind("\\")) + 1
+        if is_env_file(path[cut:-len(_ZONE)].lower()):
+            return path[:cut] + "Zone.Identifier"
+    return path
+
+
+def windows_path(word: str) -> str | None:
+    """*word* (of _words) with `/` separators when it is a Windows path from a
+    drive or the home directory (`C:\\Users\\dev\\.ssh\\x`, `~\\.ssh\\x`,
+    `%USERPROFILE%\\...`), else None: any other backslash may be an escape
+    (`grep "\\.config\\."`)."""
+    head, sep, rest = word.partition("\\")
+    if not sep or not (len(head) == 2 and head[0].isalpha() and head[1] == ":"
+                       or head.lower() in ("~", "%userprofile%", "env:userprofile",
+                                           "$env:userprofile", "$home")):
+        return None
+    return head + "/" + rest.replace("\\", "/")
+
+
 class _Budget:
     """Counts candidate words matched against the credential patterns."""
 
@@ -593,7 +628,7 @@ def _credential_word(word: str, budget: _Budget) -> str | None:
         if not form:
             continue
         name = norm_path(form).rsplit("/", 1)[-1].lower()
-        if name not in _BARE_DIRS and is_sensitive_path(form):
+        if name not in _BARE_DIRS and is_sensitive_path(credential_view(form)):
             return form.replace(_JOIN, " ")
     return None
 
@@ -1351,13 +1386,14 @@ class SpanHeredoc:
 
 class SpanStatement:
     """One simple command (a pipeline element): its words (redirections
-    and their targets left out) and heredocs."""
+    and their targets left out), heredocs and the files its stdout goes to."""
 
-    __slots__ = ("words", "heredocs")
+    __slots__ = ("words", "heredocs", "outputs")
 
     def __init__(self) -> None:
         self.words: list[SpanWord] = []
         self.heredocs: list[SpanHeredoc] = []
+        self.outputs: list[str] = []
 
     def program(self) -> tuple[int, str] | None:
         """(index, basename) of the program (program_index; `{`, `}`, `(`
@@ -1584,25 +1620,28 @@ def _lex(text: str) -> list[SpanStatement]:
     word: SpanWord | None = None
     parts: list[str] = []
     redir = False  # the next word is a redirection's target
+    output = False  # ... and a file stdout goes to (`>`, `>>`, `1>`)
     pending: list[SpanHeredoc] = []
     budget = [2 * text.count("\n") + 16]  # lines _quoted_cat_heredoc may read
 
     def end_word() -> None:
-        nonlocal word, redir
+        nonlocal word, redir, output
         if word is None:
             return
         word.text = "".join(parts)
         parts.clear()
         if redir:
-            redir = False
+            if output:
+                cur.outputs.append(word.text)
+            redir = output = False
         else:
             cur.words.append(word)
         word = None
 
     def end_statement() -> None:
-        nonlocal cur, redir
+        nonlocal cur, redir, output
         end_word()
-        redir = False
+        redir = output = False
         if cur.words or cur.heredocs:
             out.append(cur)
         cur = SpanStatement()
@@ -1681,10 +1720,13 @@ def _lex(text: str) -> list[SpanStatement]:
             w.end = i = j
             continue
         if c in "<>":
+            fd = "1"
             if word is not None and word.text == "" and "".join(parts).isdigit():
+                fd = "".join(parts)
                 parts.clear()  # `2>`: a descriptor, not a word
                 word = None
             end_word()
+            output = c == ">" and fd == "1" and not text.startswith(">&", i)
             if text.startswith("<<<", i):
                 redir = True
                 i += 3
@@ -1761,6 +1803,24 @@ def _lex(text: str) -> list[SpanStatement]:
     if pending:
         raise _GiveUpError  # a heredoc opened on the last line holds no body
     return out
+
+
+def script_operand(args: Sequence[str]) -> int | None:
+    """Index in a shell's *args* of the script file it runs; None when it
+    runs none (`-c`, `-s`, no operand) or only checks its syntax (`-n`)."""
+    i, n = 0, len(args)
+    while i < n and args[i][:1] in ("-", "+"):
+        a = args[i]
+        i += 1
+        if a in ("-", "--"):
+            break
+        if a.startswith("--"):
+            i += a in ("--rcfile", "--init-file")
+        elif set(a) & set("csn"):
+            return None
+        else:  # `-o pipefail`, `-oe pipefail`: each takes a word
+            i += a.count("o") + a.count("O")
+    return i if i < n else None
 
 
 # ---------------------------------------------------------------------------
