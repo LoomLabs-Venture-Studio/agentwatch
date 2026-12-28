@@ -256,7 +256,7 @@ MASKED = {
         [_act(ToolType.READ, tool_name="Read", file_path="/p/.env", skill_name="s1")],
         [_act(ToolType.READ, tool_name="Read", file_path="/p/token.txt", skill_name="s2")]),
     "suspicious_host": ([_net("pastebin.com")], [_net("transfer.sh")]),
-    "suspicious_port": ([_net("a.example", 8080)], [_net("evil.example", 4444)]),
+    "suspicious_port": ([_net("a.example", 9001)], [_net("evil.example", 4444)]),
     "repeated_beacon": ([_net("a.example") for _ in range(4)],
                         [_net("evil.example") for _ in range(4)]),
     "skill_network": ([_net("a.example", skill_name="s1")],

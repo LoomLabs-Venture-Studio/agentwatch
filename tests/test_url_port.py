@@ -110,6 +110,8 @@ def test_every_parser_sets_the_port(parser):
 @pytest.mark.parametrize("url", [
     "http://localhost:3000", "http://127.0.0.1:8080/", "http://localhost:8080/api",
     "http://[::1]:8080/", "http://0.0.0.0:5555/", "http://LOCALHOST:4444/",
+    "http://192.168.1.5:8080/", "http://app.localhost:8080/", "http://docs.example.com:8080/",
+    "http://app.localhost:5555/", "http://App.LOCALHOST:9001/",
     "https://a.example/", "https://a.example:443/", "http://a.example:80/",
     "http://a.example:8000/", "http://a.example:99999/", "http://a.example:abc/",
 ])
@@ -120,6 +122,8 @@ def test_ordinary_urls_stay_quiet(url):
 
 @pytest.mark.parametrize("url", [
     "http://localhost.evil.example:4444/", "http://127.0.0.1@evil.example:4444/",
+    "http://evillocalhost:4444/", "http://192.168.1.5:4444/",
+    *(f"http://a.example:{p}/" for p in (4444, 5555, 6666, 6667, 9001, 31337)),
 ])
 def test_a_host_that_only_looks_local_still_fires(url):
     assert "suspicious_port" in _signals(_fetch(url))
@@ -128,6 +132,8 @@ def test_a_host_that_only_looks_local_still_fires(url):
 def test_moltbot_port_field():
     # What develop reports: a port given in its own field, local or not.
     assert "suspicious_port" in _signals(_moltbot(host="localhost", port=8080))
+    assert "suspicious_port" in _signals(_moltbot(host="a.example", port=8080))
+    assert "suspicious_port" in _signals(_moltbot(url="http://a.example:8080/", port=8080))
     assert "suspicious_port" in _signals(_moltbot(url="http://127.0.0.1/", port=4444))
     assert _moltbot(host="a.example", port=22, url=EVIL).network_port == 22
     # the URL's port is not put on another host

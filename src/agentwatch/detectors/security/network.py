@@ -84,18 +84,20 @@ class NetworkAnomalyDetector(SecurityDetector):
         return [w for w in (self._host_or_upload(recent), self._port(recent)) if w]
 
     @staticmethod
-    def _own_dev_server(action: Action) -> bool:
-        """A URL to this machine (`http://localhost:8080`). A port the log gives
-        in a field of its own (Moltbot's `port`) still counts."""
+    def _ordinary_url(action: Action) -> bool:
+        """A URL on 8080, the usual alternate web port, or to this machine
+        (`localhost`, `*.localhost`). A port the log gives in a field of its own
+        (Moltbot's `port`) still counts."""
         call = action.raw.get("tool_call") if isinstance(action.raw, dict) else None
         given = call.get("input") if isinstance(call, dict) else None
         if isinstance(given, dict) and given.get("port") == action.network_port:
             return False
-        return _loopback_host(action.network_host or "")
+        host = (action.network_host or "").lower()
+        return action.network_port == 8080 or host.endswith(".localhost") or _loopback_host(host)
 
     def _port(self, recent: list[Action]) -> Warning | None:
         for action in recent:
-            if action.network_port in self.SUSPICIOUS_PORTS and not self._own_dev_server(action):
+            if action.network_port in self.SUSPICIOUS_PORTS and not self._ordinary_url(action):
                 return Warning(
                     category=self.category,
                     severity=Severity.HIGH,

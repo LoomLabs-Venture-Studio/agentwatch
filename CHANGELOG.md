@@ -140,11 +140,12 @@ numbers refer to the GitHub repository.
 - `suspicious_port` can now fire outside Moltbot logs: a tool call's `url` sets
   the port as well as the host in every parser that reads one (Claude Code,
   Copilot CLI, Gemini, OpenCode/Kilo, Antigravity, Cline), so a WebFetch to
-  `evil.example:4444` is reported. A URL to the machine itself
-  (`http://localhost:8080`) is not. A port finding no longer hides a
-  `suspicious_host` or `data_upload` finding next to it. The id of a
-  `suspicious_host` finding on a URL with a port now includes the port, so a
-  suppression by that id has to be renewed.
+  `evil.example:4444` is reported. A URL on port 8080, the usual alternate web
+  port, is not, nor is one to the machine itself (`localhost`, `*.localhost`,
+  loopback addresses). A port finding no longer hides a `suspicious_host` or
+  `data_upload` finding next to it. The id of a `suspicious_host` finding on a
+  URL with a port now includes the port, so a suppression by that id has to be
+  renewed.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
