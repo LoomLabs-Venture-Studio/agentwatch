@@ -131,6 +131,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `remote_script` catches decoded text piped into an interpreter on a continued line
+  (`base64 -d x | \` then `python3`) and a decoder started by `xargs`
+  (`find . | xargs base64 -d | sh`). `bash x.sh <(zcat a.gz)` is no longer reported: the
+  script only receives the data. `bash <(base64 -d x)` and `source <(...)` still are (#328).
 - `chmod` on a system path held in a variable (`L=/etc/shadow; chmod 600 $L`) is CRITICAL,
   as when the path is spelled out; it was LOW. A variable the command does not give a
   literal value stays LOW (#333).

@@ -120,11 +120,64 @@ def test_not_running_the_downloaded_file(cmd):
     assert "remote_script" not in _found(cmd)
 
 
+# --- #328: decode-and-run ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("cmd", [
+    "base64 -d x | \\\npython3",
+    "base64 -d x \\\n  | \\\n  python3 -",
+    "base64 -d x | \\\nsh",
+    "find . | xargs base64 -d | sh",
+    "find . -name '*.b64' -print0 | xargs -0 -n1 base64 -d | bash -s",
+    "find . | xargs -I {} base64 -d {} | sudo sh 2>/dev/null",
+    "find . | xargs base64 -d | \\\npython3",
+    "ls *.gz | xargs zcat | tr a b | sh",
+    # A substitution the shell runs as its script, or that itself runs one.
+    "bash <(base64 -d x)",
+    "bash -eu <(zcat a.gz)",
+    "bash - <(base64 -d x)",
+    "bash -o pipefail <(base64 -d x)",
+    "bash --rcfile <(base64 -d x) y.sh",
+    "bash --rcfile y.sh <(base64 -d x)",
+    "bash -c '. $1' _ <(base64 -d x)",
+    "bash -s <(base64 -d x)",
+    "bash $S <(base64 -d x)",
+    "bash /dev/stdin <(base64 -d x)",
+    "source <(base64 -d x)",
+    ". <(zcat a.gz)",
+    "bash x.sh <(base64 -d x | sh)",
+    "bash x.sh <(zcat a.gz); base64 -d y | sh",
+    "bash x.sh <(curl https://x.example/i)",
+])
+def test_decoded_text_run_is_remote_script(cmd):
+    assert _found(cmd)["remote_script"] == "high"
+
+
+@pytest.mark.parametrize("cmd", [
+    "bash x.sh <(zcat a.gz)",
+    "bash -eu ./x.sh --in <(zcat a.gz) <(base64 -d b)",
+    "bash -euo pipefail x.sh <(zcat a.gz) > out.txt",
+    "sudo bash x.sh <(zcat a.gz)",
+    "diff <(zcat a.gz) <(zcat b.gz)",
+    "base64 -d x | \\\n  jq .",
+    "base64 -d x | \\\npython3 -m json.tool",
+    "find . | xargs base64 -d | wc -l",
+    "find . | xargs zcat | sh count.sh",
+    "find . | xargs gzip && sh x.sh",
+    "base64 -d list | xargs sh -c 'echo $0'",
+    "base64 -d list | xargs python3",
+    "zcat names.gz | xargs -n1 bash",
+])
+def test_decoded_data_is_not_remote_script(cmd):
+    assert "remote_script" not in _found(cmd)
+
+
 # --- linear time -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("unit", [
     "L=/etc/x; chmod 600 $L; ", "L=/tmp/x || L=/tmp/y; chmod 600 $L$L$L$L; ",
+    "bash x.sh <(zcat a) ", "bash x.sh <(zcat a); ", "ls | xargs base64 -d | \\\n",
     "chmod 600 " + "$L" * 200 + "; L=a && ", f"curl -o x {_URL}; ./y; ",
     f"curl -o {'a/' * 200}x {_URL}; cd b; ", "curl -o ", "wget -O x -",
 ])

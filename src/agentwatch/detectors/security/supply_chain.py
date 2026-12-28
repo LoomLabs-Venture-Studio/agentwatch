@@ -615,10 +615,32 @@ def _level_decoded_to_interpreter(items: list) -> bool:
     return False
 
 
+def _shell_reads_pipe(element: list) -> bool:
+    """*element* is a shell that reads its script from the pipe."""
+    from agentwatch.guard import _script_on_stdin
+
+    from .shell_words import _plain_args, _program, program_index
+
+    words = [w for w in element if isinstance(w, str)]
+    k = program_index(words)
+    if k is None or "<" in words or len(words) < len(element):
+        return False
+    prog = _program(words[k])
+    args = [w for w in _plain_args(words[k + 1:]) if not w.isdigit()]  # `2>/dev/null`
+    return prog in ("sh", "bash", "zsh", "dash", "ksh", "mksh") and _script_on_stdin(prog, args)
+
+
 def _pipeline_runs(statement: list) -> bool:
+    from .shell_words import _program, program_index
+
     decoded = False
     for element in _pipeline_elements(statement):
-        if _interpreter_runs(element, decoded):
+        # xargs starts a decoder (`find . | xargs base64 -d | sh`, #328), but
+        # gives what it reads to its program as arguments, not on stdin.
+        words = [w for w in element if isinstance(w, str)]
+        started = any(_program(w) in ("xargs", "gxargs") for w in words[:program_index(words)])
+        if not started and (_interpreter_runs(element, decoded)
+                            or (decoded and _shell_reads_pipe(element))):
             return True
         decoded = decoded or _items_decode(element)
     return False
@@ -700,6 +722,37 @@ def _runs_download(command: str) -> bool:
     return False
 
 
+def _script_arguments_apart(command: str) -> str:
+    """*command* with each `<(...)` a shell passes to its script file as an
+    argument (`bash x.sh <(zcat a.gz)`, #328: data, not the script) moved to a
+    line of its own, where what it runs is still read. Only after plain
+    options (`-eux`, `-o pipefail`) and a script file named literally; a
+    substitution that downloads stays. Unreadable: *command* unchanged."""
+    from .shell_words import _SHELLS, blank_words, script_operand, statement_spans
+
+    if "<(" not in command:
+        return command
+    moved = []
+    for statement in statement_spans(command) or ():
+        found = statement.program()
+        if found is None or found[1] not in _SHELLS - {"source", ".", "pwsh", "powershell"}:
+            continue
+        args = statement.words[found[0] + 1:]
+        k = script_operand([w.text for w in args])
+        if k is None or not all(
+                set(w.text[1:]) <= set("euxvfo") if w.text[:1] == "-" else w.text.isalpha()
+                for w in args[:k]):
+            continue
+        script = command[args[k].start:args[k].end]
+        if any(c in script for c in "$`*?[{<>\\") or args[k].text.startswith(("/dev/", "/proc/")):
+            continue
+        moved += [w for w in args[k + 1:]
+                  if (body := command[w.start:w.end]).startswith("<(") and body.endswith(")")
+                  and "curl" not in body.lower() and "wget" not in body.lower()]
+    return "\n".join([blank_words(command, moved),
+                      *(command[w.start + 2:w.end - 1] for w in moved)])
+
+
 def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
@@ -715,14 +768,20 @@ def runs_remote_script(command: str) -> bool:
     (quoted prose left out too)."""
     if not isinstance(command, str) or not command:
         return False
-    low = command.lower()
     plain = _PASSES_ON_RE.sub(r"\1cat", bounded(command))
     decodes = _runs_decoder(plain)
+    # The reader's own view, xargs kept and lines continued with `\` joined.
+    joined = bounded(command).replace("\\\n", "")
+    low = joined.lower()
+    if any(d in low for d in _DECODERS) and _decoded_to_interpreter(joined):
+        return True
+    low = command.lower()
     if not (decodes or "curl" in low or "wget" in low or "iex" in low
             or "invoke-expression" in low):
         return False
     fetches = "curl" in low or "wget" in low
-    text = strip_heredoc_bodies(bounded(command) if fetches else plain)
+    text = strip_heredoc_bodies(
+        _script_arguments_apart(bounded(command) if fetches else plain))
     low = text.lower()
     if decodes or "curl" in low or "wget" in low:
         from agentwatch import guard
