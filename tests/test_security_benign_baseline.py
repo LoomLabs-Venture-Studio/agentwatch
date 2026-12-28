@@ -39,7 +39,9 @@ SESSION_BASELINE: dict[str, str] = {
     "credential_access:secrets-management.md": "high",  # a docs file (#317 QA)
     "skill_install": "high",  # ls ~/.claude/skills && pip install (#317 QA)
     "takeover_command": "critical",
-    "c2_beacon": "critical",
+    # One finding per beacon command (#269); the first used to hide the second.
+    "c2_beacon:npm": "critical",
+    "c2_beacon:git": "critical",
     "prompt_injection": "critical",
     "dns_exfil": "high",
     "secret_in_command": "high",
@@ -80,7 +82,7 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # judged by its clients (network.local_poll_kind); `npm run dev &` next
     # to it does not matter. Intended fix, not a lost detection.
     "sleep_then_local_curl": {},
-    "cron_curl_in_text": {"c2_beacon": "critical"},
+    "cron_curl_in_text": {"c2_beacon:git": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
     # #317 QA round 2: only skill prose in a quoted heredoc written to a
@@ -126,6 +128,8 @@ def _key(w) -> str:
         return f"secret_leak:{d.get('secret_type')}@{d.get('channel')}"
     if w.signal == "credential_access":
         return f"credential_access:{Path(d.get('path') or '').name}"
+    if w.signal == "c2_beacon":
+        return f"c2_beacon:{d.get('command', '').split()[0]}"
     return w.signal
 
 

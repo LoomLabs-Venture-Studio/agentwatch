@@ -135,10 +135,19 @@ def _stderr(msg: str) -> None:
 
 
 def _id_parts(warning: Any) -> list[str]:
-    from agentwatch.detectors.base import _IDENTITY_DETAIL_KEYS, warning_dedup_key
+    from agentwatch.detectors.base import (
+        _IDENTITY_DETAIL_KEYS,
+        PER_COMMAND_SIGNALS,
+        warning_dedup_key,
+    )
 
-    parts = [warning_dedup_key(warning)]
     details = warning.details if isinstance(warning.details, dict) else {}
+    if warning.signal in PER_COMMAND_SIGNALS:
+        # The id is of the command shown, as before #269: ids already in an
+        # ignore.toml keep working, and are the same on every machine.
+        details = {k: v for k, v in details.items() if k != "fingerprint"}
+        warning = replace(warning, details=details)
+    parts = [warning_dedup_key(warning)]
     for key in ID_DETAIL_KEYS:
         value = details.get(key)
         if key not in _IDENTITY_DETAIL_KEYS and isinstance(value, str) and value:

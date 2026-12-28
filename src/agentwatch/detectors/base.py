@@ -252,8 +252,15 @@ _IDENTITY_DETAIL_KEYS = (
     "target",
     # secret_scanner.secret_fingerprint() of a leaked value (keyed hash, never
     # the value): two different secrets of one type and channel are two findings.
+    # Also of a whole command, for PER_COMMAND_SIGNALS.
     "fingerprint",
 )
+
+# Signals with one finding per distinct command (details.fingerprint, of the
+# whole command). They deduct once from a score however many commands there are
+# (health.score), are capped per session (registry.SessionScan) and their
+# suppression id leaves the fingerprint out (suppress.finding_id).
+PER_COMMAND_SIGNALS = frozenset({"c2_beacon"})
 
 # Error text in a key is normalized first: its durations, pids, temp paths
 # and timestamps change on every run of the same failure.

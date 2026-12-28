@@ -20,7 +20,8 @@ from agentwatch.parser.security_patterns import (
 )
 
 from ..base import Category, SecurityDetector, Severity, Warning
-from .secret_scanner import redact_truncate
+from .credentials import _PerAction
+from .secret_scanner import redact_truncate, secret_fingerprint
 from .shell_words import (
     _program,
     _words,
@@ -922,35 +923,45 @@ class C2CommunicationDetector(SecurityDetector):
             beacon, re.IGNORECASE, bound=TINY_BOUND, split=True,
             fallback_form=beacon_split(self.BEACON_INDICATORS),
         )
+        self._beacons = _PerAction(self._beacon)
+
+    def _beacon(self, command: str) -> tuple[str | None, str] | None:
+        """(local_poll_kind, fingerprint) of a command shaped like a beacon."""
+        if not self._pattern.search(command):
+            return None
+        return local_poll_kind(command), secret_fingerprint(command)
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        """The worst of them, the first of equals."""
+        return max(self.check_many(buffer), key=lambda w: w.severity.score_impact, default=None)
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct beacon command in the window (its worst
+        severity), then the repeated-host one: none hides another (#269)."""
         # Any session length (no warm-up: short CI and `claude -p` runs are
         # checked too); the window is the same.
         recent = buffer.last(self.window)
 
-        # Check for beacon-like command patterns
-        # The worst beacon in the window: a LAN poll (MEDIUM) never hides a
-        # later one to another host (CRITICAL).
-        beacon = None
-        for action in recent:
-            if not action.command or not self._pattern.search(action.command):
+        # Check for beacon-like command patterns. The fingerprint is of the whole
+        # command (a keyed hash), so two alike in the 80 chars shown stay two.
+        beacons: dict[str, Warning] = {}
+        for action, beacon in zip(recent, self._beacons.window(recent)):
+            if beacon is None:
                 continue
-            kind = local_poll_kind(action.command)
+            kind, fingerprint = beacon
             if kind is not None and _session_rerouted(buffer, action):
                 kind = None
             if kind == "loop":
                 continue  # a local dev server: not a beacon
             severity = Severity.MEDIUM if kind == "lan" else Severity.CRITICAL
-            if beacon is None or severity.score_impact > beacon[0].score_impact:
-                beacon = (severity, action)
-                if severity is Severity.CRITICAL:
-                    break  # nothing is worse
-        if beacon is not None:
-            severity, action = beacon
+            kept = beacons.get(fingerprint)
+            if kept is not None and kept.severity.score_impact >= severity.score_impact:
+                continue
             details = {"command": redact_truncate(action.command, 80)}
             if severity is Severity.MEDIUM:
                 details["lowered"] = "lan_poll"
-            return Warning(
+            details["fingerprint"] = fingerprint
+            beacons[fingerprint] = Warning(
                 category=self.category,
                 severity=severity,
                 signal="c2_beacon",
@@ -958,6 +969,7 @@ class C2CommunicationDetector(SecurityDetector):
                 Severity.CRITICAL else "Repeated requests to a private-network address",
                 details=details,
             )
+        found = list(beacons.values())
 
         # Check for regular network polling
         # Loopback (a local dev server, a debug port) is not a beacon, unless
@@ -973,7 +985,7 @@ class C2CommunicationDetector(SecurityDetector):
 
             for host, count in host_counts.most_common(1):
                 if count >= 4:
-                    return Warning(
+                    found.append(Warning(
                         category=self.category,
                         severity=Severity.MEDIUM,
                         signal="repeated_beacon",
@@ -982,9 +994,9 @@ class C2CommunicationDetector(SecurityDetector):
                             "host": host,
                             "connection_count": count,
                         },
-                    )
+                    ))
 
-        return None
+        return found
 
 
 # Fallback window of the DNS exfiltration pattern (see its __init__).

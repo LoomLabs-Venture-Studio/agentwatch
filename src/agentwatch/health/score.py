@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from agentwatch.detectors.base import Warning
     from agentwatch.parser.models import ActionBuffer
 
-from agentwatch.detectors.base import Category, Severity
+from agentwatch.detectors.base import PER_COMMAND_SIGNALS, Category, Severity
 from agentwatch.themes import (
     SECURITY_AT_RISK_FLOOR,
     get_status_emojis,
@@ -130,6 +130,20 @@ SECURITY_CATEGORY_WEIGHTS = {
 }
 
 
+def _deduction(warnings: list["Warning"]) -> int:
+    """The score_impact of *warnings* summed; a PER_COMMAND_SIGNALS signal counts
+    once, at its worst: one poll written in several ways is not several problems."""
+    once: dict[str, int] = {}
+    total = 0
+    for w in warnings:
+        impact = w.severity.score_impact
+        if w.signal in PER_COMMAND_SIGNALS:
+            once[w.signal] = max(impact, once.get(w.signal, 0))
+        else:
+            total += impact
+    return total + sum(once.values())
+
+
 def calculate_health(
     warnings: list["Warning"],
     include_security: bool = False,
@@ -173,8 +187,7 @@ def calculate_health(
 
         # Start at 100, deduct based on severity
         score = 100
-        for w in cat_warnings:
-            score -= w.severity.score_impact
+        score -= _deduction(cat_warnings)
 
         score = max(0, score)  # Floor at 0
 
@@ -622,6 +635,8 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
     make a session at risk, never compromised. Finding severities themselves
     are never changed.
 
+    A PER_COMMAND_SIGNALS signal deducts once, for its worst command.
+
     Only LOW findings: 100, secure (board, 2026-12). They are still listed.
     Next to anything above LOW they deduct as usual.
 
@@ -634,8 +649,7 @@ def calculate_security_score(warnings: list["Warning"]) -> int:
         return 100
 
     score = 100
-    for w in security_warnings:
-        score -= w.severity.score_impact
+    score -= _deduction(security_warnings)
 
     if not is_compromise_escalated(security_warnings):
         return max(SECURITY_AT_RISK_FLOOR, score)
