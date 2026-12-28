@@ -190,6 +190,8 @@ def test_ordinary_calls_stay_quiet(parser, args):
     ({"args": [".env"]}, None),
 ])
 def test_not_joined(parser, args, command):
+    if parser == "cline-sdk" and command == "view":
+        command = None  # not a command, and never read there before
     action = _action(parser, args, "str_replace_based_edit_tool")
     assert action.command == command and _judge(action) == set()
 
@@ -280,6 +282,21 @@ def test_hook_ledger_and_loop_agree():
     (row,) = build([_action("claude", {"command": "rm", "args": ["-rf", "/p/x"]})],
                    "claude-code", "/p")[:1]
     assert (row["kind"], row["target"], row["destructive"]) == ("command", "rm -rf /p/x", True)
+
+
+@pytest.mark.parametrize("parser", ["claude", "cline-legacy", "cline-sdk"])
+@pytest.mark.parametrize("nested", [True, False])
+def test_views_of_different_files_are_not_a_loop(parser, nested):
+    def loop(inputs):
+        buffer = ActionBuffer()
+        for args in inputs:
+            args = {"tool_name": "x", "arguments": args} if nested else args
+            buffer.add(_action(parser, args, "use_mcp_tool"))
+        return LoopDetector().check(buffer)
+
+    assert loop([{"command": "view", "path": f"/p/{i}"} for i in range(10)]) is None
+    assert loop([{"command": "make", "args": [f"t{i}"]} for i in range(10)]) is None
+    assert loop([{"command": "make", "args": ["t"]}] * 10) is not None
 
 
 def test_ids():

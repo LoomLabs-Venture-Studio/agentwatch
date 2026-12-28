@@ -162,7 +162,7 @@ numbers refer to the GitHub repository.
   `program` or `executable`) for every agent whose log holds tool inputs, also inside an MCP
   wrapper's `arguments`, and for Cline's and VS Code's MCP tools, whose commands were not
   read at all. An argument stays one word, so a commit message that names a command is not
-  one. Calls that differ only in their arguments no longer count as one repeated step.
+  one (a `$(...)` in it is still read as one). Calls that differ only in their arguments no longer count as one repeated step.
   Numbers in an argument list are kept, an object is read as program + arguments in any key
   order, and a huge command with an open quote no longer takes minutes.
 - `check --security` no longer lists empty details (`file_path: None`).

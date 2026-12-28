@@ -31,7 +31,7 @@ from typing import Any
 from .logs import _redact_truncate, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
-from .shapes import command_text, tool_command
+from .shapes import command_text, is_editor_action, tool_command
 
 # L shared/tools.ts:8-36 (ClineDefaultTool).
 _LEGACY_TOOLS = {
@@ -157,7 +157,7 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
             first = reqs[0] if isinstance(reqs, list) and reqs else None
             url = first.get("url") if isinstance(first, dict) else None
             action.network_host = url_hostname(url)
-        elif name not in _SDK_TOOLS:  # an MCP server's tool
+        elif name not in _SDK_TOOLS and not is_editor_action(d):  # an MCP server's tool
             action.command = _cmd(d)
     else:
         # L handlers read block.params.path || absolutePath (WriteToFileToolHandler.ts:32-36).

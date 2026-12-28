@@ -159,6 +159,14 @@ def _with_args(program: Any, d: dict) -> Any:
     return " ".join([_closed(text or ""), *added]) if added else program
 
 
+def is_editor_action(inp: dict) -> bool:
+    """The text editor tool's input (`{"command": "view", "path": ...}`): its
+    ``command`` is no program."""
+    value = next((inp[k] for k in ("command", "cmd") if inp.get(k)), None)
+    return (isinstance(value, str) and value.strip() in _EDITOR_ACTIONS
+            and any(inp.get(k) for k in _PATH_KEYS))
+
+
 def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
     """The command in a tool call's input, for ``Action.command``: the first
     value under *keys* (default ``command``, ``cmd``), with its arguments.
@@ -177,7 +185,9 @@ def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
     ``program`` and ``executable`` count only with such arguments (they name
     other things too). With no command here, the inner input of an MCP wrapper
     (``arguments``, ``input``, ...: an object, or one as JSON text) is read the
-    same way. A command without arguments is returned as it was sent."""
+    same way, except an editor action, which is no command there: `view` alone
+    would make views of different files look like one repeated call. A command
+    without arguments is returned as it was sent."""
     if not isinstance(inp, dict):
         return None
     has_args = any(isinstance(inp.get(k), (str, list)) for k in _ARGS_KEYS)
@@ -185,11 +195,10 @@ def tool_command(inp: Any, *keys: str, _depth: int = 3) -> Any:
     value = next((inp[k] for k in (keys + _PROGRAM_KEYS if has_args else keys) if inp.get(k)),
                  None)
     if value is None:
-        inner = (tool_command(_json(inp.get(k), "{"), _depth=_depth - 1)
-                 for k in (_NESTED_KEYS if _depth else ()))
-        return next((c for c in inner if c), None)
-    if not has_args or (isinstance(value, str) and value.strip() in _EDITOR_ACTIONS
-                        and any(inp.get(k) for k in _PATH_KEYS)):
+        inner = (_json(inp.get(k), "{") for k in (_NESTED_KEYS if _depth else ()))
+        return next((c for d in inner if isinstance(d, dict) and not is_editor_action(d)
+                     and (c := tool_command(d, _depth=_depth - 1))), None)
+    if not has_args or is_editor_action(inp):
         return value
     return _with_args(value, inp)
 

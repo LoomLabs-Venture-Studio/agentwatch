@@ -476,7 +476,8 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
                     file_path = entry["input"].get(key)
                     break
 
-        command = tool_command(entry, "command", "cmd", "shell_command")  # or in "input"
+        command = (tool_command(entry, "command", "cmd", "shell_command")
+                   or tool_command(entry.get("input")))
 
         success = entry.get("success", True)
         if "error" in entry or "err" in entry:
