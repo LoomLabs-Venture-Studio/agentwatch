@@ -237,8 +237,9 @@ _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 # Findings kept per session for one PER_COMMAND_SIGNALS signal at one severity:
 # a session with thousands of beacon commands must not mean thousands of
-# findings and alerts. Per severity, so a worse one always finds room.
-MAX_COMMAND_FINDINGS = 10
+# findings and alerts. Per severity, so a worse one always finds room. Half of
+# the 10 findings `check` prints, so they never push all the others out.
+MAX_COMMAND_FINDINGS = 5
 
 # Security detectors that read a tool result's text (incoming_message,
 # error_message). They need no surrounding actions, so a result that lands on

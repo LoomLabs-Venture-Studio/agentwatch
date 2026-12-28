@@ -136,7 +136,7 @@ numbers refer to the GitHub repository.
   `--json`, alerts, SIEM export and `watch-all`, and a `repeated_beacon` finding
   is no longer hidden behind it. The same command repeated is still one finding.
   `details.fingerprint`, a keyed hash of the whole command, tells apart two
-  commands that start with the same 80 characters. At most 10 are kept per
+  commands that start with the same 80 characters. At most 5 are kept per
   session and severity; past that the last one has
   `details.more_not_listed`. However many commands there are, `c2_beacon`
   deducts from a score once, for the worst of them. Suppression ids are
