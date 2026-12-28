@@ -128,7 +128,7 @@ class SkillNetworkActivityDetector(SecurityDetector):
                     details={
                         "skill": action.skill_name,
                         "host": action.network_host,
-                        "port": action.network_port,
+                        "port": action.given_port,
                     },
                 )
 

@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .logs import _parse_timestamp, classify_tool, url_hostname
+from .logs import _parse_timestamp, classify_tool, url_hostname, url_port
 from .models import Action, ToolType
 from .shapes import tool_command
 
@@ -186,6 +186,7 @@ class GeminiParser:
             file_path=path,
             command=command,
             network_host=url_hostname(url),
+            network_port=url_port(url),
             error_message=error_message,
             session_id=self.session_id,
             raw=raw,

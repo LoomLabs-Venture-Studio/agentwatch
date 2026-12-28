@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .logs import _redact_truncate, url_hostname
+from .logs import _redact_truncate, url_hostname, url_port
 from .models import Action, ToolType
 from .opencode import _ms
 from .shapes import command_text, nested_command, strings, tool_command
@@ -165,6 +165,7 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
             first = reqs[0] if isinstance(reqs, list) and reqs else None
             url = first.get("url") if isinstance(first, dict) else None
             action.network_host = url_hostname(url)
+            action.network_port = url_port(url)
         elif name not in _SDK_TOOLS:  # an MCP server's tool
             action.command = _as_text(nested_command(d))
     else:
@@ -176,6 +177,7 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
         action.command = _as_text(
             tool_command(d) if d.get("command") else nested_command(d))
         action.network_host = url_hostname(d.get("url"))
+        action.network_port = url_port(d.get("url"))
     return action
 
 
