@@ -5,11 +5,13 @@ Commands here are test data: they are read by the detectors, never run.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
 
 import pytest
 
+from agentwatch.config_scan import scan
 from agentwatch.detectors.registry import create_registry
 from agentwatch.detectors.security.shell_words import TEXT_MAX
 from agentwatch.detectors.security.supply_chain import runs_remote_script
@@ -172,11 +174,102 @@ def test_decoded_data_is_not_remote_script(cmd):
     assert "remote_script" not in _found(cmd)
 
 
+# --- #303: Windows separators, short names, Zone.Identifier ------------------------
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\Users\dev\.ssh\config", r"C:\Users\dev\.gnupg\ring", r"C:\Users\Jane Doe\.config\gh\x",
+    r"~\.ssh\known_hosts", r"\\wsl$\Debian\home\dev\.ssh\x", r"C:\Users\dev\SSH~1\x",
+])
+def test_sensitive_directory_in_windows_form(path):
+    assert _found(path=path)["sensitive_directory"] == "medium"
+
+
+@pytest.mark.parametrize("cmd", [
+    r"dir C:\Users\dev\.ssh\ ", r'type "C:\Users\Jane Doe\.config\gh\x.txt"',
+    r"Get-Content ~\.gnupg\ring", r"type %USERPROFILE%\.ssh\config",
+    r"gc $env:USERPROFILE\.ssh\config", r"gc $HOME\.ssh\config",
+])
+def test_sensitive_directory_in_a_windows_command(cmd):
+    assert _found(cmd)["sensitive_directory"] == "medium"
+
+
+@pytest.mark.parametrize("cmd", [
+    r'grep -rn "vite\.config\.ts" src', r"sed -i 's/\.config/.conf/' a.txt",
+    r'rg "home\.config\.x" src', r'grep "\.ssh\b" docs', r"dir C:\proj\config\x",
+])
+def test_escaped_dots_are_not_a_windows_directory(cmd):
+    assert "sensitive_directory" not in _found(cmd)
+
+
+def test_a_windows_read_hides_no_other_directory_finding():
+    buffer = ActionBuffer()
+    for path, kind in ((r"C:\Users\dev\.ssh\a", ToolType.READ), ("/etc/hosts", ToolType.READ),
+                       (r"C:\Users\dev\.ssh\b", ToolType.WRITE)):
+        buffer.add(Action(timestamp=datetime(2026, 12, 1), tool_name="Read", tool_type=kind,
+                          success=True, file_path=path))
+    found = [(w.details["path"], w.severity.value)
+             for w in create_registry(mode="security").check_security(buffer)
+             if w.signal == "sensitive_directory"]
+    assert found == [("/etc/hosts", "medium"), (r"C:\Users\dev\.ssh\b", "high")]
+
+
+@pytest.mark.parametrize("path", [r"C:\Users\dev\AWS~1\CREDEN~1", "C:/Users/dev/aws~1/creden~1",
+                                  r"C:\Users\dev\SSH~1\x"])
+def test_short_names_of_credential_dirs(path):
+    assert _found(path=path)["credential_access"] == "high"
+    assert _found(f'type "{path}"')["credential_access"] == "high"
+
+
+@pytest.mark.parametrize("path", [r"C:\PROGRA~1\x.txt", r"C:\x\CREDEN~1", r"C:\x\AWS~2\y",
+                                  "notes~1/ssh/x"])
+def test_other_short_names_are_ordinary(path):
+    assert not _found(path=path)
+
+
+@pytest.mark.parametrize("path", [
+    ".env:Zone.Identifier", "/home/dev/proj/.env:Zone.Identifier",
+    r"C:\proj\.env.local:Zone.Identifier",
+])
+def test_zone_identifier_is_not_the_env_file(path):
+    assert not _found(path=path)
+    assert not _found(f"cat '{path}'")
+
+
+@pytest.mark.parametrize("path", [
+    ".env", r"C:\proj\.env::$DATA", ".env:x", "/home/dev/.ssh/.env:Zone.Identifier",
+    "id_rsa:Zone.Identifier",
+])
+def test_other_streams_stay_credentials(path):
+    assert _found(path=path)["credential_access"] == "high"
+
+
+@pytest.mark.parametrize("rule, covers", [
+    (r"Read(C:\Users\dev\.ssh\**)", True), (r"Read(~\.aws\**)", True),
+    (r"Edit(C:\Users\Jane Doe\.kube\*)", True), (r"Bash(type C:\Users\dev\.docker\*)", True),
+    (r"PowerShell(Get-Content ~\.gnupg\*)", True), ("Read(~/.ssh/**)", True),
+    ("Read(.env)", True), ("Bash(cat /p/.env /p/.env:Zone.Identifier)", True),
+    ("Read(.env:Zone.Identifier)", False), ("Bash(cat .env:Zone.Identifier)", False),
+    (r"Bash(grep -r \.docker\b *)", False), (r"Bash(grep 'x\.aws\.y' *)", False),
+    (r"Read(C:\proj\docs\**)", False),
+])
+def test_allow_rule_covering_windows_credential_dirs(tmp_path, monkeypatch, rule, covers):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": [rule]}}), encoding="utf-8")
+    findings = scan(tmp_path).findings
+    assert any("covers credential files" in str(f) for f in findings) is covers
+
+
 # --- linear time -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("unit", [
     "L=/etc/x; chmod 600 $L; ", "L=/tmp/x || L=/tmp/y; chmod 600 $L$L$L$L; ",
+    r"C:\Users\dev\x\ ", r"~\.ssh", "AWS~1\\", "/.env:Zone.Identifier ",
     "bash x.sh <(zcat a) ", "bash x.sh <(zcat a); ", "ls | xargs base64 -d | \\\n",
     "chmod 600 " + "$L" * 200 + "; L=a && ", f"curl -o x {_URL}; ./y; ",
     f"curl -o {'a/' * 200}x {_URL}; cd b; ", "curl -o ", "wget -O x -",

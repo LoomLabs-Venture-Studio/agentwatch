@@ -131,6 +131,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `sensitive_directory` and config-scan's credential allow-rule check recognise Windows paths
+  (`C:\Users\dev\.ssh\...`, `~\.aws\...`), and the short names `AWS~1`, `SSH~1`, `GNUPG~1`
+  and `CREDEN~1` count as the credential paths they stand for. `.env:Zone.Identifier`, the
+  mark Windows puts on a downloaded file, is no longer reported as the `.env` file (#303).
 - `remote_script` catches decoded text piped into an interpreter on a continued line
   (`base64 -d x | \` then `python3`) and a decoder started by `xargs`
   (`find . | xargs base64 -d | sh`). `bash x.sh <(zcat a.gz)` is no longer reported: the

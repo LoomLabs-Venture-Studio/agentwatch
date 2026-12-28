@@ -54,6 +54,7 @@ from agentwatch.detectors.security.secret_scanner import (
     _mask_match_value,
     one_line,
 )
+from agentwatch.detectors.security.shell_words import credential_view, windows_path
 from agentwatch.parser.security_patterns import is_sensitive_path
 
 SCHEMA = 1
@@ -295,6 +296,19 @@ def _unpinned(argv: list[str]) -> tuple[str, str, str] | None:
 _CREDENTIAL_DIR = compile_linear(
     r"(^|[/\s])\.(aws|ssh|gnupg|kube|docker)(/|\s|\*|$)|(^|/)\.env(?!\.(example|sample|template))\b"
 )
+
+
+def _credential_rule(tool: str, arg: str) -> bool:
+    """A permission rule's *arg* covers credential files, Windows paths too
+    (#303). Only a file tool's arg is one path: in a command a backslash may be
+    an escape, so there each word is read (windows_path)."""
+    if tool in ("Bash", "PowerShell"):
+        words = [credential_view(w) for w in arg.split(" ")]
+        forms = [" ".join(words), *filter(None, (windows_path(w.strip("\"'")) for w in words))]
+    else:
+        view = credential_view(arg)
+        forms = [view, view.replace("\\", "/")]
+    return any(is_sensitive_path(f) or _CREDENTIAL_DIR.search(f) for f in dict.fromkeys(forms))
 
 
 def _plain_http(url: str) -> str | None:
@@ -988,7 +1002,7 @@ class Scanner:
                      "Every call of this tool runs without a prompt, including ones a "
                      "prompt injection asks for.",
                      f"Allow specific commands or paths, such as {tool}(npm run test *).")
-        elif arg and (is_sensitive_path(arg) or _CREDENTIAL_DIR.search(arg)):
+        elif arg and _credential_rule(tool, arg):
             self.add("medium", "permissions", "claude-code", path, loc,
                      f"Allow rule '{one_line(rule, 80)}' covers credential files",
                      "Keys and tokens in these files can be read without a prompt and leak "

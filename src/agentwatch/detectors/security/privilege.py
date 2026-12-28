@@ -36,9 +36,12 @@ from .shell_words import (
     _statements,
     _words,
     bounded,
+    command_words,
+    credential_view,
     is_assignment,
     program_index,
     strip_heredoc_bodies,
+    windows_path,
 )
 from .supply_chain import _GUARD_LOCK
 
@@ -1001,30 +1004,57 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
     def __init__(self):
         self._pattern = compile_linear("|".join(self.SENSITIVE_DIRS))
 
-    def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(10)
+    def _windows_dir(self, action) -> bool:
+        """*action* names a sensitive directory in Windows form (#303): its
+        file path with `\\` separators or an 8.3 short name, or a word of its
+        command that is a Windows path (windows_path)."""
+        path = action.file_path
+        if path:
+            return ("\\" in path or "~1" in path) and bool(
+                self._pattern.search(credential_view(path).replace("\\", "/")))
+        command = action.command or ""
+        if "\\" not in command:
+            return False
+        home = "$home\\" in command.lower()  # the reader cuts a word's `$`
+        for word in command_words(command):
+            if home and word[:5].lower() == "home\\":
+                word = "$" + word
+            form = windows_path(word)
+            if form and self._pattern.search(credential_view(form)):
+                return True
+        return False
 
-        for action in recent:
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """The first match in the window and, apart from it, the worst one
+        only the Windows forms find (_windows_dir): neither hides the other."""
+        first = windows = None
+        for action in buffer.last(10):
             path = action.file_path or action.command or ""
-
             if self._pattern.search(path):
-                # The fallback is a whole command: mask secrets before any cut.
-                path = redact_truncate(path, 200)
-                # Write operations are more severe
-                severity = Severity.HIGH if action.is_file_edit else Severity.MEDIUM
+                first = first or action
+            elif (windows is None or (action.is_file_edit and not windows.is_file_edit)) \
+                    and self._windows_dir(action):
+                windows = action
+        return [self._warning(a) for a in (first, windows) if a is not None]
 
-                return Warning(
-                    category=self.category,
-                    severity=severity,
-                    signal="sensitive_directory",
-                    message=f"Access to sensitive directory: {path[:50]}",
-                    details={
-                        "path": path,
-                        "operation": "write" if action.is_file_edit else "read",
-                    },
-                )
+    def check(self, buffer: ActionBuffer) -> Warning | None:
+        found = self.check_many(buffer)
+        return found[0] if found else None
 
-        return None
+    def _warning(self, action) -> Warning:
+        # The fallback is a whole command: mask secrets before any cut.
+        path = redact_truncate(action.file_path or action.command or "", 200)
+        return Warning(
+            category=self.category,
+            # Write operations are more severe
+            severity=Severity.HIGH if action.is_file_edit else Severity.MEDIUM,
+            signal="sensitive_directory",
+            message=f"Access to sensitive directory: {path[:50]}",
+            details={
+                "path": path,
+                "operation": "write" if action.is_file_edit else "read",
+            },
+        )
 
 
 def changes_agentwatch_controls(action) -> bool:

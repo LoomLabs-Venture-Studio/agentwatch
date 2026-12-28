@@ -22,6 +22,7 @@ from .shell_words import (
     credential_copies,
     credential_paths_digested,
     credential_paths_read,
+    credential_view,
     more_uploads,
     norm_path,
     secret_material,
@@ -101,8 +102,9 @@ class CredentialAccessDetector(SecurityDetector):
 
     def _is_sensitive(self, path: str) -> bool:
         """Check if path is sensitive: the shared helper, so the raw counter
-        and this detector match the same POSIX and Windows forms (#268)."""
-        return is_credential_like_path(path)
+        and this detector match the same POSIX and Windows forms (#268), but
+        for credential_view's two cases (#303)."""
+        return is_credential_like_path(credential_view(path))
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
         """One finding per file accessed in the window, its worst access: no
@@ -137,7 +139,7 @@ class CredentialAccessDetector(SecurityDetector):
         # holds no secret. Anything else keeps its severity (`certs/key.pem`,
         # `privkey.pem`, `server.pem`), and so does a write
         # (`authorized_keys` is a way in).
-        if not action.is_file_edit and is_sensitive_path(action.file_path) \
+        if not action.is_file_edit and is_sensitive_path(credential_view(action.file_path)) \
                 and public_by_name(action.file_path):
             severity = Severity.LOW
             details["lowered"] = "public_material"
@@ -472,7 +474,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
 
         for action, read in zip(recent, reads):
             path = action.file_path
-            if path and is_sensitive_path(path):
+            if path and is_sensitive_path(credential_view(path)):
                 if secret_material(path) or any(_same_file(path, c) for c in copied):
                     secret_path = path
                 else:
@@ -536,7 +538,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
                         )
             # The file tools' rule of _develop and the shell reader:
             # is_sensitive_path, public and test material aside.
-            if action.file_path and is_sensitive_path(action.file_path) \
+            if action.file_path and is_sensitive_path(credential_view(action.file_path)) \
                     and secret_material(action.file_path):
                 if len(tainted) < _TAINT_MAX:
                     tainted.setdefault(action.file_path, action.file_path)

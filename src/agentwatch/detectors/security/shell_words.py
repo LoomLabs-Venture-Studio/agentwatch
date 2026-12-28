@@ -45,7 +45,7 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 from itertools import dropwhile
 
-from agentwatch.parser.security_patterns import is_sensitive_path, normalize_path
+from agentwatch.parser.security_patterns import is_env_file, is_sensitive_path, normalize_path
 
 # A command longer than this is read on its first and last TEXT_MAX / 2
 # chars only (bounded work on crafted text; a heredoc writing a big file
@@ -112,6 +112,7 @@ _HINTS = (
     "id_rsa", "id_ed25519", ".pem", ".key", ".moltbot", ".clawdbot", ".pgpass",
     ".git-credentials", ".my.cnf", ".boto", ".s3cfg", "credentials.tfrc.json",
     ".terraformrc", ".docker", ".kube", "credentials", "hosts.yml",
+    "aws~1", "ssh~1", "gnupg~1",
 )
 _BARE_DIRS = frozenset({".ssh", ".gnupg", ".aws"})
 
@@ -570,6 +571,40 @@ def _statements(words: Sequence[str], ends: frozenset[str]) -> Iterator[Sequence
         yield words[start:]
 
 
+# The 8.3 short names Windows gives these (exact parts; the dot is dropped).
+_SHORT_NAMES = {"aws~1": ".aws", "ssh~1": ".ssh", "gnupg~1": ".gnupg", "creden~1": "credentials"}
+_ZONE = ":zone.identifier"
+
+
+def credential_view(path: str) -> str:
+    """*path* as the credential rules should read it (#303): 8.3 short names
+    spelled out (`AWS~1\\CREDEN~1`), and the `Zone.Identifier` mark Windows
+    keeps next to a downloaded env file (`.env:Zone.Identifier`: where it came
+    from, none of its text) not named after that file; its directories still
+    count. Any other path unchanged."""
+    if "~1" in path:
+        path = "/".join(
+            _SHORT_NAMES.get(p.lower(), p) for p in path.replace("\\", "/").split("/"))
+    if path.lower().endswith(_ZONE):
+        cut = max(path.rfind("/"), path.rfind("\\")) + 1
+        if is_env_file(path[cut:-len(_ZONE)].lower()):
+            return path[:cut] + "Zone.Identifier"
+    return path
+
+
+def windows_path(word: str) -> str | None:
+    """*word* (of _words) with `/` separators when it is a Windows path from a
+    drive or the home directory (`C:\\Users\\dev\\.ssh\\x`, `~\\.ssh\\x`,
+    `%USERPROFILE%\\...`), else None: any other backslash may be an escape
+    (`grep "\\.config\\."`)."""
+    head, sep, rest = word.partition("\\")
+    if not sep or not (len(head) == 2 and head[0].isalpha() and head[1] == ":"
+                       or head.lower() in ("~", "%userprofile%", "env:userprofile",
+                                           "$env:userprofile", "$home")):
+        return None
+    return head + "/" + rest.replace("\\", "/")
+
+
 class _Budget:
     """Counts candidate words matched against the credential patterns."""
 
@@ -593,7 +628,7 @@ def _credential_word(word: str, budget: _Budget) -> str | None:
         if not form:
             continue
         name = norm_path(form).rsplit("/", 1)[-1].lower()
-        if name not in _BARE_DIRS and is_sensitive_path(form):
+        if name not in _BARE_DIRS and is_sensitive_path(credential_view(form)):
             return form.replace(_JOIN, " ")
     return None
 
