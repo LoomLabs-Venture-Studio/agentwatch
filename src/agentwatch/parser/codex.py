@@ -42,7 +42,7 @@ already provide ordering). ``ResponseItem`` (the ``response_item`` payload)
 is itself internally tagged (``#[serde(tag = "type")]``, no further
 nesting) with real ``FunctionCall`` fields matching this module's
 extraction exactly: ``id: Option``, ``name: String``,
-``arguments: String`` (JSON-encoded — confirms ``_coerce_json``'s
+``arguments: String`` (JSON-encoded — confirms ``json_or_text``'s
 string-or-already-parsed handling), ``call_id: String``.
 
 **Sprint 9 (2026-07-14) implemented the ExecCommandEnd/PatchApplyEnd
@@ -124,9 +124,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from agentwatch.safe_text import json_loads
-
-from .logs import _redact_truncate, classify_tool, worst_path
+from .logs import _redact_truncate, classify_tool, json_or_text, worst_path
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import command_text, path_risk
@@ -423,19 +421,6 @@ def _detect_codex_era(entry: dict) -> str:
     return "oldest"
 
 
-def _coerce_json(value: Any) -> Any:
-    """Best-effort JSON-decode a value that may already be a dict/list, a
-    JSON-encoded string (Codex's ``arguments``/``output`` fields are
-    plausibly serialized JSON strings, matching OpenAI function-calling
-    conventions elsewhere), or something else entirely."""
-    if isinstance(value, str):
-        try:
-            return json_loads(value)
-        except (TypeError, ValueError):
-            return value
-    return value
-
-
 def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
     """Extract a ``function_call`` response_item's fields from *payload*.
 
@@ -462,7 +447,7 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
     call_id = payload.get("call_id") or payload.get("id")
     name = payload.get("name") or "unknown"
 
-    args = _coerce_json(payload.get("arguments"))
+    args = json_or_text(payload.get("arguments"))
     file_path = command = workdir = None
     if payload["type"] == "custom_tool_call":
         # Freeform tool: ``input`` is one raw string (models.rs

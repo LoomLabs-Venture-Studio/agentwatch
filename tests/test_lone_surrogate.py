@@ -7,7 +7,10 @@ import json
 import os
 import random
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,7 @@ from test_cursor_source import build_fixture_db
 from test_gemini import LINES as GEMINI
 from test_loop_breaker import _denied, _hook, _loop
 from test_malformed_logs import CLAUDE, CODEX, FLAT, MOLTBOT, VSCODE
+from test_opencode import FIXTURE as OPENCODE
 from test_visual import _get, sandbox, server  # noqa: F401 -- fixtures
 
 from agentwatch import coach
@@ -87,9 +91,81 @@ def test_json_loads_changes_only_lone_surrogates():
     assert json_loads(r'{"\ud800": ["\ud83d\ude00", "\\ud800"]}') == {
         "\ufffd": ["\U0001f600", r"\ud800"]}
     assert json_loads(b'"a\xff\xed\xa0\x80"').startswith("a\ufffd")
-    for bad in ("[" * 200_000, "{", "1" * 5000):
+    for bad in ("[" * 100_000, "{", "1" * 5000, ""):  # too deep: like any bad JSON
         with pytest.raises(ValueError):
             json_loads(bad)
+
+
+DEEP = "[" * 100_000 + "1" + "]" * 100_000  # over the limit on every Python
+
+
+def _deep(value):
+    """*value* as JSON, its "@@" nested too deeply to decode."""
+    return json.dumps(value).replace('"@@"', DEEP)
+
+
+def _deep_cursor(tmp_path):
+    build_fixture_db(tmp_path / "state.vscdb")
+    conn = sqlite3.connect(tmp_path / "state.vscdb")
+    conn.execute("UPDATE cursorDiskKV SET value = ? WHERE rowid = "
+                 "(SELECT min(rowid) FROM cursorDiskKV WHERE key LIKE 'bubbleId%')",
+                 (_deep({"type": 1, "text": ATTACK, "x": "@@"}),))
+    conn.commit()
+    conn.close()
+    return tmp_path / "state.vscdb"
+
+
+def _deep_opencode(tmp_path):
+    db = tmp_path / "opencode.db"
+    shutil.copy(OPENCODE, db)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE part SET data = ? WHERE data LIKE '%\"type\":\"tool\"%'", (_deep(
+        {"type": "tool", "tool": "bash", "state": {"input": {"command": ATTACK}}, "x": "@@"}),))
+    assert conn.total_changes
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _deep_codex(tmp_path):
+    call = {"timestamp": "2026-01-01T00:00:01Z", "type": "response_item", "payload": {
+        "type": "function_call", "name": "exec_command", "call_id": "c",
+        "arguments": _deep({"cmd": ATTACK, "x": "@@"})}}
+    return _log(tmp_path / "rollout-2026.jsonl", [CODEX[0], call, *CODEX[1:]])
+
+
+@pytest.mark.parametrize("store", [_deep_cursor, _deep_opencode, _deep_codex])
+@pytest.mark.parametrize("command", [["security-scan"], ["check", "--security"]])
+def test_a_too_deep_row_never_looks_clean(tmp_path, store, command):
+    log = str(store(tmp_path))
+    res = CliRunner().invoke(cli, [*command, "--log", log])
+    assert isinstance(res.exception, (SystemExit, type(None)))
+    assert "could not be read" in res.stderr
+    out = json.loads(CliRunner().invoke(cli, [*command, "--json", "--log", log]).stdout)
+    assert out["unreadable_lines"] >= 1
+
+
+def test_audit_of_a_too_deep_line_never_looks_clean(sandbox):  # noqa: F811
+    for old in sandbox.glob("*.jsonl"):
+        old.unlink()
+    (sandbox / "a.jsonl").write_text(_deep(_row("ls", x="@@")) + "\n")
+    res = CliRunner().invoke(cli, ["audit", "--all"])
+    assert "could not be read" in res.stderr
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "Stop"])
+def test_the_hook_exits_0_on_a_too_deep_payload_or_transcript(tmp_path, monkeypatch, event):
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "data"))
+    log = tmp_path / "s.jsonl"
+    log.write_text(_deep(_row("ls", x="@@")) + "\n")
+    for tool_input in ({"command": "ls"}, {"command": "ls", "x": "@@"}):
+        payload = _deep({"session_id": "s", "transcript_path": str(log), "cwd": str(tmp_path),
+                         "hook_event_name": event, "tool_name": "Bash", "tool_use_id": "t",
+                         "tool_input": tool_input})
+        res = subprocess.run(
+            [sys.executable, "-c", "from agentwatch._entry import main; main()", "hook"],
+            input=payload, capture_output=True, text=True)
+        assert (res.returncode, res.stdout) == (0, "")
 
 
 @pytest.mark.parametrize("args", [

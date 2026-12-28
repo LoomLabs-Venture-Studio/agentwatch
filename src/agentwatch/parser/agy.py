@@ -27,11 +27,15 @@ is the directory name), so the parser is given one.
 from __future__ import annotations
 
 import re
-from typing import Any
 
-from agentwatch.safe_text import json_loads
-
-from .logs import _parse_timestamp, add_paths, classify_tool, error_text, url_hostname
+from .logs import (
+    _parse_timestamp,
+    add_paths,
+    classify_tool,
+    error_text,
+    json_or_text,
+    url_hostname,
+)
 from .models import Action, ToolType
 
 _PATH_ARGS = ("AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath")
@@ -44,15 +48,6 @@ _EXIT_CODE = re.compile(
     r"\A(?:(?:Created|Completed) At:[^\n]*\n|[ \t\r]*\n)*The command exited with code (-?\d+)\."
 )
 _USER_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?(?:</USER_REQUEST>|\Z)", re.DOTALL)
-
-
-def _decode(value: Any) -> Any:
-    if isinstance(value, str):
-        try:
-            return json_loads(value)
-        except ValueError:
-            return value
-    return value
 
 
 class AgyParser:
@@ -94,7 +89,7 @@ class AgyParser:
                     continue
                 name = call.get("name") or "unknown"
                 args = call.get("args") if isinstance(call.get("args"), dict) else {}
-                args = {k: _decode(v) for k, v in args.items()}
+                args = {k: json_or_text(v) for k, v in args.items()}
                 path = next((args[k] for k in _PATH_ARGS if args.get(k)), None)
                 command = args.get("CommandLine")
                 call_raw = dict(raw)  # per call: the result is stored into it

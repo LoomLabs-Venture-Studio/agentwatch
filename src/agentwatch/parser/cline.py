@@ -30,7 +30,14 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import _redact_truncate, add_paths, note_unreadable, url_hostname, worst_path
+from .logs import (
+    _redact_truncate,
+    add_paths,
+    json_or_text,
+    note_unreadable,
+    url_hostname,
+    worst_path,
+)
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -169,12 +176,7 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
         if isinstance(d.get("command"), str):
             action.command = d["command"]
         action.network_host = url_hostname(d.get("url"))
-    inner = d.get("arguments")  # use_mcp_tool: the MCP tool's own input, as JSON text
-    if isinstance(inner, str):
-        try:
-            inner = json_loads(inner)
-        except ValueError:
-            pass
+    inner = json_or_text(d.get("arguments"))  # use_mcp_tool: the MCP tool's input, as JSON text
     return add_paths(add_paths(action, d), inner)
 
 

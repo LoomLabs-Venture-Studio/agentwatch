@@ -42,6 +42,20 @@ def note_unreadable(line: str = "\n", exc: Exception | None = None) -> None:
         lines.append(1)
 
 
+def json_or_text(value: Any) -> Any:
+    """The JSON in a string field of a call, else the string itself. Too deep or
+    too large a number to decode: counted as unreadable, for what it holds may
+    not be checked."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json_loads(value)
+    except ValueError as exc:
+        if not isinstance(exc, json.JSONDecodeError):
+            note_unreadable()
+        return value
+
+
 def __getattr__(name: str):
     # DEFAULT_SEARCH_PATHS (common agent log locations) is lazy: Path.home()
     # raises without a home dir, and that must not break importing the parser.
