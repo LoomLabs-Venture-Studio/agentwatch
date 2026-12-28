@@ -6,7 +6,7 @@ import pytest
 from click.testing import CliRunner
 
 from agentwatch.cli import cli
-from agentwatch.parser.logs import is_user_prompt, parse_file
+from agentwatch.parser.logs import _MAX_PENDING_CALLS, is_user_prompt, parse_file
 from agentwatch.parser.models import ActionBuffer, is_tool_call
 from agentwatch.parser.watcher import LogWatcher
 
@@ -149,3 +149,18 @@ def test_is_user_prompt_shapes():
     assert is_user_prompt(_prompt(1)) and not is_user_prompt(_result(1, "t1"))
     assert not is_user_prompt(_prompt(1, "")) and not is_user_prompt(_line("user", 1))
     assert not is_user_prompt(_use(1, "t1"))
+
+
+def test_pending_records_are_capped_and_the_oldest_is_emitted(tmp_path):
+    n = _MAX_PENDING_CALLS
+    log = _append(tmp_path / "s1.jsonl", _use(1, "t"), _started(2, "c0", RISKY),
+                  *(_started(3, f"c{i}", f"ls d{i}") for i in range(1, n)))
+    watcher = LogWatcher(log)
+    assert _commands(watcher._read_new_lines()) == ["npm test"]
+    _append(log, _started(4, f"c{n}", "ls last"))
+    assert _commands(watcher._read_new_lines()) == [RISKY]
+    assert len(watcher._claude_parser._started) == n
+    _append(log, _use(5, "c0", RISKY), _started(6, "c0", RISKY), _prompt(7))
+    rest = _commands(watcher._read_new_lines())
+    assert rest == [f"ls d{i}" for i in range(1, n)] + ["ls last"]  # each once, c0 not again
+    assert sorted(_commands(parse_file(log))) == sorted(["npm test", RISKY, *rest])

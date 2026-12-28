@@ -143,9 +143,8 @@ numbers refer to the GitHub repository.
   `evil.example:4444` is reported. A URL on port 8080, the usual alternate web
   port, is not, nor is one to the machine itself (`localhost`, `*.localhost`,
   loopback addresses). A port finding no longer hides a `suspicious_host` or
-  `data_upload` finding next to it. The id of a `suspicious_host` finding on a
-  URL with a port now includes the port, so a suppression by that id has to be
-  renewed.
+  `data_upload` finding next to it. Ids of other findings
+  don't change, so suppressions by id keep working.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

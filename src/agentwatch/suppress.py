@@ -84,7 +84,7 @@ ID_PORT_KEYS = ("port", "network_port")
 # signal not listed here (its finding is not tied to one action: counts,
 # lists, chains, secrets, observed endpoints) floors when suppressed by id.
 # Sources: "command", "file_path", "network_host", "network_port",
-# "skill_name", and "path_or_command" (sensitive_directory reads
+# "given_port" (Action.given_port), "skill_name", and "path_or_command" (sensitive_directory reads
 # file_path or command).
 _CMD = ("command",)
 _NET = ("network_host", "network_port")
@@ -101,12 +101,12 @@ SIGNAL_FIELDS: dict[str, tuple[tuple[tuple[str, str, int | None], ...], tuple[st
     "credential_access": ((("path", "file_path", None),), ("file_path",)),
     "skill_credential_access": ((("skill", "skill_name", None), ("path", "file_path", None)),
                                 ("file_path",)),
-    "suspicious_host": ((("host", "network_host", None), ("port", "network_port", None)), _NET),
+    "suspicious_host": ((("host", "network_host", None), ("port", "given_port", None)), _NET),
     "suspicious_port": ((("host", "network_host", None), ("port", "network_port", None)), _NET),
     "repeated_beacon": ((("host", "network_host", None),), _NET),
     # its own action would still be a skill making a request: drop the skill
     "skill_network": ((("skill", "skill_name", None), ("host", "network_host", None),
-                       ("port", "network_port", None)), ("skill_name",)),
+                       ("port", "given_port", None)), ("skill_name",)),
     "new_skill": ((("skill", "skill_name", None),), ("skill_name",)),
 }
 # What redact_secrets leaves in place of a secret (secret_scanner._mask_value).

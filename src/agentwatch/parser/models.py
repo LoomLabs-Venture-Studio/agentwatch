@@ -240,6 +240,16 @@ class Action:
     def is_network(self) -> bool:
         return self.network_host is not None or self.network_port is not None
 
+    @property
+    def given_port(self) -> int | None:
+        """network_port when the log gives it in a field of its own (Moltbot's
+        ``port``), None when it was read from the URL. Findings about the host
+        carry this one, so a port in a URL does not change their id (#271)."""
+        call = self.raw.get("tool_call") if isinstance(self.raw, dict) else None
+        given = call.get("input") if isinstance(call, dict) else None
+        port = given.get("port") if isinstance(given, dict) else None
+        return port if port == self.network_port else None
+
 
 # Context window sizes (tokens). A call bigger than 200K proves a 1M window.
 CONTEXT_WINDOW_200K = 200_000

@@ -132,13 +132,19 @@ class ClaudeCodeParser:
         self._calls: OrderedDict[str, Action] = OrderedDict()  # tool_use id -> Action
         self._started: dict[str, dict] = {}  # call-started records with no tool_use yet
         self._used: set[str] = set()  # tool_use ids seen
-        self._flushed: set[str] = set()  # ids flush() returned
+        self._flushed: set[str] = set()  # ids emitted as orphans
 
     def parse_entry(self, entry: dict) -> list[Action]:
         if entry.get("type") == "call-started":
             tool_use_id = entry.get("toolUseId")
             if isinstance(tool_use_id, str) and tool_use_id not in self._used:
                 self._started[tool_use_id] = entry
+                if len(self._started) > _MAX_PENDING_CALLS:
+                    # Over the cap the oldest is emitted, never dropped: its
+                    # command must still be checked. A tool_use that comes
+                    # later only adds its tokens, as after flush().
+                    oldest = next(iter(self._started))
+                    return self._orphan(oldest, self._started.pop(oldest))
             return []
         result = _parse_claude_code(entry, self)
         if result is None:
@@ -148,17 +154,20 @@ class ClaudeCodeParser:
     def flush(self) -> list[Action]:
         """The orphaned calls, once each, parsed like any ``tool_use``."""
         started, self._started = self._started, {}
-        actions = [action for tool_use_id, record in started.items()
-                   for action in self.parse_entry({
-                       "type": "assistant",
-                       "timestamp": record.get("timestamp"),
-                       "sessionId": record.get("sessionId"),
-                       "message": {"role": "assistant", "content": [{
-                           "type": "tool_use", "id": tool_use_id,
-                           "name": record.get("name") or "unknown",
-                           "input": record.get("input"),
-                       }]}})]
-        self._flushed.update(started)
+        return [a for tool_use_id, record in started.items()
+                for a in self._orphan(tool_use_id, record)]
+
+    def _orphan(self, tool_use_id: str, record: dict) -> list[Action]:
+        actions = self.parse_entry({
+            "type": "assistant",
+            "timestamp": record.get("timestamp"),
+            "sessionId": record.get("sessionId"),
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use", "id": tool_use_id,
+                "name": record.get("name") or "unknown",
+                "input": record.get("input"),
+            }]}})
+        self._flushed.add(tool_use_id)
         return actions
 
     def _remember_call(self, tool_use_id: Any, action: Action) -> None:

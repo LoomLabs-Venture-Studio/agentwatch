@@ -88,9 +88,7 @@ class NetworkAnomalyDetector(SecurityDetector):
         """A URL on 8080, the usual alternate web port, or to this machine
         (`localhost`, `*.localhost`). A port the log gives in a field of its own
         (Moltbot's `port`) still counts."""
-        call = action.raw.get("tool_call") if isinstance(action.raw, dict) else None
-        given = call.get("input") if isinstance(call, dict) else None
-        if isinstance(given, dict) and given.get("port") == action.network_port:
+        if action.given_port is not None:
             return False
         host = (action.network_host or "").lower()
         return action.network_port == 8080 or host.endswith(".localhost") or _loopback_host(host)
@@ -122,7 +120,7 @@ class NetworkAnomalyDetector(SecurityDetector):
                         message=f"Connection to suspicious host: {action.network_host}",
                         details={
                             "host": action.network_host,
-                            "port": action.network_port,
+                            "port": action.given_port,
                         },
                     )
 

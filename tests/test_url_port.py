@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from agentwatch import suppress
 from agentwatch.detectors.registry import create_registry
 from agentwatch.parser.agy import AgyParser
 from agentwatch.parser.cline import _tool_action
@@ -145,3 +146,47 @@ def test_port_finding_hides_no_other_finding():
     assert {"suspicious_port", "data_upload"} <= set(_signals(_fetch(EVIL), upload))
     assert {"suspicious_port", "suspicious_host"} <= set(
         _signals(_fetch(EVIL), _fetch("https://webhook.site/x")))
+
+
+def _found(signal, *actions):
+    found = create_registry("security").scan(iter(actions), ActionBuffer())
+    return [w for w in found if w.signal == signal]
+
+
+def _host(host, **port):
+    return [parse_moltbot_entry({"skill": "s1", "timestamp": TS, "tool_call": {
+        "name": "fetch", "input": {**host, **port}}})]
+
+
+def _exfil(url):
+    return [_claude("Read", {"file_path": "/home/dev/.aws/credentials"}), _fetch(url)]
+
+
+@pytest.mark.parametrize("signal,actions,old_id", [
+    # ids as develop (5277c69) gives them
+    ("suspicious_host", [_fetch("https://webhook.site:3000/x")], "3f52b3a8030a"),
+    ("credential_exfil", _exfil("http://a.example:3000/"), "b4eb257bfc9f"),
+    ("skill_network", _host({"url": "http://a.example:3000/"}), "5e581b61a794"),
+    # a port given in its own field stays in the id
+    ("suspicious_host", _host({"host": "webhook.site"}, port=3000), "477060c7589b"),
+    ("credential_exfil", _exfil("http://a.example/")[:1] + _host({"host": "a.example"}, port=22),
+     "4955c064e515"),
+    ("skill_network", _host({"host": "a.example"}, port=22), "15b8e583f2df"),
+    ("suspicious_port", _host({"host": "a.example"}, port=4444), "b583598e09d0"),
+])
+def test_ids_do_not_change(signal, actions, old_id):
+    assert [suppress.finding_id(w) for w in _found(signal, *actions)] == [old_id]
+
+
+def test_suppressed_host_stays_suppressed_on_any_url_port():
+    actions = [_fetch("https://webhook.site/x"), _fetch("https://webhook.site:3000/x")]
+
+    def scan(acts):
+        return create_registry("security").scan(iter(acts), ActionBuffer())
+
+    wid = suppress.finding_id(_found("suspicious_host", *actions)[0])
+    out = suppress.resolve(
+        suppress.Suppressions(entries=[suppress.Entry("user", "ours", id=wid)]),
+        scan(actions), actions, scan)
+    assert "suspicious_host" not in [w.signal for w in out.kept]
+    assert out.floor_reasons()["ambiguous_id"] == 0

@@ -500,7 +500,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
             details={
                 "credential_path": path,
                 "network_host": action.network_host,
-                "network_port": action.network_port,
+                "network_port": action.given_port,
             },
         )
 
@@ -550,7 +550,7 @@ class CredentialExfiltrationDetector(SecurityDetector):
         details = {
             "credential_path": path,
             "network_host": action.network_host,
-            "network_port": action.network_port,
+            "network_port": action.given_port,
         }
         if isinstance(action.command, str):
             details["command"] = redact_truncate(action.command, 100)
