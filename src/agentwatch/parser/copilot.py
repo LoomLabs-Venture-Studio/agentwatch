@@ -40,7 +40,7 @@ cumulative, an undercount if they are per run; not verified).
 
 from __future__ import annotations
 
-from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
+from .logs import _parse_timestamp, classify_tool, error_text, url_hostname, url_port
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import tool_command
 
@@ -122,6 +122,7 @@ class CopilotParser:
                 file_path=args.get("path"),
                 command=tool_command(args),
                 network_host=url_hostname(args.get("url")),  # web_fetch
+                network_port=url_port(args.get("url")),
                 session_id=self.session_id,
                 raw=entry,
             )

@@ -30,7 +30,7 @@ import json
 import re
 from typing import Any
 
-from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
+from .logs import _parse_timestamp, classify_tool, error_text, url_hostname, url_port
 from .models import Action, ToolType
 from .shapes import tool_command
 
@@ -110,6 +110,7 @@ class AgyParser:
                     file_path=path,
                     command=command,
                     network_host=url_hostname(args.get("Url")),  # read_url_content
+                    network_port=url_port(args.get("Url")),
                     session_id=self.session_id,
                     raw=call_raw,
                 ))

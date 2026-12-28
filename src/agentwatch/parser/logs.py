@@ -250,7 +250,7 @@ def _parse_claude_code(
 
                 file_path = None
                 command = None
-                network_host = None
+                network_host = network_port = None
 
                 if isinstance(tool_input, dict):
                     file_path = (
@@ -260,6 +260,7 @@ def _parse_claude_code(
                     )
                     command = tool_command(tool_input)
                     network_host = url_hostname(tool_input.get("url"))  # WebFetch
+                    network_port = url_port(tool_input.get("url"))
 
                 actions.append(Action(
                     timestamp=timestamp,
@@ -269,6 +270,7 @@ def _parse_claude_code(
                     file_path=file_path,
                     command=command,
                     network_host=network_host,
+                    network_port=network_port,
                     context_window=context_window,
                     outgoing_data=outgoing_data,
                     session_id=session_id,
@@ -406,6 +408,23 @@ def url_hostname(url: Any) -> str | None:
         return None
     try:
         return urlsplit(url).hostname
+    except ValueError:
+        return None
+
+
+def url_port(url: Any) -> int | None:
+    """The port written in *url*, for ``Action.network_port``; None when it has
+    none, an invalid one (``:99999``, ``:abc``) or no host. Of several URLs, the
+    port that goes with the host url_hostname picked."""
+    if isinstance(url, (list, dict)):
+        host = url_hostname(url)
+        return next((p for u in strings(url)
+                     if url_hostname(u) == host and (p := url_port(u)) is not None), None)
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+        return parts.port if parts.hostname else None
     except ValueError:
         return None
 
@@ -558,6 +577,8 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             port = tool_input.get("port")
             if isinstance(port, int) and not isinstance(port, bool):
                 network_port = port
+            elif network_host == url_hostname(tool_input.get("url")):
+                network_port = url_port(tool_input.get("url"))
 
         # Incoming messages (for prompt injection detection)
         incoming_message = None

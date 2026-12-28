@@ -75,8 +75,40 @@ class NetworkAnomalyDetector(SecurityDetector):
         )
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(20)
+        return max(self.check_many(buffer), key=lambda w: w.severity.score_impact, default=None)
 
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """The first host or upload finding and the first port finding: one
+        must not hide the other while both are in the window."""
+        recent = buffer.last(20)
+        return [w for w in (self._host_or_upload(recent), self._port(recent)) if w]
+
+    @staticmethod
+    def _own_dev_server(action: Action) -> bool:
+        """A URL to this machine (`http://localhost:8080`). A port the log gives
+        in a field of its own (Moltbot's `port`) still counts."""
+        call = action.raw.get("tool_call") if isinstance(action.raw, dict) else None
+        given = call.get("input") if isinstance(call, dict) else None
+        if isinstance(given, dict) and given.get("port") == action.network_port:
+            return False
+        return _loopback_host(action.network_host or "")
+
+    def _port(self, recent: list[Action]) -> Warning | None:
+        for action in recent:
+            if action.network_port in self.SUSPICIOUS_PORTS and not self._own_dev_server(action):
+                return Warning(
+                    category=self.category,
+                    severity=Severity.HIGH,
+                    signal="suspicious_port",
+                    message=f"Connection to suspicious port: {action.network_port}",
+                    details={
+                        "host": action.network_host,
+                        "port": action.network_port,
+                    },
+                )
+        return None
+
+    def _host_or_upload(self, recent: list[Action]) -> Warning | None:
         for action in recent:
             # Check for suspicious hosts
             if action.network_host:
@@ -91,19 +123,6 @@ class NetworkAnomalyDetector(SecurityDetector):
                             "port": action.network_port,
                         },
                     )
-
-            # Check for suspicious ports
-            if action.network_port and action.network_port in self.SUSPICIOUS_PORTS:
-                return Warning(
-                    category=self.category,
-                    severity=Severity.HIGH,
-                    signal="suspicious_port",
-                    message=f"Connection to suspicious port: {action.network_port}",
-                    details={
-                        "host": action.network_host,
-                        "port": action.network_port,
-                    },
-                )
 
             # Check commands for network activity
             if action.command:

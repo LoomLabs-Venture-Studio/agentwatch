@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname
+from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname, url_port
 from .models import Action, ToolType
 from .shapes import tool_command
 
@@ -120,6 +120,7 @@ def _tool_action(part: dict, session_id: str, interrupted: bool = False) -> Acti
         file_path=args.get("filePath") or args.get("path"),
         command=tool_command(args),
         network_host=url_hostname(args.get("url")),
+        network_port=url_port(args.get("url")),
         session_id=session_id,
         raw=raw,
     )
