@@ -14,12 +14,13 @@ assertions, deleted tests or files, test-command flags).
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+from agentwatch.safe_text import json_loads
 
 from ..base import Category, Detector, Severity, Warning
 from ..security.secret_scanner import one_line
@@ -251,7 +252,7 @@ def _args(action: "Action") -> dict:
         args = payload.get("arguments")
         if isinstance(args, str):
             try:
-                args = json.loads(args)
+                args = json_loads(args)
             except ValueError:
                 args = {"input": args}
         if not isinstance(args, dict) and isinstance(payload.get("input"), str):
@@ -433,7 +434,7 @@ def _output(action: "Action") -> tuple[str, bool]:
     failed = False
     if text.lstrip().startswith("{"):
         try:
-            data = json.loads(text)
+            data = json_loads(text)
         except ValueError:
             data = None
         if isinstance(data, dict) and isinstance(data.get("output"), str):

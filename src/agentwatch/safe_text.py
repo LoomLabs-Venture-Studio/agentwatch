@@ -14,11 +14,16 @@ variation selectors and tag characters (flag sequences).
 Neither redacts nor truncates: callers keep their own redaction and slicing
 (sanitise first, then slice). JSON output is not passed through here:
 json.dumps escapes C0 controls itself.
+
+`json_loads` is where logs, agent stores and hook payloads are decoded, so a
+lone surrogate (hashing or writing it as UTF-8 raises) never gets further.
 """
 
 from __future__ import annotations
 
+import json
 import re
+from typing import Any
 
 # C0, DEL + C1, Bidi_Control (U+061C, U+200E/F, U+202A-202E, U+2066-2069),
 # U+2028/2029 and surrogates (unencodable on any stream).
@@ -47,3 +52,29 @@ def safe_chars(text: str, newlines: bool = False) -> str:
     whose own styling never travels as raw escapes; LF is kept when
     *newlines* (a multi-line widget body)."""
     return (_UNSAFE_BUT_LF if newlines else UNSAFE).sub(" ", text)
+
+
+# An escaped surrogate pair, a lone surrogate (group 1), or any other escape
+# (skipped whole, so the text `\\ud800` is not taken for one).
+_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    r"|(u[dD][89a-fA-F][0-9a-fA-F]{2})|.)", re.DOTALL)
+# Whether a text may hold a lone one: an unpaired half, or `\\ud` (which half is
+# text then?). Much cheaper than _ESCAPE on a log full of escaped emoji.
+_MAYBE_LONE = re.compile(
+    r"\\(?:\\u[dD]|u[dD](?:[89abAB]..(?!\\u[dD][c-fC-F])"
+    r"|[c-fC-F]..(?<!\\u[dD][89abAB]..\\u[dD]...)))")
+
+
+def json_loads(text: str | bytes) -> Any:
+    """json.loads for text agentwatch did not write: a lone surrogate or an
+    undecodable byte becomes U+FFFD, and JSON nested too deeply is a ValueError
+    like any other bad JSON."""
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode(json.detect_encoding(text), "replace")
+    if ("\\ud" in text or "\\uD" in text) and _MAYBE_LONE.search(text):
+        text = _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
+    try:
+        return json.loads(text)
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc

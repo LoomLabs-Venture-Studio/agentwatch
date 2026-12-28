@@ -41,10 +41,11 @@ duplicated here.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+from agentwatch.safe_text import json_loads
 
 from .logs import classify_tool
 from .models import Action, ToolType
@@ -99,10 +100,10 @@ def fetch_composer_headers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]
         header: dict[str, Any] = {}
         if value:
             try:
-                parsed = json.loads(value)
+                parsed = json_loads(value)
                 if isinstance(parsed, dict):
                     header = parsed
-            except (json.JSONDecodeError, TypeError):
+            except (TypeError, ValueError):
                 header = {}
         header["composerId"] = composer_id
         header["workspaceId"] = workspace_id
@@ -147,8 +148,8 @@ def fetch_bubbles(conn: sqlite3.Connection, composer_id: str) -> list[dict[str, 
         if not value:
             continue
         try:
-            bubble = json.loads(value)
-        except (json.JSONDecodeError, TypeError):
+            bubble = json_loads(value)
+        except (TypeError, ValueError):
             continue
         if not isinstance(bubble, dict):
             continue
@@ -179,8 +180,8 @@ def fetch_checkpoint(
     if not row or not row[0]:
         return None
     try:
-        data = json.loads(row[0])
-    except (json.JSONDecodeError, TypeError):
+        data = json_loads(row[0])
+    except (TypeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 

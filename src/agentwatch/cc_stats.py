@@ -18,6 +18,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from agentwatch import claude_config
 from agentwatch.path_encoding import encode_path_for_claude
+from agentwatch.safe_text import json_loads
 
 
 class ToolCategory(Enum):
@@ -689,7 +690,7 @@ def recorded_cwd(jsonl: Path, max_lines: int = 50) -> str | None:
         with open(jsonl, encoding="utf-8", errors="ignore") as f:
             for line in islice(f, max_lines):
                 try:
-                    cwd = json.loads(line).get("cwd")
+                    cwd = json_loads(line).get("cwd")
                 except (ValueError, AttributeError):
                     continue
                 if isinstance(cwd, str) and cwd:
@@ -778,7 +779,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
         if not line:
             continue
         try:
-            obj = json.loads(line)
+            obj = json_loads(line)
         except (json.JSONDecodeError, UnicodeDecodeError):
             continue
 
@@ -1196,7 +1197,7 @@ def _usage_by_message(files: list[Path]) -> dict[str, dict]:
             with open(path, encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     try:
-                        obj = json.loads(line)
+                        obj = json_loads(line)
                     except ValueError:
                         continue
                     if not isinstance(obj, dict) or obj.get("type") != "assistant":

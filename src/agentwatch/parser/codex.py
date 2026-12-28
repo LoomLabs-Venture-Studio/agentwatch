@@ -118,12 +118,13 @@ against a live Codex CLI install" note above).
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
+
+from agentwatch.safe_text import json_loads
 
 from .logs import _redact_truncate, classify_tool
 from .logs import error_text as _error_text
@@ -428,8 +429,8 @@ def _coerce_json(value: Any) -> Any:
     conventions elsewhere), or something else entirely."""
     if isinstance(value, str):
         try:
-            return json.loads(value)
-        except (json.JSONDecodeError, TypeError):
+            return json_loads(value)
+        except (TypeError, ValueError):
             return value
     return value
 

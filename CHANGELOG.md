@@ -143,6 +143,11 @@ numbers refer to the GitHub repository.
   plain text (of several paths or hosts in one field, the riskiest is the one reported). Lines that can't be read are skipped, and `check` and
   `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
   verdict and exit code don't change.
+- `security-scan` and `check --security` no longer crash, without showing the finding, on a
+  log with half of a surrogate pair in it (JSON `\ud800`, e.g. an emoji cut in two). It is
+  now read as `�`, in every agent's logs and in the coach hook. The same character also
+  stopped the whole of `history sync` and turned off the hook's loop breaker for that
+  command. Valid pairs and emoji are unchanged (#347).
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and

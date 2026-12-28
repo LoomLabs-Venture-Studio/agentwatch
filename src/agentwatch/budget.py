@@ -48,6 +48,7 @@ from agentwatch.coach import (
     state_path,
     user_state_dir,
 )
+from agentwatch.safe_text import json_loads
 
 CAPS = ("session", "block", "day")
 ACTIONS = ("ask", "deny")
@@ -144,7 +145,7 @@ def scan_cost(transcript: Path, old: object) -> dict:
         if b'"usage"' not in line or b'"assistant"' not in line:
             continue
         try:
-            entry = json.loads(line)
+            entry = json_loads(line)
         except ValueError:
             continue
         msg = entry.get("message") if isinstance(entry, dict) else None

@@ -13,7 +13,6 @@ Fixture-verified only: no live Cline install (board decision, #104).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import psutil
 
 from agentwatch.proc_snapshot import snapshot
+from agentwatch.safe_text import json_loads
 
 from .base import BaseAdapter, Watcher, folder_name, source_path
 from .copilot_vscode import _CODE_PROCESS_RE, COPILOT_VSCODE_ACTIVE_WINDOW_S
@@ -98,7 +98,7 @@ def _recent(path: Path, now: float) -> bool:
 def _read_json(path: Path) -> Any:
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            return json_loads(f.read())
     except (OSError, ValueError):
         return None
 

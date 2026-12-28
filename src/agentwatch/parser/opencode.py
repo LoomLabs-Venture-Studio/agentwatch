@@ -26,11 +26,12 @@ message is created).
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from agentwatch.safe_text import json_loads
 
 from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname
 from .models import Action, ToolType
@@ -208,8 +209,8 @@ def read_session(
     decoded: list[dict | None] = []
     for _, data in messages:
         try:
-            msg = json.loads(data)
-        except (TypeError, json.JSONDecodeError):
+            msg = json_loads(data)
+        except (TypeError, ValueError):
             msg = None
         decoded.append(msg if isinstance(msg, dict) else None)
     for i, (mid, _) in enumerate(messages):
@@ -221,8 +222,8 @@ def read_session(
             "SELECT data FROM part WHERE message_id = ? ORDER BY time_created, id", (mid,)
         ):
             try:
-                part = json.loads(pdata)
-            except (TypeError, json.JSONDecodeError):
+                part = json_loads(pdata)
+            except (TypeError, ValueError):
                 continue
             if isinstance(part, dict):
                 parts.append(part)
