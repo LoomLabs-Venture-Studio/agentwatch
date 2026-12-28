@@ -136,6 +136,33 @@ class TestPerAgentSiemExportDedup:
         assert len(lines) == 2
         assert {entry["details"]["file_path"] for entry in lines} == {"a.env", "b.env"}
 
+    async def test_worsened_finding_exported_again_for_that_agent_only(self, tmp_path):
+        siem_path = tmp_path / "siem.jsonl"
+        app = MultiAgentWatchApp(watch_paths=[], security_mode=True, siem_log=siem_path)
+        severity = {"a.jsonl": Severity.LOW, "b.jsonl": Severity.LOW}
+
+        def check(name):
+            def check_health(buffer):
+                w = _fixed_warning()  # the same dedup key in both agents
+                w.severity = severity[name]
+                return [w]
+            return check_health
+
+        async with app.run_test() as pilot:
+            for pid, name in enumerate(severity, start=100):
+                await _seed_agent(app, pilot, Path(name), pid=pid)
+                app.agents[Path(name)]["registry"].check_health = check(name)
+            for i, a_severity in enumerate(
+                (Severity.LOW, Severity.LOW, Severity.CRITICAL, Severity.CRITICAL, Severity.LOW)
+            ):
+                severity["a.jsonl"] = a_severity
+                for data in app.agents.values():
+                    data["buffer"].add(_make_action(i))  # rescored only on new actions
+                app.refresh_ui()
+
+        got = [(entry["source_log"], entry["severity"]) for entry in _read_lines(siem_path)]
+        assert sorted(got) == [("a.jsonl", "CRITICAL"), ("a.jsonl", "INFO"), ("b.jsonl", "INFO")]
+
 
 class TestPerAgentLlmThrottle:
     async def test_llm_batch_throttled_independently_per_agent(self, tmp_path, monkeypatch):

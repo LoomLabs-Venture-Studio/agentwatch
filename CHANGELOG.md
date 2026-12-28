@@ -131,6 +131,10 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `--siem-log` in `watch` and `watch-all` (`--headless` included) writes a finding again
+  when its severity rises; the log kept only the first, lower severity. An unchanged or
+  lowered finding is still written once. The `watch-all` event feed and its alert count
+  also pick up a finding that gets worse (#327).
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

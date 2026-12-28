@@ -1445,8 +1445,8 @@ class MultiAgentWatchApp(App):
                         f"{title.removeprefix('agentwatch: ')}", "magenta")
 
     def _feed_findings(self, data: dict, warnings: list["Warning"]) -> None:
-        """Feed lines for one session's new and cleared findings (one per
-        warning_dedup_key) and its --budget crossings. Like the Alerter, what
+        """Feed lines for one session's new, worsened and cleared findings (keyed
+        by warning_dedup_key) and its --budget crossings. Like the Alerter, what
         a session shows in its first BASELINE_S with actions (its log history)
         is recorded silently."""
         item: AgentItem = data["item"]
@@ -1454,21 +1454,26 @@ class MultiAgentWatchApp(App):
         project = item.project_name or item.log_path.name
         quiet = self._in_window(data)
         found = {warning_dedup_key(w): w for w in warnings}
+        # key -> (label, worst _SEVERITY_RANK shown; 0 is critical, 9 not shown yet)
+        shown: dict[str, tuple[str, int]] = data.get("_feed_keys", {})
         if not (quiet or self._muted):
-            shown: dict[str, str] = data.get("_feed_keys", {})
             count_alerts = not self._alert_sinks()
             for key, w in found.items():
-                if key in shown:
+                rank, old = _SEVERITY_RANK[w.severity], shown.get(key, ("", 9))[1]
+                if rank >= old:
                     continue
                 n = w.details.get("count") or w.details.get("occurrences")
                 cost = f" {w.cost_label}" if w.cost_label else ""
                 self._event(f"{w.emoji} {project}: {_label(w.signal)}"
                             f"{f' ({n}x)' if n else ''}{cost}", _SEVERITY_STYLE[w.severity])
-                self._alerts += count_alerts and _SEVERITY_RANK[w.severity] <= 1
-            for key, label in shown.items():
+                self._alerts += count_alerts and rank <= 1 < old
+            for key, (label, _) in shown.items():
                 if key not in found:
                     self._event(f"{ascii_safe('✓', 'ok')} {project}: {label} cleared", "green")
-        data["_feed_keys"] = {key: _label(w.signal) for key, w in found.items()}
+        data["_feed_keys"] = {
+            key: (_label(w.signal), min(_SEVERITY_RANK[w.severity], shown.get(key, ("", 9))[1]))
+            for key, w in found.items()
+        }
 
         budget = self._budget
         cost = stats.estimated_cost
@@ -1887,7 +1892,7 @@ class MultiAgentWatchApp(App):
         )
 
     def _export_and_assess(self, agent_data: dict, warnings: list["Warning"]) -> None:
-        """Per-agent SIEM export (new warnings only) + throttled Tier-2 LLM
+        """Per-agent SIEM export (new or worsened warnings) + throttled Tier-2 LLM
         triage, mirroring `AgentWatchApp._do_refresh`'s wiring but scoped to
         one agent's own `LiveSiemExporter`/`LiveLlmAssessor` instance --
         each tracked agent's dedup/throttle state is fully independent of

@@ -129,6 +129,24 @@ class TestLiveSiemExporter:
         assert len(lines) == 2
         assert {entry["details"]["file_path"] for entry in lines} == {"a.env", "b.env"}
 
+    @pytest.mark.usefixtures("needs_siem")
+    @pytest.mark.parametrize("ticks, exported", [
+        (["low", "low", "critical", "critical"], ["INFO", "CRITICAL"]),
+        (["critical", "low", "critical"], ["CRITICAL"]),
+        (["low", None, "low"], ["INFO"]),  # cleared and back, no worse
+        (["low", None, "high"], ["INFO", "ERROR"]),
+    ])
+    def test_exported_again_only_when_severity_rises(self, tmp_path, ticks, exported):
+        # The log's severity is a log level name: low is INFO, high is ERROR.
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        for severity in ticks:
+            warnings = [_secret_warning()] if severity else []
+            for w in warnings:
+                w.severity = Severity(severity)
+            assert exporter.export_new(warnings) is None
+        assert [entry["severity"] for entry in _read_lines(path)] == exported
+
     def test_no_new_warnings_is_a_no_op(self, tmp_path):
         path = tmp_path / "siem.jsonl"
         exporter = LiveSiemExporter(path)

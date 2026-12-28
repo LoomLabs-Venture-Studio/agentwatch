@@ -78,6 +78,24 @@ async def test_new_warning_is_one_feed_line_and_clearing_is_another():
         assert "✓ proj: loop cleared" in _screen(app)
 
 
+async def test_worsened_warning_gets_a_line_and_counts_as_one_alert():
+    app = MultiAgentWatchApp()
+    async with app.run_test(size=(120, 40)):
+        data = app.agents[_seed(app, "proj", ago=1)]
+        now: list = []
+        data["registry"].check_health = lambda buffer: [_warning(s) for s in now]
+        app.refresh_ui()
+        _end_baselines(app)
+        app.refresh_ui()
+        seen = []
+        for i, s in enumerate(("low", "low", "high", "critical", "low", "critical")):
+            now[:] = [Severity(s)]
+            data["buffer"].add(_action(0, i))
+            app.refresh_ui()
+            seen.append((sum("proj: loop" in line for line in _feed(app)), app._alerts))
+        assert seen == [(1, 0), (1, 0), (2, 1), (3, 1), (3, 1), (3, 1)]
+
+
 async def test_startup_does_not_flood():
     app = MultiAgentWatchApp()
     async with app.run_test(size=(120, 40)):

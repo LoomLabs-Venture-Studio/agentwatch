@@ -14,8 +14,9 @@ That has two consequences this module exists to handle:
 
 1. **SIEM export** must not re-append the same still-open warning every
    tick (log spam, and not how a real event stream behaves -- a
-   still-open event is logged once, not re-emitted every second). We need
-   a content-based "have I already exported this" key.
+   still-open event is logged once, and again only if its severity rises,
+   not re-emitted every second). We need a content-based "have I already
+   exported this" key.
 2. **Tier-2 LLM assessment** (`llm.py`'s `OllamaAnalyzer.assess_warning`)
    is a real local HTTP round-trip. Calling it once per still-open warning
    per second would hammer the local Ollama daemon continuously and, if
@@ -45,6 +46,7 @@ from __future__ import annotations
 from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
 
+from agentwatch.alerts import _RANK
 from agentwatch.detectors.base import warning_dedup_key  # noqa: F401 (re-export)
 from agentwatch.llm import MAX_WARNINGS_TO_ASSESS, LlmUnavailableError, OllamaAnalyzer
 from agentwatch.siem import SiemExportError, SiemLogger
@@ -69,8 +71,9 @@ LLM_ASSESSMENT_INTERVAL_SECONDS = 30.0
 class LiveSiemExporter:
     """Appends only newly-seen warnings (by `warning_dedup_key`) to a SIEM
     JSON-lines log across repeated `export_new()` calls -- one export per
-    distinct finding, not a re-dump on every tick, matching real SIEM/
-    event-stream semantics (log new events as they appear).
+    distinct finding, plus one each time its severity rises above the highest
+    already exported (like `Alerter`'s headless lines), not a re-dump on every
+    tick. A finding that clears and comes back no worse is not exported again.
 
     One instance per agent being watched (a single `AgentWatchApp` owns
     one; a `MultiAgentWatchApp` owns one per tracked agent, so each
@@ -88,13 +91,13 @@ class LiveSiemExporter:
         self._agent_type = agent_type
         self._source_log = source_log
         self._logger: SiemLogger | None = None
-        self._exported_keys: set[str] = set()
+        self._exported: dict[str, int] = {}  # key -> highest severity rank exported
         self._error_notified = False
 
     def export_new(
         self, warnings: list["Warning"], *, session_id: str | None = None
     ) -> str | None:
-        """Append any not-yet-exported warnings from *warnings*.
+        """Append the warnings in *warnings* that are new or got worse.
 
         Returns an error message the FIRST time export fails (bad path,
         missing `siem` extra, ...) so the caller can surface exactly one
@@ -102,7 +105,10 @@ class LiveSiemExporter:
         failure after the first (already surfaced -- must not spam a
         notification every tick for a persistently broken path).
         """
-        new_warnings = [w for w in warnings if warning_dedup_key(w) not in self._exported_keys]
+        new_warnings = [
+            w for w in warnings
+            if _RANK[w.severity] > self._exported.get(warning_dedup_key(w), -1)
+        ]
         if not new_warnings:
             return None
         try:
@@ -115,7 +121,8 @@ class LiveSiemExporter:
                 )
             for w in new_warnings:
                 self._logger.log_warning(w)
-                self._exported_keys.add(warning_dedup_key(w))
+                key = warning_dedup_key(w)
+                self._exported[key] = max(_RANK[w.severity], self._exported.get(key, -1))
             if self._logger.error is None:
                 return None
             raise self._logger.error  # writes don't raise; report it once below
