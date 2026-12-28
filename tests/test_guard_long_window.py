@@ -156,11 +156,14 @@ def test_out_of_clock_asks(engine, monkeypatch):
     assert guard.check_command(cmd) == TOO_LONG
 
 
-def test_token_dense_piece_past_the_clock_asks(engine):
-    """With the real 1 s clock, a token-dense benign piece large enough asks
-    too_long (the budget cliff: ~0.3-1 MB, see CHANGELOG)."""
-    cmd = _benign(2_000_000)["heredoc prose"]
-    assert guard.check_command(cmd) == TOO_LONG
+def test_token_dense_piece_past_the_clock_asks(engine, no_clock):
+    """Running out of the real clock asks too_long: a token-dense benign piece
+    allowed when time never decides, given 10 ms (it takes 0.3 s or more CPU, so
+    no machine finishes it). With the 1 s budget such a piece asks from about
+    0.5 MB (JSON) to 1 MB or more (base64, prose), see CHANGELOG."""
+    cmd = _benign(400_000)["heredoc prose"]
+    assert guard.check_command(cmd) is None
+    assert guard.check_command(cmd, budget_s=0.01) == TOO_LONG
 
 
 def test_uncuttable_window_asks(engine, no_clock):

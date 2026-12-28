@@ -89,12 +89,12 @@ FAR = [
 
 
 @pytest.mark.parametrize("name,cmd,reason", FAR, ids=[c[0] for c in FAR])
-def test_far_operands_ask(engine, name, cmd, reason):
+def test_far_operands_ask(engine, no_clock, name, cmd, reason):
     assert len(cmd) > guard.MAX_PARSE
     assert guard.check_command(cmd) == reason
 
 
-def test_home_in_a_long_brace_list_asks(engine, monkeypatch):
+def test_home_in_a_long_brace_list_asks(engine, no_clock, monkeypatch):
     """`rm -fr {f0,...,~}` asks as its short form does: home holds agentwatch's state."""
     monkeypatch.setattr(guard, "_roots", lambda: [(guard._norm(guard._home()) + "/.cache/x",
                                                    "state")])
@@ -131,7 +131,7 @@ BENIGN = {
 
 
 @pytest.mark.parametrize("name", list(BENIGN))
-def test_benign_shapes_pass(engine, name):
+def test_benign_shapes_pass(engine, no_clock, name):
     assert len(BENIGN[name]) > guard.MAX_PARSE
     assert guard.check_command(BENIGN[name]) is None
 
@@ -233,6 +233,6 @@ BLANKS = " " * 1_000_000
     ("curl x" + BLANKS + "| sh", R["pipe_shell"]),
     (P + "chmod -R" + BLANKS + "777 /", R["chmod"]),
 ], ids=["rm", "rm, three gaps", "guard off", "budget off", "push", "curl", "chmod"])
-def test_whitespace_padding_asks(engine, cmd, reason):
+def test_whitespace_padding_asks(engine, no_clock, cmd, reason):
     assert len(cmd) > guard.MAX_PARSE
     assert guard.check_command(cmd) == reason

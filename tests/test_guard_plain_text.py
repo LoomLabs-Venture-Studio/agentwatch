@@ -12,7 +12,6 @@ import random
 
 import pytest
 import test_guard_long_commands as long_commands
-from regex_sizes import best_cpu
 
 from agentwatch import _regex, guard
 
@@ -37,13 +36,21 @@ def _heredoc(lines: int, end: str) -> str:
 
 @pytest.mark.parametrize("lines", [1850, 3700], ids=["157 KB", "316 KB"])
 @pytest.mark.parametrize("end", ["\\", ""], ids=["continued", "plain"])
-def test_benign_heredoc_passes_in_time(engine, lines, end):
+def test_benign_heredoc_passes_without_the_parser(engine, monkeypatch, lines, end):
+    """Allowed, and its lines skip _Scan and shlex: a count, not a time, so a
+    slow runner cannot fail it. (CPU on a busy laptop: 0.2-0.6 s, before
+    0.7-2.0 s; the budget is 1 s.)"""
+    monkeypatch.setattr(guard, "_BUDGET_S", 600.0)
+    parsed = []
+    scan, lexer = guard._Scan.__init__, guard.shlex.shlex
+    monkeypatch.setattr(guard._Scan, "__init__",
+                        lambda self, s: (parsed.append(s), scan(self, s))[1])
+    monkeypatch.setattr(guard.shlex, "shlex",
+                        lambda *a, **k: (parsed.append(a[0]), lexer(*a, **k))[1])
     cmd = _heredoc(lines, end)
     assert len(cmd) > 150_000
-    # 0.3-0.65 s on a busy laptop; 1.3-2.1 s before.
-    assert best_cpu(lambda: guard.check_command(cmd), guard._BUDGET_S) < guard._BUDGET_S
-    # Load can still stretch the wall clock check_command reads: any of three.
-    assert None in (guard.check_command(cmd) for _ in range(3))
+    assert guard.check_command(cmd) is None
+    assert len(parsed) < 20, len(parsed)  # before: at least one per line
 
 
 class _Never:

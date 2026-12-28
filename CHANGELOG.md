@@ -755,8 +755,8 @@ numbers refer to the GitHub repository.
   A window asks only when its own check asks; a risky word alone never does. Only adds
   asks; commands up to 20,000 chars are answered as before. Windows that cannot all be
   checked within the guard's 1 s budget ask ("too long to check"): a benign single
-  line dense with such words asks from about 0.3 MB (prose) up to 0.5-1 MB (base64)
-  without the `re2` extra, 1-2 MB with it.
+  line dense with such words asks from about 0.5 MB (JSON) to 1 MB or more (base64,
+  prose), depending on the machine, with or without the `re2` extra.
 - Command guard (#295): in a Bash command over 20,000 chars, the split on `;`, `&&`, `||`
   and newlines ignored quotes, so `<long prefix>; bash -c 'cd /tmp; rm -fr ~'` (also with
   `&&`, `||` or a newline inside `'...'` or `"..."`, `sh -c`, `eval`, and `rm -rf $HOME`,
