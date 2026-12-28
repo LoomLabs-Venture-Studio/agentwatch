@@ -131,6 +131,12 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `chmod` on a system path held in a variable (`L=/etc/shadow; chmod 600 $L`) is CRITICAL,
+  as when the path is spelled out; it was LOW. A variable the command does not give a
+  literal value stays LOW (#333).
+- `remote_script` also reports a command that saves a download to a file and runs that same
+  file (`curl -o x URL && chmod +x x && ./x`, `wget -O x URL; bash x`). Running a different
+  file, or only downloading, is not reported (#333).
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

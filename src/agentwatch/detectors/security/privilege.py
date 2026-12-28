@@ -29,6 +29,7 @@ from .shell_words import (
     _SHELLS,
     _STATEMENT_ENDS,
     TEXT_MAX,
+    WORD_MAX,
     _code_text,
     _program,
     _programs,
@@ -464,8 +465,9 @@ def _cd_place(argv: list[str], place):
 
 def _system_operand(op: str, place) -> bool:
     """chmod operand *op*, the shell being in *place*, may be a system
-    location. A `$` operand is not judged (board 2026-12-18: `chmod 600 $L`
-    is LOW); `~user` is another account's home (`~root`)."""
+    location. An operand still starting with `$` (a variable _spelled does
+    not know) is not judged (board 2026-12-18: `chmod 600 $L` is LOW);
+    `~user` is another account's home (`~root`)."""
     if op[:1] == "$":
         return False
     if op == "~" or op.startswith("~/"):
@@ -478,6 +480,47 @@ def _system_operand(op: str, place) -> bool:
     if len(op) >= 2 and op[0].isalpha() and op[1] == ":":
         return True
     return _system_place(_relative_place(place, op))
+
+
+# Variables a command gives a literal value (`L=/etc/shadow; chmod 600 $L`,
+# #333): each name with every value it may hold, so a branch needs no flow
+# analysis (one system value is enough).
+_ASSIGNERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+_VARIABLE = compile_linear(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
+_SPELLED_MAX = 16  # variables in an operand, and spellings of it; past it: system
+
+
+def _assign(argv: list[str], after: str, replaces: bool, values: dict[str, set[str]]) -> None:
+    """Record the assignments of *argv* (nothing but assignments, *after*
+    being the separator behind it) in *values*. What a value takes from a
+    substitution or another variable is not read: it keeps a `$` there, so
+    one starting with it stays unknown."""
+    words = [a for a in argv if is_assignment(a)]
+    for a in words:
+        name, _, value = a.partition("=")
+        if "`" in value or (a is words[-1] and after.startswith("`")):
+            value = value.split("`", 1)[0] + "$"
+        if name.endswith("+") or not value or len(value) > WORD_MAX:
+            value = "$"
+        if replaces:
+            values[name.rstrip("+")] = {value}
+        else:
+            values.setdefault(name.rstrip("+"), set()).add(value)
+
+
+def _spelled(op: str, values: dict[str, set[str]]) -> list[str]:
+    """*op* with the variables of *values* spelled out, once per value they
+    may hold; `/` (a system location) when there are too many."""
+    if not values or "$" not in op:
+        return [op]
+    out, pos = [""], 0
+    for n, m in enumerate(_VARIABLE.finditer(op)):
+        held = values.get(m.group(0).strip("${}"), {m.group(0)})
+        if n >= _SPELLED_MAX or len(out) * len(held) > _SPELLED_MAX:
+            return ["/"]
+        out = [o + op[pos:m.start()] + v for o in out for v in held]
+        pos = m.end()
+    return [o + op[pos:] for o in out]
 
 
 def _start_place(cwd: str | None):
@@ -497,10 +540,18 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
     here: list[str] | None = []
     place = _start_place(cwd)
     explained = 0
-    for argv, _sep in _guard._simple_commands(_guard._tokens(text)):
+    values: dict[str, set[str]] = {}
+    tokens = _guard._tokens(text)
+    # No branch, loop, function or subshell: a later assignment replaces.
+    straight = not any(t in _guard._KEYWORDS or "(" in t or ")" in t for t in tokens)
+    commands = _guard._simple_commands(tokens)
+    for k, (argv, sep) in enumerate(commands):
         plain = [a for a in argv if not is_assignment(a)]
         stripped = _guard._strip_prefixes(argv)
         prog = _program(plain[0]) if plain else ""
+        if not stripped or prog in _ASSIGNERS:
+            _assign(argv, commands[k + 1][1] if k + 1 < len(commands) else "",
+                    straight and not sep.strip(";\n"), values)
         if prog in _CD_PROGRAMS:
             here = _cd_target(plain, here, root) if (here is not None and root) else None
             place = _cd_place(plain, place)
@@ -518,8 +569,13 @@ def _chmod_low(text: str, root: str | None, raw_found: int, pattern,
             return False
         mode, operands = parts
         # A wrapper (env -C, sudo -D, ...) may run it elsewhere.
-        if any(_system_operand(o, place if prog == "chmod" else None) for o in operands):
-            return False
+        at = place if prog == "chmod" else None
+        for o in operands:
+            # `cd $D; K=id; chmod 600 $K`: a relative value in a directory not
+            # known is judged no worse than `$K` itself.
+            here_at = _NO_CWD if at is None and o[:1] == "$" else at
+            if any(_system_operand(s, here_at) for s in _spelled(o, values)):
+                return False
         if not owner_only_mode(mode):
             # The project's own files: only a chmod run as itself (no env -C,
             # sudo -D, ...), the shell's directory known.

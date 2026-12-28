@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 import threading
 from bisect import bisect_left, bisect_right
@@ -623,6 +624,82 @@ def _pipeline_runs(statement: list) -> bool:
     return False
 
 
+# Short options of wget that take a value (`-O` aside); curl's are every letter
+# but shell_words._CURL_NO_VALUE.
+_WGET_VALUES = frozenset("aoeiBtTwQPUlADIXR")
+
+
+def _saved_files(prog: str, args: list[str]) -> list[str]:
+    """Files `curl` / `wget` *args* save to: `-o F`, `-fsSLo F`, `--output F`,
+    `-O` (named after the URL), wget's `-O F`, `--output-document=F` or, with
+    neither, the URL's name. Not read: --output-dir, wget -P."""
+    from .shell_words import _CURL_NO_VALUE
+
+    wget = prog == "wget"
+    out: list[str] = []
+    urls: list[str] = []
+    by_url = False
+    rest = iter(args)
+    for a in rest:
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in ("--output", "--output-document"):
+                out.append(value if eq else next(rest, ""))
+            by_url = by_url or name in ("--remote-name", "--remote-name-all")
+        elif a.startswith("-") and len(a) > 1:
+            for k, c in enumerate(a[1:], 1):
+                if c == ("O" if wget else "o"):
+                    out.append(a[k + 1:] or next(rest, ""))
+                    break
+                by_url = by_url or c == "O"
+                if c in _WGET_VALUES if wget else c not in _CURL_NO_VALUE:
+                    if k == len(a) - 1:
+                        next(rest, "")
+                    break
+        elif "/" in a:
+            urls.append(a.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1])
+    return out + urls if by_url or (wget and not out) else out
+
+
+def _runs_download(command: str) -> bool:
+    """A later statement of *command* runs the very file a curl or wget in it
+    saved (#333: `curl -o x URL && chmod +x x && ./x`, `wget -O x URL; bash x`,
+    `curl URL > x && . x`): as the program, by a path (`./x`, `/tmp/x`,
+    `"$T"`; a bare `x` runs from PATH), or as a shell's script file. Paths
+    are compared as written, from the directory each `cd` leads to. Whatever
+    statement_spans cannot read is not reported."""
+    from .shell_words import _SHELLS, _unbrace, script_operand, statement_spans
+
+    saved: set[str] = set()
+    here = ""
+
+    def at(path: str) -> str | None:
+        if not path or path == "-" or "`" in path or "$(" in path or path.startswith("/dev/"):
+            return None  # stdout, a device, or a name only running it tells
+        return posixpath.normpath(path if path[0] in "/$~" else posixpath.join(here, path))
+
+    for n, statement in enumerate(statement_spans(_unbrace(bounded(command))) or ()):
+        found = statement.program()
+        if found is None:
+            continue
+        words = [w.text for w in statement.words[found[0]:]]
+        prog, args = found[1], words[1:]
+        if prog in ("curl", "wget"):
+            saved.update(filter(None, map(at, _saved_files(prog, args) + statement.outputs)))
+        elif prog in ("cd", "pushd", "popd"):
+            target = at(args[0]) if len(args) == 1 and prog != "popd" else None
+            here = target or f"\0{n}"  # unknown: a directory of its own
+        elif saved:
+            run = words[0] if "/" in words[0] or words[0].startswith("$") else ""
+            if prog in ("source", "."):
+                run = args[0] if args else ""
+            elif prog in _SHELLS and (k := script_operand(args)) is not None:
+                run = args[k]
+            if at(run) in saved:
+                return True
+    return False
+
+
 def runs_remote_script(command: str) -> bool:
     """*command* downloads a script and runs it without review: the command
     guard's pipe-to-shell verdict (`curl ... | sh`, `wget -qO- ... | bash`,
@@ -631,7 +708,8 @@ def runs_remote_script(command: str) -> bool:
     | sh`, `eval "$(... | base64 -d)"`: the same guard verdict, asked when the
     shell reader sees a decoder program, _runs_decoder; `tr` and `xargs` read
     as `cat`, _PASSES_ON_RE), or PowerShell's `iex (iwr ...)` /
-    `irm ... | iex` (_ps_remote_script). The guard reads the command without
+    `irm ... | iex` (_ps_remote_script), or it saves a download to a file and
+    runs that file (_runs_download). The guard reads the command without
     its data heredoc bodies (`cat >> notes.md <<'EOF'` text; a heredoc a
     shell reads stays); the PowerShell forms read shell_words.code_view
     (quoted prose left out too)."""
@@ -653,6 +731,8 @@ def runs_remote_script(command: str) -> bool:
             reason = guard.check_command(text, budget_s=_GUARD_BUDGET_S)
         if reason == guard.REASONS["pipe_shell"]:
             return True
+    if fetches and _runs_download(command):
+        return True
     if decodes and _decoded_to_interpreter(plain):
         return True
     if "iex" in low or "invoke-expression" in low:
