@@ -725,9 +725,10 @@ def _runs_download(command: str) -> bool:
 def _script_arguments_apart(command: str) -> str:
     """*command* with each `<(...)` a shell passes to its script file as an
     argument (`bash x.sh <(zcat a.gz)`, #328: data, not the script) moved to a
-    line of its own, where what it runs is still read. Only after plain
-    options (`-eux`, `-o pipefail`) and a script file named literally; a
-    substitution that downloads stays. Unreadable: *command* unchanged."""
+    line of its own before it (after it, a last `\\` would join them), where
+    what it runs is still read. Only after plain options (`-eux`, `-o pipefail`)
+    and a script file named literally; a substitution that downloads stays.
+    Unreadable: *command* unchanged."""
     from .shell_words import _SHELLS, blank_words, script_operand, statement_spans
 
     if "<(" not in command:
@@ -749,8 +750,8 @@ def _script_arguments_apart(command: str) -> str:
         moved += [w for w in args[k + 1:]
                   if (body := command[w.start:w.end]).startswith("<(") and body.endswith(")")
                   and "curl" not in body.lower() and "wget" not in body.lower()]
-    return "\n".join([blank_words(command, moved),
-                      *(command[w.start + 2:w.end - 1] for w in moved)])
+    return "\n".join([*(command[w.start + 2:w.end - 1] for w in moved),
+                      blank_words(command, moved)])
 
 
 def runs_remote_script(command: str) -> bool:
@@ -773,7 +774,8 @@ def runs_remote_script(command: str) -> bool:
     # The reader's own view, xargs kept and lines continued with `\` joined.
     joined = bounded(command).replace("\\\n", "")
     low = joined.lower()
-    if any(d in low for d in _DECODERS) and _decoded_to_interpreter(joined):
+    if any(d in low for d in _DECODERS) and any(
+            map(_decoded_to_interpreter, {joined, _script_arguments_apart(joined)})):
         return True
     low = command.lower()
     if not (decodes or "curl" in low or "wget" in low or "iex" in low

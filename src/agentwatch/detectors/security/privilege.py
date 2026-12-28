@@ -512,8 +512,9 @@ def _assign(argv: list[str], after: str, replaces: bool, values: dict[str, set[s
 
 
 def _spelled(op: str, values: dict[str, set[str]]) -> list[str]:
-    """*op* with the variables of *values* spelled out, once per value they
-    may hold; `/` (a system location) when there are too many."""
+    """*op* as written (a value may change in ways _assign does not see:
+    `read D`), then with the variables of *values* spelled out, once per
+    value they may hold; `/` (a system location) when there are too many."""
     if not values or "$" not in op:
         return [op]
     out, pos = [""], 0
@@ -523,7 +524,7 @@ def _spelled(op: str, values: dict[str, set[str]]) -> list[str]:
             return ["/"]
         out = [o + op[pos:m.start()] + v for o in out for v in held]
         pos = m.end()
-    return [o + op[pos:] for o in out]
+    return [op, *(o + op[pos:] for o in out)]
 
 
 def _start_place(cwd: str | None):

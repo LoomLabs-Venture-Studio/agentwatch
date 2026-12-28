@@ -1818,8 +1818,8 @@ def script_operand(args: Sequence[str]) -> int | None:
             i += a in ("--rcfile", "--init-file")
         elif set(a) & set("csn"):
             return None
-        elif a[-1] in "oO":
-            i += 1  # `-o pipefail`
+        else:  # `-o pipefail`, `-oe pipefail`: each takes a word
+            i += a.count("o") + a.count("O")
     return i if i < n else None
 
 
