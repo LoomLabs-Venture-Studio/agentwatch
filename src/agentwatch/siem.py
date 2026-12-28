@@ -20,7 +20,9 @@ works either way rather than assuming the newest layout.
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,16 +45,63 @@ class SiemExportError(RuntimeError):
 
 
 class _FileHandler(logging.FileHandler):
-    """A FileHandler that keeps the first write error instead of printing a
+    """A FileHandler that keeps write errors instead of printing a
     `--- Logging error ---` traceback (a full disk, a revoked mount), and
-    whose close() never raises (the final flush of a failed buffer would)."""
+    whose close() never raises.
 
-    error: OSError | None = None
+    Writes are unbuffered: a buffered stream keeps a line whose flush failed
+    and writes it later, next to its retry. A disk that fills mid-line leaves
+    part of it behind (`_torn`); the next line then starts on a new line.
+    """
+
+    error: OSError | None = None  # the first one, kept for good
+    last_error: Exception | None = None  # of the latest write, None if it worked
+    _torn = False
+
+    def _open(self):
+        # A line may also have been cut by an earlier run or handler. Only a
+        # regular file is read (reading a FIFO would take its data).
+        if Path(self.baseFilename).is_file():
+            try:
+                with open(self.baseFilename, "rb") as f:
+                    if f.seek(0, os.SEEK_END):
+                        f.seek(-1, os.SEEK_END)
+                        self._torn = f.read(1) != b"\n"
+            except OSError:  # write-only file
+                pass
+        return open(self.baseFilename, "ab", buffering=0)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.last_error = None
+        try:
+            data = (self.format(record) + self.terminator).encode("utf-8")
+            if self.stream is None:
+                self.stream = self._open()
+            if self._torn:
+                data = b"\n" + data
+            while data:
+                written = self.stream.write(data)
+                if not written:
+                    raise OSError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+                self._torn = data[written - 1:written] != b"\n"
+                data = data[written:]
+        except Exception:
+            self.handleError(record)
 
     def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802 (logging API)
         exc = sys.exc_info()[1]
+        self.last_error = exc
         if self.error is None:
             self.error = exc if isinstance(exc, OSError) else OSError(str(exc))
+        # A full disk or a busy pipe recovers on the same handle. After any
+        # other I/O error (a stale mount) it may not: the next write reopens.
+        if (isinstance(exc, OSError) and self.stream is not None
+                and exc.errno not in (errno.ENOSPC, errno.EDQUOT, errno.EAGAIN)):
+            stream, self.stream = self.stream, None
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def close(self) -> None:
         try:
@@ -113,10 +162,6 @@ class SiemLogger:
         self._logger = logging.getLogger(logger_name)
         self._logger.setLevel(logging.INFO)
         self._logger.propagate = False
-        for handler in list(self._logger.handlers):
-            handler.close()
-            self._logger.removeHandler(handler)
-
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handler = _FileHandler(self.path, mode="a", encoding="utf-8")
         handler.setFormatter(
@@ -131,12 +176,23 @@ class SiemLogger:
                 timestamp=True,
             )
         )
+        # Swapped only once the new file is open: `watch-all` has one
+        # SiemLogger per agent on the same path, sharing the newest handler,
+        # and a failed open must leave the others theirs.
+        for old in list(self._logger.handlers):
+            old.close()
+            self._logger.removeHandler(old)
         self._logger.addHandler(handler)
         self._handler = handler
 
-    def log_warning(self, warning: "Warning", suppressed: dict[str, str] | None = None) -> None:
+    def log_warning(
+        self, warning: "Warning", suppressed: dict[str, str] | None = None
+    ) -> Exception | None:
         """Append one JSON line for *warning*. *suppressed* ({source, reason})
-        marks a finding an ignore.toml entry suppressed; it is still exported."""
+        marks a finding an ignore.toml entry suppressed; it is still exported.
+
+        Returns None once the line is written, else why it was not (never
+        raises)."""
         payload: dict[str, Any] = {
             "event_type": "agentwatch.warning",
             "category": warning.category.value,
@@ -157,7 +213,12 @@ class SiemLogger:
             payload["suppressed"] = suppressed
         # warning.severity drives the "severity" field via the rename_fields
         # mapping above (levelname -> severity), set from the log level.
+        # Not self._handler: another SiemLogger on this path may have replaced it.
+        handler = next(iter(self._logger.handlers), None)
+        if handler is None:
+            return OSError("SIEM log is closed")
         self._logger.log(_SEVERITY_TO_LOG_LEVEL[warning.severity], warning.message, extra=payload)
+        return handler.last_error
 
     def log_report_summary(
         self,
@@ -199,7 +260,7 @@ class SiemLogger:
     @property
     def error(self) -> OSError | None:
         """The first write error (OSError), or None. Writes never raise: a
-        failed line is dropped and kept here for the caller to report once."""
+        failed line is dropped and its error kept here to report once."""
         return self._handler.error
 
     def close(self) -> None:

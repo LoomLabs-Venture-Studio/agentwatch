@@ -74,6 +74,8 @@ class LiveSiemExporter:
     distinct finding, plus one each time its severity rises above the highest
     already exported (like `Alerter`'s headless lines), not a re-dump on every
     tick. A finding that clears and comes back no worse is not exported again.
+    One whose write failed doesn't count as exported: while it is still open,
+    each tick tries it again, at its severity then.
 
     One instance per agent being watched (a single `AgentWatchApp` owns
     one; a `MultiAgentWatchApp` owns one per tracked agent, so each
@@ -111,6 +113,7 @@ class LiveSiemExporter:
         ]
         if not new_warnings:
             return None
+        failed: Exception | None = None
         try:
             if self._logger is None:
                 self._logger = SiemLogger(
@@ -120,17 +123,20 @@ class LiveSiemExporter:
                     source_log=self._source_log,
                 )
             for w in new_warnings:
-                self._logger.log_warning(w)
+                error = self._logger.log_warning(w)
+                if error is not None:  # not recorded: tried again next tick
+                    failed = failed or error
+                    if isinstance(error, OSError):
+                        break  # the log is broken, so the rest would fail too
+                    continue  # only this line (it can't be formatted)
                 key = warning_dedup_key(w)
                 self._exported[key] = max(_RANK[w.severity], self._exported.get(key, -1))
-            if self._logger.error is None:
-                return None
-            raise self._logger.error  # writes don't raise; report it once below
         except (SiemExportError, OSError) as exc:
-            if self._error_notified:
-                return None
-            self._error_notified = True
-            return (exc.strerror if isinstance(exc, OSError) else None) or str(exc)
+            failed = exc
+        if failed is None or self._error_notified:
+            return None
+        self._error_notified = True
+        return getattr(failed, "strerror", None) or str(failed) or type(failed).__name__
 
     def close(self) -> None:
         if self._logger is not None:
