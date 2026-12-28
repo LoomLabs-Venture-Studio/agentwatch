@@ -13,14 +13,18 @@ looks like tick over tick.
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from agentwatch.detectors.base import Category, Severity, Warning
 from agentwatch.llm import LlmUnavailableError
-from agentwatch.siem import SiemExportError
+from agentwatch.siem import SiemExportError, SiemLogger, _FileHandler
 from agentwatch.ui.live_integrations import (
     LLM_ASSESSMENT_INTERVAL_SECONDS,
     LiveLlmAssessor,
@@ -190,6 +194,198 @@ class TestLiveSiemExporter:
         exporter.close()
         path.unlink()  # would raise PermissionError on Windows if still open
         assert not path.exists()
+
+
+class _BadStream:
+    """Stands in for the log's raw stream: takes *room* bytes in all (short
+    writes, like a disk filling up), then fails with *code*."""
+
+    def __init__(self, real, room=0, code=errno.ENOSPC):
+        self.real, self.room, self.code, self.writes = real, room, code, 0
+
+    def write(self, data):
+        self.writes += 1
+        if not self.room:
+            raise OSError(self.code, os.strerror(self.code))
+        n = self.real.write(data[:self.room])
+        self.room -= n
+        return n
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.real.close()
+
+
+def _break_log(path, **kwargs):
+    """Break the handler attached for *path*; returns (handler, bad stream)."""
+    (handler,) = logging.getLogger(f"agentwatch.siem.{path.resolve()}").handlers
+    handler.stream = _BadStream(handler.stream, **kwargs)
+    return handler, handler.stream
+
+
+def _warn(name, severity="low"):
+    w = _secret_warning(name)
+    w.severity = Severity(severity)
+    return w
+
+
+def _exported(path):
+    return [(e["details"]["file_path"], e["severity"]) for e in _read_lines(path)]
+
+
+@pytest.mark.usefixtures("needs_siem")
+class TestFailedSiemWriteIsRetried:
+    """#350: a finding counts as exported only once its line is written."""
+
+    def test_rise_that_failed_is_written_once_when_the_log_recovers(self, tmp_path, capfd):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        assert exporter.export_new([_warn("a")]) is None
+        handler, bad = _break_log(path)
+        assert exporter.export_new([_warn("a", "critical")]) == os.strerror(errno.ENOSPC)
+        assert exporter.export_new([_warn("a", "critical")]) is None  # reported once
+        handler.stream = bad.real
+        for _ in range(3):
+            assert exporter.export_new([_warn("a", "critical")]) is None
+        exporter.close()  # nothing buffered comes out late
+        assert _exported(path) == [("a", "INFO"), ("a", "CRITICAL")]
+        assert capfd.readouterr().err == ""
+
+    def test_retried_at_its_severity_then(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("first")])
+        handler, bad = _break_log(path)
+        exporter.export_new([_warn("a", "high")])
+        exporter.export_new([_warn("a", "critical")])
+        handler.stream = bad.real
+        exporter.export_new([_warn("a", "medium")])
+        exporter.export_new([_warn("a", "high")])  # rose above what was written
+        assert _exported(path)[1:] == [("a", "WARNING"), ("a", "ERROR")]
+
+    def test_batch_cut_in_the_middle(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("0")])
+        line = path.stat().st_size
+        batch = [_warn("1"), _warn("2"), _warn("3")]
+        # Room for one line and part of the next.
+        handler, bad = _break_log(path, room=line + line // 2)
+        assert exporter.export_new(batch) is not None
+        handler.stream = bad.real
+        exporter.export_new(batch)
+        exporter.export_new(batch)
+        good, cut = [], []
+        for text in path.read_text(encoding="utf-8").splitlines():
+            try:
+                good.append(json.loads(text)["details"]["file_path"])
+            except json.JSONDecodeError:
+                cut.append(text)
+        assert good == ["0", "1", "2", "3"]
+        assert len(cut) == 1  # the part the full disk left, on its own line
+
+    def test_line_cut_by_an_earlier_run(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        path.write_text('{"cut', encoding="utf-8")
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("a"), _warn("b")])
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == '{"cut'
+        assert [json.loads(x)["details"]["file_path"] for x in lines[1:]] == ["a", "b"]
+
+    @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="needs a file this user can't read")
+    def test_cut_line_in_a_write_only_log(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        path.write_text('{"cut', encoding="utf-8")
+        path.chmod(0o200)
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("a")])
+        path.chmod(0o600)
+        assert json.loads(path.read_text(encoding="utf-8").splitlines()[1])["signal"]
+
+    def test_line_that_cannot_be_formatted_does_not_hold_up_the_rest(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        loop = _warn("loop")
+        loop.details["self"] = loop.details
+        assert exporter.export_new([loop, _warn("a")]) is not None
+        assert exporter.export_new([loop, _warn("a")]) is None
+        assert _exported(path) == [("a", "INFO")]
+
+    def test_second_agent_on_the_same_log(self, tmp_path, monkeypatch, capfd):
+        """watch-all: agents share the newest handler for the path."""
+        path = tmp_path / "siem.jsonl"
+        a, b, c = (LiveSiemExporter(path, agent_type=x) for x in "abc")
+        a.export_new([_warn("a1")])
+        b.export_new([_warn("b1")])
+        handler, bad = _break_log(path)
+        assert a.export_new([_warn("a2")]) is not None
+        handler.stream = bad.real
+        a.export_new([_warn("a2")])
+
+        def no_open(self):
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        with monkeypatch.context() as m:
+            m.setattr(_FileHandler, "_open", no_open)
+            assert c.export_new([_warn("c1")]) == "Too many open files"
+            a.export_new([_warn("a3")])  # still has a log to write to
+        c.export_new([_warn("c1")])
+        assert [name for name, _ in _exported(path)] == ["a1", "b1", "a2", "a3", "c1"]
+        assert capfd.readouterr().err == ""
+
+    @pytest.mark.skipif(not Path("/dev/full").exists(), reason="no /dev/full")
+    def test_broken_log_is_cheap_and_quiet(self, monkeypatch, capfd):
+        opens = []
+        real = _FileHandler._open
+        monkeypatch.setattr(_FileHandler, "_open",
+                            lambda self: opens.append(1) or real(self))
+        exporter = LiveSiemExporter(Path("/dev/full"))
+        batch = [_warn(str(i)) for i in range(50)]
+        errors = [exporter.export_new(batch) for _ in range(100)]
+        exporter.close()
+        assert errors == ["No space left on device"] + [None] * 99
+        assert len(opens) == 1
+        assert exporter._exported == {}
+        assert capfd.readouterr().err == ""
+
+    def test_one_write_per_tick_while_broken(self, tmp_path):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("0")])
+        _, bad = _break_log(path)
+        for _ in range(10):
+            exporter.export_new([_warn(str(i)) for i in range(1, 51)])
+        assert bad.writes == 10
+
+    def test_dead_handle_is_reopened_and_a_failed_reopen_never_raises(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        path = tmp_path / "siem.jsonl"
+        exporter = LiveSiemExporter(path)
+        exporter.export_new([_warn("a")])
+        _break_log(path, code=errno.EIO)  # a mount that went away
+        assert exporter.export_new([_warn("b")]) is not None
+
+        def no_open(self):
+            raise OSError(errno.ENOENT, "gone")
+
+        with monkeypatch.context() as m:
+            m.setattr(_FileHandler, "_open", no_open)
+            assert exporter.export_new([_warn("b")]) is None
+        exporter.export_new([_warn("b")])
+        assert [name for name, _ in _exported(path)] == ["a", "b"]
+        assert capfd.readouterr().err == ""
+
+    def test_closed_log_reports_the_line_as_not_written(self, tmp_path, capfd):
+        siem = SiemLogger(tmp_path / "siem.jsonl")
+        assert siem.log_warning(_warn("a")) is None
+        siem.close()
+        assert isinstance(siem.log_warning(_warn("b")), OSError)
+        assert capfd.readouterr().err == ""
 
 
 # ---------------------------------------------------------------------------

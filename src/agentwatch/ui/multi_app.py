@@ -881,6 +881,7 @@ class MultiAgentWatchApp(App):
         count = buffer.revision
         scan = self._session_scan(data)
         if count == data["_last_count"] and data["_last_report"] is not None and not scan.pending:
+            self._retry_export(data)
             return data["_last_report"]
         warnings = scan.warnings(buffer)
         self._export_and_assess(data, warnings)
@@ -1891,6 +1892,13 @@ class MultiAgentWatchApp(App):
             kind=agent_data.get("label"),  # a subagent's type
         )
 
+    @staticmethod
+    def _retry_export(agent_data: dict) -> None:
+        """Findings whose SIEM write failed, tried again without a rescore."""
+        siem_exporter: LiveSiemExporter | None = agent_data.get("siem_exporter")
+        if siem_exporter is not None:
+            siem_exporter.retry()
+
     def _export_and_assess(self, agent_data: dict, warnings: list["Warning"]) -> None:
         """Per-agent SIEM export (new or worsened warnings) + throttled Tier-2 LLM
         triage, mirroring `AgentWatchApp._do_refresh`'s wiring but scoped to
@@ -1978,6 +1986,8 @@ class MultiAgentWatchApp(App):
         if self._sync_proc is not None and self._sync_proc.returncode is None:
             # its pool workers too; the next start's sync redoes its logs
             machine.kill_group(self._sync_proc.pid)
+        for data in self.agents.values():  # before any close: they share the file
+            self._retry_export(data)
         for data in self.agents.values():
             siem_exporter: LiveSiemExporter | None = data.get("siem_exporter")
             if siem_exporter is not None:
@@ -2078,6 +2088,7 @@ class MultiAgentWatchApp(App):
         for log_path in expired:
             agent_data = self.agents.pop(log_path, None)
             if agent_data:
+                self._retry_export(agent_data)
                 self._drop_row(log_path)
                 reaped_pid = agent_data.get("pid")
                 if reaped_pid is not None:
