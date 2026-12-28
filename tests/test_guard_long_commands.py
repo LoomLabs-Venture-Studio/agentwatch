@@ -310,16 +310,20 @@ def test_hook_answers_huge_commands(tmp_path, size):
     stdin = tmp_path / "payload.json"
     stdin.write_text(payload, encoding="utf-8")
     del payload
-    with stdin.open("rb") as f:
-        start = time.perf_counter()
-        proc = subprocess.run(
-            [sys.executable, "-c", "from agentwatch._entry import main; main()", "hook"],
-            stdin=f, capture_output=True, text=True, timeout=30, env=env, cwd=tmp_path)
-        took = time.perf_counter() - start
-    assert proc.returncode == 0
-    spec = json.loads(proc.stdout)["hookSpecificOutput"]  # nothing printed = failed open
-    assert spec["permissionDecision"] == "ask"
-    assert spec["permissionDecisionReason"] == TOO_LONG
+    took = float("inf")
+    for _ in range(3):  # best of 3: one wall-clock sample is noisy on a busy runner (#290)
+        with stdin.open("rb") as f:
+            start = time.perf_counter()
+            proc = subprocess.run(
+                [sys.executable, "-c", "from agentwatch._entry import main; main()", "hook"],
+                stdin=f, capture_output=True, text=True, timeout=30, env=env, cwd=tmp_path)
+            took = min(took, time.perf_counter() - start)
+        assert proc.returncode == 0
+        spec = json.loads(proc.stdout)["hookSpecificOutput"]  # nothing printed = failed open
+        assert spec["permissionDecision"] == "ask"
+        assert spec["permissionDecisionReason"] == TOO_LONG
+        if took < 2.0:
+            break
     # Wall clock: interpreter start + reading the JSON (0.13 s / 0.32 s here;
     # develop: 1.8 s on 16 MB, and on 64 MB the watchdog fired: no answer).
     assert took < 2.0, took

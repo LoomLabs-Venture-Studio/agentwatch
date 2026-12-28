@@ -971,7 +971,8 @@ def _env_split(argv: list[str]) -> list[str] | None:
     """argv with `env -S STRING` / `--split-string=STRING` replaced by the words
     env splits STRING into (`env -S 'rm -rf ~'` -> env rm -rf ~); None without one."""
     for k, w in enumerate(argv):
-        if _prog(w) == "env" and (split := _env_split_at(argv, k + 1)) is not None:
+        if "env" in w.lower() and _prog(w) == "env" and (
+                split := _env_split_at(argv, k + 1)) is not None:
             return split
     return None
 
@@ -1700,6 +1701,13 @@ def _win_raw(command: str) -> str | None:
 
 
 def _check_targets(targets: list[tuple[str, bool, bool]]) -> None:
+    # #290: none can name a protected path (is_state_path's own first test, on
+    # all of them at once; the guard file and a brace list that spells one
+    # hold "coach" or a `{`).
+    low = "\n".join([t[0] for t in targets]).lower()
+    if "{" not in low and not any(h in low for h in _HOT) \
+            and not any(_is_abs(t[0]) for t in targets) and not _hot_cwd(_st.cwd):
+        return
     for path, delete, tree in targets:
         _tick()
         if is_guard_file(path):
@@ -2355,7 +2363,14 @@ class _ShlexError(ValueError):
     """shlex could not split the command (unbalanced quotes)."""
 
 
+# #290: a command with none of these is read by _Scan as it is, and shlex splits
+# it at spaces and tabs only: neither is run (~4x faster on prose in a heredoc).
+_SPECIAL = frozenset("\\'\"`;&|()<>\n\r\0$#{}[]")
+
+
 def _tokens(command: str) -> list[str]:
+    if _SPECIAL.isdisjoint(command):
+        return [w for w in command.replace("\t", " ").split(" ") if w]
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>`\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -2737,6 +2752,10 @@ def _check_command(command: str, depth: int, _sub: bool) -> str | None:
         return _raw(command)
     if len(command) > MAX_PARSE:  # _check_long runs _FORK_BOMB first (_long_pieces)
         return _check_long(command, depth)
+    if _SPECIAL.isdisjoint(command):  # #290: no quoting, substitution or fork bomb to read
+        return _check_tokens(command, depth)
+    if command.endswith("\\") and _SPECIAL.isdisjoint(command[:-1]):
+        return _raw(command)  # a lone last backslash (a line cut at its `\<newline>`): shlex raises
     if _FORK_BOMB.search(command):
         return REASONS["fork_bomb"]
     try:

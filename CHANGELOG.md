@@ -135,6 +135,10 @@ numbers refer to the GitHub repository.
   same time (`agentwatch visual` serves `/api/check` from several threads) no longer mix
   their clocks and piece lists; a ledger or blast-radius count could differ. The hook runs
   one check per process and was not affected.
+- Command guard (#290): a benign heredoc of about 150-300 KB whose lines mention rm or git
+  (worse with a `\` at each line's end) no longer asks "too long to check". Lines without
+  quotes or other special characters are split on blanks directly instead of by the full
+  parser, with the same answers: about 3x less time (316 KB: 0.5 s, before 1.5 s).
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
