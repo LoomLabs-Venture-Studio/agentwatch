@@ -131,6 +131,15 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Each distinct beacon command is its own `c2_beacon` finding (#269): the first
+  one of a session no longer hides a later one, in `check`, `security-scan`,
+  `--json`, alerts, SIEM export and `watch-all`. The same command repeated is still one finding.
+  `details.fingerprint`, a keyed hash of the whole command, tells apart two
+  commands that start with the same 80 characters. At most 5 are kept per
+  session and severity; past that the text report
+  says that more were seen (`details.more_not_listed` in `--json`). However many commands there are, `c2_beacon`
+  deducts from a score once, for the worst of them. Suppression ids are
+  unchanged.
 - A Claude Code tool call that was started but never written as a call (Claude
   Code died in between, leaving only its `call-started` record) is checked
   again: `check`, `security-scan` and the other one-shot commands read it at

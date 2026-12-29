@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .base import Detector, Warning, warning_dedup_key
+from .base import PER_COMMAND_SIGNALS, Detector, Warning, warning_dedup_key
 from .health import get_all_health_detectors
 from .security import get_all_security_detectors
 
@@ -235,6 +235,12 @@ def create_registry(
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
+# Findings kept per session for one PER_COMMAND_SIGNALS signal at one severity:
+# a session with thousands of beacon commands must not mean thousands of
+# findings and alerts. Per severity, so a worse one always finds room. Half of
+# the 10 findings `check` prints, so they never push all the others out.
+MAX_COMMAND_FINDINGS = 5
+
 # Security detectors that read a tool result's text (incoming_message,
 # error_message). They need no surrounding actions, so a result that lands on
 # an action already scanned is checked alone, in a scratch buffer.
@@ -287,9 +293,25 @@ class SessionScan:
         for w in warnings:
             key = warning_dedup_key(w)
             kept = self.findings.get(key)
+            if kept is None and w.signal in PER_COMMAND_SIGNALS and self._full(w):
+                continue
             if kept is None or w.severity.score_impact > kept.severity.score_impact:
+                if kept is not None and "more_not_listed" in kept.details:
+                    w.details["more_not_listed"] = True
                 self.findings[key] = w
                 self.version += 1
+
+    def _full(self, w: Warning) -> bool:
+        """*w*'s signal already has MAX_COMMAND_FINDINGS at its severity; the
+        first of them (the last one a cut list drops) says that more were seen."""
+        same = [f for f in self.findings.values()
+                if f.signal == w.signal and f.severity is w.severity]
+        if len(same) < MAX_COMMAND_FINDINGS:
+            return False
+        if not any("more_not_listed" in f.details for f in same):
+            same[0].details["more_not_listed"] = True
+            self.version += 1
+        return True
 
     def _scan_results(self, buffer: "ActionBuffer") -> None:
         """Check the actions a tool result has landed on since the last scan.
