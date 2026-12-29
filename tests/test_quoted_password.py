@@ -252,6 +252,7 @@ def test_a_weak_password_in_a_dump_inside_a_log_is_hidden(line, value):
     "PASSWORD=${DB_PASS}", "PASSWORD=$X", "PASSWORD=", "password: <your password>",
     "password: {{ pw }}", "secret: true", "token: null", "token: str", "password: string;",
     "token = get_token()", "token = tokens[0]", "token = token", "password=password,",
+    "passwd=passwd)",
     "password = args.password", "PWD=/home/u", "max_tokens: 4096",
     "Enter the password: now please",
 ])

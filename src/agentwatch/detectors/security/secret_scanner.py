@@ -1725,7 +1725,7 @@ _DUMP_LINE_RE = re.compile(
     r"(?:[^\s:=]{1,200}+:)?(?: *+\d++ *+[\u2192|:\t-])?+[\s+#-]*+(?:(?:export|set|env)\s+)?"
     r"['\"]?(?:[\w.-]*[_.-])?(?:password|passwd|pwd|secret|token|api[_-]?key)(?:[_-]key)?['\"]?"
     r"(?:=|\s*:\s+|\s*=\s*(?=['\"]|\S*\d))"
-    r"(?![\"']?(?:[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|\w+,$|\S*\*{3}"
+    r"(?![\"']?(?:[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|[^\W\d]+[,)]+$|\S*\*{3}"
     r"|(?:self|this|os|process|config|settings|args|env|req|request|secrets|vars)\."
     r"|(?:true|false|null|none|nil|undefined|yes|no|str|string|int|integer|number|bytes|bool"
     r"|boolean|any|object)\b[\"']?[,;]?\s*$))"
