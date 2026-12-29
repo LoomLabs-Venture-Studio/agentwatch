@@ -139,6 +139,10 @@ numbers refer to the GitHub repository.
   (worse with a `\` at each line's end) no longer asks "too long to check". Lines without
   quotes or other special characters are split on blanks directly instead of by the full
   parser, with the same answers: about 3x less time (316 KB: 0.5 s, before 1.5 s).
+- Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 have a price. Their cost showed as `n/a`
+  in `check`, `stats`, `report`, `watch-all` and `statusline`, and `budget` caps never
+  counted them. The next `history sync` or `report` re-reads the stored sessions that
+  used them, so past spend is filled in; a session whose log is gone stays without a price.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every

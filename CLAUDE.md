@@ -540,7 +540,7 @@ src/agentwatch/
                        under BEGIN IMMEDIATE, version re-read inside.
                        sessions keyed by log_hash (sha256
                        of the path, never the path), findings by (log_hash,
-                       sha256 of warning_dedup_key). SCHEMA_VERSION = 5. 2 adds
+                       sha256 of warning_dedup_key). SCHEMA_VERSION = 6. 2 adds
                        session_models (per model id: calls, tokens incl.
                        cache write/1h/read, USD, USD saved by cache reads;
                        ActionBuffer's largest-copy-per-call rule, so they sum
@@ -551,7 +551,9 @@ src/agentwatch/
                        (tombstones: sync skips a pruned log until it
                        changes). 2 and 4 set size = -1 so the next sync
                        re-reads every log, 5 only Claude Code subagent rows
-                       (now stored under the parent session's id).
+                       (now stored under the parent session's id), 6 only
+                       sessions stored without a price for a model priced
+                       since (#343; a new PRICING row needs such a step).
                        sync(): every adapter's history_logs(), skip unchanged (size, mtime_ns),
                        active (< 60 s) and --days; `sync --full` also re-reads
                        unchanged logs (pruned, active and --days still skip);
