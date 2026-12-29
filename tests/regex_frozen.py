@@ -286,6 +286,12 @@ GUARD_ADDED = {
     '_BRACE_SEQ': ('(-?[0-9]{1,6}|[A-Za-z])\\.\\.(-?[0-9]{1,6}|[A-Za-z])'
                    '(?:\\.\\.(-?[0-9]{1,6}))?', 0),
     '_PROG_NAME': ('\\w[\\w.+-]*', 0),
+    # #359: a recursive switch (fullmatch), a deleter's name and a Windows path.
+    '_WIN_TREE': ('/{1,2}(?:[a-z]/)*s(?:/[a-z])*|-r(?:e(?:c(?:u(?:r(?:s(?:'
+                 'e)?)?)?)?)?)?(?::\\$?true)?', 2),
+    '_WIN_NAME': ('\\b(?:rm|rmdir|rd|del|erase|ri|remove-item|format)\\b', 2),
+    '_WIN_PATH': ('[A-Za-z][:}]\\\\|[%~]\\\\|:\\w{1,30}\\\\|\\$home\\\\|[ \'\\"]\\\\[ *\''
+                 '\\"\\n;&|]', 2),
 }
 
 # Sprint 49 Wave B2: every regex the ledger compiles or calls inline, as on

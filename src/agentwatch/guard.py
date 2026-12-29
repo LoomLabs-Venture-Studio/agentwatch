@@ -64,7 +64,7 @@ traps, positional parameters or array subscripts (`x=...; sh -c "$x"`,
 `python -c ... | sh`), `$'...'` in a command that cannot be parsed,
 unquoted backslash program
 paths (shlex eats them), cmd's `^` escape (`g^it`), PowerShell syntax inside
--Command (`& {...}`, `iex`, cmdlets such as `Remove-Item -Recurse -Force`; the
+-Command (`& {...}`, `iex`, cmdlets other than those below; the
 PowerShell tool is not guarded either), and quote-split words (`r''m`) inside
 commands over MAX_PARSE chars. Arguments of any other program are not inspected, so
 `echo "rm -rf /"` or `git commit -m "rm -rf /"` pass. When the command cannot
@@ -86,6 +86,20 @@ the clock, ask. Last, each long command is split again where bash splits it
 and each piece that split joins gets the same checks (#295: `bash -c 'cd /tmp;
 rm -fr ~'` after a long prefix). A command over _COMMAND_MAX (2 MiB) asks unread
 (#284).
+
+A recursive delete (`rd /s`, `del /s`, `Remove-Item -Recurse` and its aliases, `rm
+-r`) of a whole Windows drive, of Users, Windows (or a folder directly in it, except
+_WIN_TEMP), Program Files or ProgramData on it, or of a home (`C:\Users\<name>`,
+`%USERPROFILE%`) asks, as do `format C:` and `Format-Volume` (#359, _wipes,
+_drive_target). Paths are read by their shape, so the answer is the same on any OS;
+`rm` also reads `/c`, `/mnt/c` and `/cygdrive/c`. Backslashes are read as cmd and
+PowerShell read them (_win_read). -WhatIf passes. Not caught: a delete without /s or
+-Recurse (`del C:\*.*`: only the files directly in the root), `cd /d C:\ && rd /s /q
+.`, cmd's `for`, `if exist`, `@`, `call` and `start`, a pipeline into Remove-Item,
+`%HOMEDRIVE%%HOMEPATH%`, folders in a home (AppData), `rm -rf {/c,/d}`, `/mnt/*`,
+`C:/U*`, `find /mnt/c -delete`, `chmod -R 777 /c`, `\\host\C$`, 8.3 names
+(`PROGRA~1`), `robocopy /mir`, `diskpart`; and in commands over MAX_PARSE chars,
+backslash paths and rd, del, erase, ri.
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -382,6 +396,29 @@ _WIN_PROGS = _WIN_DELETERS | _WIN_COPIERS | {
     "set-content", "add-content", "ac", "out-file", "clear-content", "clc", "new-item", "ni"}
 _PS_SWITCHES = {"recurse", "force", "r", "confirm", "whatif", "nonewline", "append",
                 "noclobber", "passthru", "container", "verbose"}
+# #359: what deletes a tree (_wipes). `/s` or -Recurse makes one of the Windows
+# deleters (also PowerShell's aliases) recursive.
+_WIPERS = _WIN_DELETERS | {"rm", "rmdir"}
+_FORMATTERS = {"format", "format.com", "format-volume"}
+_SYSTEM_DIRS = {"users", "windows", "program files", "program files (x86)", "programdata"}
+_WIN_TREE = compile_linear(r"/{1,2}(?:[a-z]/)*s(?:/[a-z])*|-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?"
+                           r"(?::\$?true)?", re.IGNORECASE)
+_WIN_KEPT = ("\\`", "\\$", '\\"', "'\\''")  # bash escapes _win_read keeps
+_WIN_LEAD = tuple("/\\~$%'\"")  # how a path _drive_target reads starts, or `X:`
+# Directly under Windows, often emptied; any other folder there asks (System32).
+_WIN_TEMP = {"temp", "prefetch", "logs", "softwaredistribution"}
+# %X% and $env:X as every Windows host sets them (read the same on any OS); a
+# home is any C:/Users/<name>.
+_WIN_VARS = {"userprofile": "c:/users/me", "home": "c:/users/me", "systemdrive": "c:",
+             "homedrive": "c:", "systemroot": "c:/windows", "windir": "c:/windows",
+             "programfiles": "c:/program files", "programfiles(x86)": "c:/program files (x86)",
+             "programdata": "c:/programdata", "allusersprofile": "c:/programdata"}
+# _win_read runs only with both: a deleter's name, and a backslash after a drive,
+# a variable or `~`, or alone (the current drive's root).
+_WIN_NAME = compile_linear(r"\b(?:rm|rmdir|rd|del|erase|ri|remove-item|format)\b",
+                           re.IGNORECASE, bound=_BOUND)
+_WIN_PATH = compile_linear(r"[A-Za-z][:}]\\|[%~]\\|:\w{1,30}\\|\$home\\|[ '\"]\\[ *'\"\n;&|]",
+                           re.IGNORECASE, bound=_BOUND)
 # PowerShell options that take a value: matched as a prefix of the long name,
 # plus the aliases that are not prefixes.
 _PS_VALUE = ("windowstyle", "version", "workingdirectory", "outputformat", "inputformat",
@@ -400,6 +437,7 @@ REASONS = {
     "rm_home": "agentwatch: this command deletes your home directory. Allow it?",
     "rm_cwd": "agentwatch: this command deletes everything in the current or "
               "parent directory. Allow it?",
+    "drive": "agentwatch: this command deletes a whole drive or a system folder. Allow it?",
     "push_force": "agentwatch: this command force-pushes and can overwrite remote "
                   "history (--force-with-lease is safer). Allow it?",
     "reset_hard": "agentwatch: git reset --hard discards uncommitted changes. Allow it?",
@@ -502,6 +540,7 @@ class _State(threading.local):
         # third (`name[...]` read up to its `]`); the fourth (`)<<<` split,
         # redirections after `)`).
         self.legacy = self.subscripts = self.split_ops = False
+        self.win = False  # in _win_read: a `/` may have been a backslash
         self.reset()
 
     def reset(self) -> None:
@@ -510,6 +549,7 @@ class _State(threading.local):
         self.top: str | None = None  # the outermost command
         self.top_aw: bool | None = None  # whether it names agentwatch (_names_agentwatch)
         self.deferred: str | None = None  # the first deferred REASONS key (_defer)
+        self.wiped: str | None = None  # the first REASONS key of _wipes (#359)
         self.roots_cache: list[tuple[str, str]] | None = None  # _roots()
         self.cwd_hot: bool | None = None  # cwd is near a protected dir (_hot_cwd)
         # T1: each distinct Bash operand's state verdict (_state_operand), and the
@@ -1331,6 +1371,115 @@ def _target(op: str) -> str | None:
     return None
 
 
+def _wipes(prog: str, args: list[str]) -> None:
+    """#359: a recursive delete (cmd's del/rd /s, Remove-Item -Recurse and its
+    aliases, rm -r) of a whole drive, a system folder or a user's home by its
+    Windows path (_drive_target), or a format. Kept in _st.wiped, given only when
+    no older rule asks. The same answer on any host OS."""
+    if prog in _FORMATTERS:
+        if prog == "format-volume" or any(
+                a[1:2] == ":" and a[0].isalpha() and not a[2:].strip("/\\") for a in args):
+            _st.wiped = _st.wiped or "disk"
+        return
+    if prog not in _WIPERS or _st.wiped:
+        return
+    if not (_flags(args)[0] & {"r", "R", "--recursive"} if prog == "rm"  # also -Recurse
+            else any(a[0] in "/-" and _WIN_TREE.fullmatch(a) for a in args if a)):
+        return
+    # -WhatIf only prints. cmd's rd and del would read it as a name, and bash's
+    # `rm -r` as options after an operand: with those it still asks.
+    if any(a.lower() in ("-whatif", "-wi", "-whatif:$true") for a in args) and (
+            prog in ("remove-item", "ri") or (prog == "rm" and any(
+                a.lower().startswith("-rec") for a in args))):
+        return
+    for a in args:
+        _tick()
+        if a.startswith("-"):  # -Path:C:\\
+            a = a.partition(":")[2]
+        if a[-1:] == "}" and "{" not in a:
+            a = a[:-1]
+        for op in a.split(",") if "," in a else (a,):  # Remove-Item C:\\,D:\\
+            if (op[1:2] == ":" or op[:1] in _WIN_LEAD) and (key := _drive_target(op, prog == "rm")):
+                _st.wiped = key
+                return
+
+
+def _drive_target(op: str, rm: bool) -> str | None:
+    """"drive" when *op* names a drive root or one of _SYSTEM_DIRS on it, "rm_home"
+    for C:/Users/<name> (any slash, any case, `\\\\?\\`, a trailing `*` or `*.*`).
+    With *rm* also /c, /mnt/c and /cygdrive/c; for a Windows program `/` alone is
+    the current drive."""
+    p = _SLASHES.sub("/", op.strip("'\"").replace("\\", "/").lower())
+    if p.startswith(("/?/", "/./")):
+        p = p[3:]
+    if (p == "~" or p.startswith("~/")) and not rm:
+        p = "$home" + p[1:]
+    if p.startswith("${env:"):  # ${env:ProgramFiles(x86)}
+        p = p.replace("${env:", "$env:").replace("}", "", 1)
+        lead = (p[5:].split("/")[0], p[len(p.split("/")[0]):])
+    else:
+        lead = _lead_var(p)
+    if lead:
+        name, rest = lead
+        if name not in _WIN_VARS or rest[:1] not in ("", "/") or (
+                p[0] == "$" and name != "home" and not p.startswith("$env:")):
+            return None
+        p = _WIN_VARS[name] + rest
+    if p[1:2] == ":" and p[0].isalpha():
+        p = p[2:]
+        if p and p[0] != "/":  # `C:x`: relative to C:'s current folder
+            return None
+    elif p[:1] != "/":
+        return None
+    elif rm:
+        parts = posixpath.normpath(p).split("/")[1:]
+        if parts[0] in ("mnt", "cygdrive"):
+            del parts[0]
+        if _st.win or not parts or len(parts[0]) != 1 or not parts[0].isalpha():
+            return None
+        p = "/".join(parts)[1:]
+    parts = [x for x in posixpath.normpath("/" + p).split("/") if x]
+    while parts and not parts[-1].strip("*.?"):
+        parts.pop()
+    if not parts or (len(parts) == 1 and parts[0] in _SYSTEM_DIRS) or (
+            len(parts) == 2 and parts[0] == "windows" and parts[1] not in _WIN_TEMP
+            and not any(c in parts[1] for c in "*?.")):
+        return "drive"
+    return "rm_home" if len(parts) == 2 and parts[0] == "users" else None
+
+
+def _win_read(command: str) -> None:
+    """#359: _wipes on *command* with its backslashes read as `/`, as cmd and
+    PowerShell read them (bash eats unquoted ones, and `C:\\` before a blank or a
+    quote cannot be parsed). Only _st.wiped is kept: every other rule reads the
+    command as bash does. Not over MAX_PARSE chars, like _win_raw."""
+    if "\\" not in command or len(command) > MAX_PARSE \
+            or not _WIN_PATH.search(command + "\n") or not _WIN_NAME.search(command):
+        return
+    text = command.replace(":\\\n", ":/\n").replace("\\\n", "").replace("\\\\", "//")
+    # What is left before one of these is bash's own escape (the pairs are gone):
+    # it stays, so "\\`rd /s /q C:\\\\\\`" is still text and not a substitution.
+    for k, esc in enumerate(_WIN_KEPT):
+        text = text.replace(esc, chr(k))
+    text = text.replace("\\", "/")
+    for windows in (False, True):  # then `"C:\\"`: Windows quoting, if bash's fails
+        kept = text
+        for k, esc in enumerate(_WIN_KEPT):
+            kept = kept.replace(chr(k), esc.replace("\\", "/") if windows and k > 1 else esc)
+        try:
+            shlex.split(kept)
+            break
+        except ValueError:
+            pass
+    deferred, _st.win = _st.deferred, True
+    try:
+        _check_command(kept, 0, False)
+    except _UnsureError:
+        pass
+    finally:
+        _st.deferred, _st.win = deferred, False
+
+
 def _runs_stdin(prog: str, args: list[str]) -> bool:
     """A shell, or `source`/`.` of /dev/stdin: it runs what it reads on stdin."""
     return _is_shell(prog) or (prog in ("source", ".") and bool(args) and args[0] in _STDIN)
@@ -1454,6 +1603,10 @@ def _check_argv(argv: list[str], piped_from: set[str], depth: int,
     if not argv:
         return None
     prog, args = _prog(argv[0]), argv[1:]
+    if (wiper := prog.lstrip("{")) in _WIPERS or wiper in _FORMATTERS:  # `& {ri -r C:/}`
+        _wipes(wiper, args)
+    elif "/" in argv[0] and (cmd := argv[0].lower().split("/", 1))[0] in _CMD_PROGS:
+        _wipes(cmd[0], ["/" + cmd[1], *args])  # `rd/s/q C:/`
     if argv[0] == _DL:  # $(curl ...) or $(... | base64 -d) run as the command
         return REASONS["pipe_shell"]
     for i, tok in enumerate(argv[:-1]):  # redirections, any program
@@ -2694,6 +2847,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
         # Last, an ask added since develop (_defer), only when nothing else asked.
         return (_readings(command, depth, _sub) or _whole_pieces() or _continued_pieces()
                 or (_near_risky() if len(command) > MAX_PARSE else None)
+                or (_win_read(command) if depth == 0 and not _sub else None)
+                or (REASONS[_st.wiped] if _st.wiped else None)  # #359
                 or (REASONS[_st.deferred] if _st.deferred else None)
                 or (_win_raw(command) if depth == 0 and not _sub else None)
                 # Round 3 (G3): a control change anywhere in the raw text, last.
