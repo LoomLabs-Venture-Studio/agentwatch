@@ -21,6 +21,7 @@ works either way rather than assuming the newest layout.
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,26 @@ _SEVERITY_TO_LOG_LEVEL = {
 
 class SiemExportError(RuntimeError):
     """Raised when SIEM export is requested but the `siem` extra isn't installed."""
+
+
+class _FileHandler(logging.FileHandler):
+    """A FileHandler that keeps the first write error instead of printing a
+    `--- Logging error ---` traceback (a full disk, a revoked mount), and
+    whose close() never raises (the final flush of a failed buffer would)."""
+
+    error: OSError | None = None
+
+    def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802 (logging API)
+        exc = sys.exc_info()[1]
+        if self.error is None:
+            self.error = exc if isinstance(exc, OSError) else OSError(str(exc))
+
+    def close(self) -> None:
+        try:
+            super().close()
+        except OSError as exc:
+            if self.error is None:
+                self.error = exc
 
 
 def _import_json_formatter():
@@ -97,7 +118,7 @@ class SiemLogger:
             self._logger.removeHandler(handler)
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(self.path, mode="a", encoding="utf-8")
+        handler = _FileHandler(self.path, mode="a", encoding="utf-8")
         handler.setFormatter(
             # `fmt` controls which LogRecord attributes are extracted at all
             # (JsonFormatter's field set is NOT "everything on the record"
@@ -113,8 +134,9 @@ class SiemLogger:
         self._logger.addHandler(handler)
         self._handler = handler
 
-    def log_warning(self, warning: "Warning") -> None:
-        """Append one JSON line for *warning*."""
+    def log_warning(self, warning: "Warning", suppressed: dict[str, str] | None = None) -> None:
+        """Append one JSON line for *warning*. *suppressed* ({source, reason})
+        marks a finding an ignore.toml entry suppressed; it is still exported."""
         payload: dict[str, Any] = {
             "event_type": "agentwatch.warning",
             "category": warning.category.value,
@@ -131,6 +153,8 @@ class SiemLogger:
             payload["tokens"] = warning.tokens
         if warning.cost_usd is not None:
             payload["cost_usd"] = round(warning.cost_usd, 4)
+        if suppressed is not None:
+            payload["suppressed"] = suppressed
         # warning.severity drives the "severity" field via the rename_fields
         # mapping above (levelname -> severity), set from the log level.
         self._logger.log(_SEVERITY_TO_LOG_LEVEL[warning.severity], warning.message, extra=payload)
@@ -141,6 +165,7 @@ class SiemLogger:
         score: float,
         warning_count: int,
         security_stats: dict[str, int] | None = None,
+        security_status: str | None = None,
     ) -> None:
         """Append one summary line for a completed `check`/`security-scan` run.
 
@@ -163,13 +188,22 @@ class SiemLogger:
         }
         if security_stats is not None:
             extra["security_stats"] = security_stats
+        if security_status is not None:  # the verdict tier, after any suppression floor
+            extra["security_status"] = security_status
 
         self._logger.info(
             f"{report_type} report: score={score} warnings={warning_count}",
             extra=extra,
         )
 
+    @property
+    def error(self) -> OSError | None:
+        """The first write error (OSError), or None. Writes never raise: a
+        failed line is dropped and kept here for the caller to report once."""
+        return self._handler.error
+
     def close(self) -> None:
+        """Flush and release the file. Never raises; see `error`."""
         self._handler.close()
         self._logger.removeHandler(self._handler)
 

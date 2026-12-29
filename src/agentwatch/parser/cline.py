@@ -28,6 +28,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from agentwatch.safe_text import json_loads
+
 from .logs import _redact_truncate, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
@@ -70,7 +72,7 @@ def load(path: Path) -> tuple[list, bool] | None:
     mid-write, or neither shape. Never raises."""
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+            data = json_loads(f.read())
     except (OSError, ValueError):
         return None
     if isinstance(data, list):
@@ -210,6 +212,9 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         tokens_in, tokens_out = _int(tokens.get("prompt")), _int(tokens.get("completion"))
     cost = metrics.get("cost")
     priced = isinstance(cost, (int, float)) and not isinstance(cost, bool)
+    # SDK modelInfo {id, provider}; legacy {modelId, providerId, mode}.
+    info = msg.get("modelInfo") if isinstance(msg.get("modelInfo"), dict) else {}
+    model = info.get("id" if sdk else "modelId")
     return Action(
         timestamp=ts,
         tool_name="assistant_message",  # a NON_TOOL_ROLE_LABELS sentinel
@@ -220,7 +225,10 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         cache_read_tokens=cache_read,
         cache_creation_tokens=cache_write,
         cost_usd=float(cost) if priced else 0.0,
-        unpriced=not priced,
+        # The logged cost is the only price: with a model id set, a call that
+        # logs 0 (or nothing) would otherwise get a list-price guess (call_cost).
+        unpriced=not priced or cost <= 0,
+        model=model if isinstance(model, str) and model else None,
         outgoing_data=_assistant_text(msg.get("content")) or None,
         session_id=sid,
         raw={"id": msg.get("id"), "modelInfo": msg.get("modelInfo")},

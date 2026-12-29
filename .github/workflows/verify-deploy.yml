@@ -20,6 +20,15 @@ concurrency:
 permissions:
   contents: read
 
+# Test sizes (tests/regex_sizes.py, AGENTWATCH_FULL_SIZE: test-only, read by
+# tests/regex_sizes.py, set here). The rule:
+# * every test runs on BOTH matrix legs (3.11, 3.12), at least at the reduced
+#   size (AGENTWATCH_FULL_SIZE=0);
+# * every test with a full size runs at full size on at least one job: the
+#   `full-size` job runs those files (regex timing, split, equivalence,
+#   secret-leak growth) serially with AGENTWATCH_FULL_SIZE=1.
+# Adding a full-size branch to another test file means adding that file to
+# the `full-size` job.
 jobs:
   verify-deploy:
     runs-on: ubuntu-latest
@@ -35,5 +44,24 @@ jobs:
         run: pip install -e ".[dev,siem,llm]"
       - name: Lint with ruff
         run: ruff check .
-      - name: Run tests
-        run: python -m pytest tests/
+      - name: Run tests (reduced size)
+        env:
+          AGENTWATCH_FULL_SIZE: "0"
+        run: python -m pytest tests/ --durations=40
+
+  full-size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package with dev dependencies
+        run: pip install -e ".[dev,siem,llm]"
+      - name: Run the full-size regex tests (serial)
+        env:
+          AGENTWATCH_FULL_SIZE: "1"
+        run: >
+          python -m pytest --durations=25
+          tests/test_regex_timing.py tests/test_regex_split.py
+          tests/test_secret_leak_sinks.py tests/test_regex_equivalence.py

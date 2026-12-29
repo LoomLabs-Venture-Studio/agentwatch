@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from textual.widgets import Static
 
+from agentwatch.safe_text import safe_chars
 from agentwatch.themes import ascii_safe, get_theme
 
 if TYPE_CHECKING:
@@ -43,7 +44,7 @@ class ContextHealthWidget(Static):
         """
         self._report = report
         self._peak_context_tokens = peak_context_tokens
-        content = self._build_content()
+        content = safe_chars(self._build_content(), newlines=True)
         if content != self.content:  # an update re-lays out
             self.update(content)
 

@@ -210,9 +210,10 @@ class TestSecurityScanCountersSummaryLine:
         runner = CliRunner()
         result = runner.invoke(cli, ["security-scan", "--log", str(log_path)])
         assert result.exit_code in (0, 1, 2), result.output
-        assert "Raw signal counts:" in result.output
-        assert "credential_accesses=1" in result.output
-        assert "privilege_commands=1" in result.output
+        # Round-3 L8: worded so zeros don't read as "nothing found".
+        assert "Raw signal counts" not in result.output
+        assert "Activity, not findings" in result.output
+        assert "credential files 1, privileged commands 1, network" in result.output
 
     def test_json_output_includes_security_stats(self, tmp_path):
         from click.testing import CliRunner

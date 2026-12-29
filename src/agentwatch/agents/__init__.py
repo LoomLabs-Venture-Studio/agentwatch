@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agentwatch.agent_names import DISPLAY_NAMES, display_name
+
 from .agy import AgyAdapter
 from .aider import AiderAdapter
 from .base import AgentAdapter, BaseAdapter, Watcher
@@ -43,20 +45,6 @@ ADAPTERS: list[AgentAdapter] = [
     ClaudeDesktopAdapter(),
     ClineAdapter(),
 ]
-
-
-# Names as shown to people (table, alerts). Unknown ids are shown as they are.
-DISPLAY_NAMES = {
-    "claude-code": "Claude Code", "claude-desktop": "Claude Desktop", "codex": "Codex",
-    "cursor": "Cursor", "copilot": "Copilot", "copilot-vscode": "Copilot VS Code",
-    "gemini": "Gemini", "aider": "Aider", "cline": "Cline", "kilo-code": "Kilo Code",
-    "opencode": "OpenCode", "moltbot": "Moltbot", "agy": "Antigravity",
-}
-
-
-def display_name(agent: str) -> str:
-    """'claude-code' -> 'Claude Code'."""
-    return DISPLAY_NAMES.get(agent, agent)
 
 
 def get(name: str | None) -> AgentAdapter | None:
@@ -90,6 +78,7 @@ def register(adapter: AgentAdapter) -> None:
 
 __all__ = [
     "ADAPTERS",
+    "DISPLAY_NAMES",
     "AgentAdapter",
     "BaseAdapter",
     "Watcher",

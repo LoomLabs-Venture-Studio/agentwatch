@@ -6,7 +6,7 @@
     {
       "name": "agentwatch",
       "source": "./plugin",
-      "description": "Coach hook (loops, thrashing, error spirals, stuck) and the agentwatch-scrub skill"
+      "description": "Coach (loops, thrashing, error spirals, stuck), command guard, loop breaker, spend caps, attention alerts, a PATH hint and the agentwatch-scrub skill"
     }
   ]
 }

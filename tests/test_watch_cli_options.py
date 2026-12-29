@@ -25,6 +25,7 @@ class _FakeApp:
     blocks on a real Textual event loop."""
 
     last_kwargs: dict | None = None
+    return_code: int | None = None  # Textual's: None or 0 = stopped cleanly
 
     def __init__(self, **kwargs):
         type(self).last_kwargs = kwargs

@@ -1,6 +1,7 @@
 """Security-focused detectors for AI agent monitoring."""
 
 from .credentials import (
+    CommandCredentialAccessDetector,
     CredentialAccessDetector,
     CredentialExfiltrationDetector,
     SecretInOutputDetector,
@@ -20,6 +21,7 @@ from .network import (
 from .privilege import (
     DangerousCommandDetector,
     MassFileOperationDetector,
+    MonitorTamperDetector,
     PrivilegeEscalationDetector,
     SensitiveDirectoryAccessDetector,
 )
@@ -27,6 +29,7 @@ from .secret_scanner import SecretLeakScanner
 from .supply_chain import (
     MaliciousSkillDetector,
     NewSkillExecutionDetector,
+    RemoteScriptDetector,
     SkillChainDetector,
     SkillInstallDetector,
     SkillNetworkActivityDetector,
@@ -35,6 +38,7 @@ from .supply_chain import (
 __all__ = [
     # Credential detectors
     "CredentialAccessDetector",
+    "CommandCredentialAccessDetector",
     "SecretInOutputDetector",
     "CredentialExfiltrationDetector",
     "SecretLeakScanner",
@@ -53,12 +57,14 @@ __all__ = [
     "DangerousCommandDetector",
     "MassFileOperationDetector",
     "SensitiveDirectoryAccessDetector",
+    "MonitorTamperDetector",
     # Supply chain detectors
     "MaliciousSkillDetector",
     "SkillNetworkActivityDetector",
     "NewSkillExecutionDetector",
     "SkillChainDetector",
     "SkillInstallDetector",
+    "RemoteScriptDetector",
 ]
 
 
@@ -67,6 +73,7 @@ def get_all_security_detectors():
     return [
         # Credentials
         CredentialAccessDetector(),
+        CommandCredentialAccessDetector(),
         SecretInOutputDetector(),
         CredentialExfiltrationDetector(),
         SecretLeakScanner(),
@@ -85,10 +92,12 @@ def get_all_security_detectors():
         DangerousCommandDetector(),
         MassFileOperationDetector(),
         SensitiveDirectoryAccessDetector(),
+        MonitorTamperDetector(),
         # Supply chain
         MaliciousSkillDetector(),
         SkillNetworkActivityDetector(),
         NewSkillExecutionDetector(),
         SkillChainDetector(),
         SkillInstallDetector(),
+        RemoteScriptDetector(),
     ]

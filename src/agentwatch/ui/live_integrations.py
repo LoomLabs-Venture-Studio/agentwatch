@@ -116,12 +116,14 @@ class LiveSiemExporter:
             for w in new_warnings:
                 self._logger.log_warning(w)
                 self._exported_keys.add(warning_dedup_key(w))
-            return None
+            if self._logger.error is None:
+                return None
+            raise self._logger.error  # writes don't raise; report it once below
         except (SiemExportError, OSError) as exc:
             if self._error_notified:
                 return None
             self._error_notified = True
-            return str(exc)
+            return (exc.strerror if isinstance(exc, OSError) else None) or str(exc)
 
     def close(self) -> None:
         if self._logger is not None:

@@ -154,7 +154,7 @@ async def test_network_tab_names_on_a_worker_and_the_ui_stays_responsive(monkeyp
         await _wait(pilot, lambda: app._naming)
         t = time.monotonic()
         await pilot.press("1")
-        await _wait(pilot, lambda: "Health [" in _screen(app))
+        await _wait(pilot, lambda: "efficiency + rot) [" in _screen(app))
         await pilot.press("3")
         await _wait(pilot, lambda: "160.79.104.10:443" in _screen(app))  # bare IP for now
         assert time.monotonic() - t < 2.0 and app._naming

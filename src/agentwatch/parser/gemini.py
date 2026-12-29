@@ -114,6 +114,7 @@ class GeminiParser:
         if isinstance(tokens, dict) and turn_key not in self._emitted:
             self._emitted.add(turn_key)
             cached = tokens.get("cached") or 0
+            model = msg.get("model")
             actions.append(Action(
                 timestamp=timestamp,
                 tool_name="assistant_message",  # NON_TOOL_ROLE_LABELS sentinel
@@ -123,6 +124,7 @@ class GeminiParser:
                 tokens_in=max((tokens.get("input") or 0) - cached, 0) + (tokens.get("tool") or 0),
                 tokens_out=(tokens.get("output") or 0) + (tokens.get("thoughts") or 0),
                 cache_read_tokens=cached,
+                model=model if isinstance(model, str) and model else None,
                 outgoing_data=_text(msg.get("content")) or None,
                 session_id=self.session_id,
                 raw={k: v for k, v in msg.items() if k != "toolCalls"},
@@ -180,8 +182,8 @@ class GeminiParser:
             tool_name=name,
             tool_type=classify_tool(name),
             success=success,
-            file_path=path if isinstance(path, str) else None,
-            command=command if isinstance(command, str) else None,
+            file_path=path,
+            command=command,
             network_host=url_hostname(url),
             error_message=error_message,
             session_id=self.session_id,

@@ -13,7 +13,6 @@ Fixture-verified only: no live Cline install (board decision, #104).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -23,6 +22,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import psutil
+
+from agentwatch.proc_snapshot import snapshot
+from agentwatch.safe_text import json_loads
 
 from .base import BaseAdapter, Watcher, folder_name, source_path
 from .copilot_vscode import _CODE_PROCESS_RE, COPILOT_VSCODE_ACTIVE_WINDOW_S
@@ -65,7 +67,7 @@ def _legacy_editors() -> tuple[tuple[str, str, re.Pattern[str]], ...]:
 def _running_editors() -> set[str]:
     """Labels of ``_legacy_editors()`` with a live process; empty on error."""
     try:
-        names = {p.info.get("name") or "" for p in psutil.process_iter(attrs=["name"])}
+        names = {p.get("name") or "" for p in snapshot(["name"])}
     except Exception:
         return set()
     return {label for label, _, rx in _legacy_editors() if any(rx.match(n) for n in names)}
@@ -96,7 +98,7 @@ def _recent(path: Path, now: float) -> bool:
 def _read_json(path: Path) -> Any:
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            return json_loads(f.read())
     except (OSError, ValueError):
         return None
 

@@ -209,6 +209,48 @@ class TestToolThrash:
         assert tool_sub is not None
         assert tool_sub.value > 0.5
 
+    def test_non_tool_entries_are_not_repeated_calls(self):
+        """Claude Code queue-operation/system/text_output entries are not tool
+        calls: ten of them are not a 'repeated 10x' signal (sweep 2026-12-17)."""
+        actions = [_act(tool="queue-operation", tool_type=ToolType.UNKNOWN, offset_s=i)
+                   for i in range(10)]
+        actions += [_act(tool=label, tool_type=ToolType.UNKNOWN, offset_s=10 + i)
+                    for i, label in enumerate(["system"] * 8 + ["text_output"] * 6)]
+        actions += [_act(tool="Read", file_path=f"f{i}.py", offset_s=30 + i) for i in range(3)]
+        result = compute_tool_thrash(_buffer_from(actions))
+        tool_sub = next(c for c in result.contributors if c.name == "repeated_tool_calls")
+        assert tool_sub.value == 0.0
+        assert not any("queue-operation" in e or "system" in e for e in result.evidence)
+
+    def test_repeated_call_between_non_tool_entries_still_counts(self):
+        """Interleaved non-tool entries neither hide a real loop nor take its window slots."""
+        actions = []
+        for i in range(8):
+            actions.append(_act(tool="Bash", tool_type=ToolType.BASH, command="npm test",
+                                offset_s=3 * i))
+            actions.append(_act(tool="system", tool_type=ToolType.UNKNOWN, offset_s=3 * i + 1))
+            actions.append(_act(tool="queue-operation", tool_type=ToolType.UNKNOWN,
+                                offset_s=3 * i + 2))
+        result = compute_tool_thrash(_buffer_from(actions))
+        tool_sub = next(c for c in result.contributors if c.name == "repeated_tool_calls")
+        assert tool_sub.value == 1.0
+        assert tool_sub.evidence == ["'Bash: npm test' repeated 8x in last 20 tool calls"]
+
+    def test_calls_without_path_or_command_are_keyed_on_input(self):
+        """SendMessage/MCP calls with different inputs are not one repeated call
+        (LoopDetector's key); the same input still is."""
+        def send(i, to):
+            a = _act(tool="SendMessage", tool_type=ToolType.UNKNOWN, offset_s=i)
+            a.raw = {"input": {"to": to, "message": f"msg {i}"}}
+            return a
+
+        different = compute_tool_thrash(_buffer_from([send(i, "a") for i in range(12)]))
+        assert different.contributors[0].value == 0.0
+        same = [send(i, "a") for i in range(8)]
+        for a in same:
+            a.raw["input"]["message"] = "same"
+        assert compute_tool_thrash(_buffer_from(same)).contributors[0].value == 1.0
+
     def test_repeated_error_signatures(self):
         """Same error repeated should raise the score."""
         actions = [

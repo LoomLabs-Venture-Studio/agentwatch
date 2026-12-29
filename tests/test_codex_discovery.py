@@ -489,7 +489,7 @@ class TestChatgptDesktopCodex:
 
         pid = 4242
         proc = types.SimpleNamespace(
-            info={
+            as_dict=lambda attrs=None: {
                 "pid": pid,
                 "ppid": 1,
                 "cmdline": [str(tmp_path / "bin" / "abc123" / "codex.exe"), "app-server"],
@@ -540,7 +540,7 @@ class TestAppServerPerThread:
         monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
 
         bin_dir = tmp_path / "bin" / "abc"
-        proc = types.SimpleNamespace(info={
+        proc = types.SimpleNamespace(as_dict=lambda attrs=None: {
             "pid": 4244, "ppid": 1, "cmdline": [str(bin_dir / "codex.exe"), "app-server"],
             "name": "codex.exe", "memory_info": None, "cpu_percent": 0.0, "create_time": None,
         })
@@ -588,7 +588,7 @@ class TestNoProjectForBinDir:
         import types
 
         pid = 4243
-        proc = types.SimpleNamespace(info={
+        proc = types.SimpleNamespace(as_dict=lambda attrs=None: {
             "pid": pid, "ppid": 1, "cmdline": [str(exe), "app-server"], "name": exe.name,
             "memory_info": None, "cpu_percent": 0.0, "create_time": None,
         })
@@ -616,7 +616,7 @@ class TestNoProjectForBinDir:
         _print_agents_view([agent])
         _print_teams_view([agent])
         rows = [ln for ln in capsys.readouterr().out.splitlines() if str(agent.pid) in ln]
-        assert len(rows) == 2 and all("codex           ---" in r for r in rows)
+        assert len(rows) == 2 and all("codex          ---" in r for r in rows)
         assert "abc" not in "".join(rows)
 
     def test_app_server_rollout_found_on_a_later_scan(self, tmp_path, monkeypatch):

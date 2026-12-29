@@ -23,18 +23,18 @@ USAGE = {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 40
 T0 = datetime(2026, 10, 1, 12, 0, 0)
 
 
-def _line(i, kind, content, msg_id=None):
+def _line(i, kind, content, msg_id=None, model="claude-opus-5-5"):
     entry = {
         "type": kind, "sessionId": "s1",
         "timestamp": (T0 + timedelta(seconds=i)).isoformat() + "Z",
         "message": {"role": kind, "content": content},
     }
     if kind == "assistant":
-        entry["message"].update(id=msg_id, model="claude-opus-5-5", usage=USAGE)
+        entry["message"].update(id=msg_id, model=model, usage=USAGE)
     return entry
 
 
-def write_log(path, attempts=8, start=0):
+def write_log(path, attempts=8, start=0, model="claude-opus-5-5"):
     """A prompt, then the same failing command (with a secret and a private
     path in it) retried *attempts* times: a loop and an error spiral."""
     cmd = f"{PRIVATE_DIR}\\deploy.sh --token {SECRET}"
@@ -42,7 +42,7 @@ def write_log(path, attempts=8, start=0):
     for n in range(start, start + attempts):
         lines.append(_line(2 * n + 1, "assistant", [
             {"type": "tool_use", "id": f"tu_{n}", "name": "Bash", "input": {"command": cmd}},
-        ], f"msg_{n}"))
+        ], f"msg_{n}", model))
         lines.append(_line(2 * n + 2, "user", [{
             "type": "tool_result", "tool_use_id": f"tu_{n}", "is_error": True,
             "content": f"error: {PRIVATE_DIR}\\deploy.sh failed with {SECRET}",
@@ -122,6 +122,21 @@ def test_data_dir_default_posix(monkeypatch, tmp_path):
 def test_data_dir_created_0700(env):
     history.connect()
     assert history.data_dir().stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_db_file_created_0600_and_existing_tightened(env):
+    old = os.umask(0o022)
+    try:
+        history.connect().close()
+        path = history.db_path()
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.chmod(0o644)  # a DB made by an older agentwatch
+        conn = history.connect()
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION
+    finally:
+        os.umask(old)
 
 
 # --- incremental sync --------------------------------------------------------
@@ -399,6 +414,184 @@ def test_prune_and_path(env):
     conn = sqlite3.connect(path)
     assert conn.execute("SELECT count(*) FROM findings").fetchone() == (0,)
     assert runner.invoke(cli, ["history", "prune", "--older-than", "soon"]).exit_code == 2
+
+
+def test_prune_sticks_across_sync_and_report(env):
+    """Sweep A bug 4: a sync (or report's own sync) added every pruned session
+    back. The fixture's last action (2026-10-01) is older than its file's
+    mtime (an hour ago): a cutoff on mtime would not have kept it out."""
+    log = write_log(env / "a.jsonl")
+    runner = CliRunner()
+    assert runner.invoke(cli, ["history", "sync"]).exit_code == 0
+    out = runner.invoke(cli, ["history", "prune", "--older-than", "10d"])
+    assert "Removed 1 session" in out.output
+    out = runner.invoke(cli, ["history", "sync"])
+    assert "Synced 0 log(s)" in out.output and "1 pruned earlier, skipped" in out.output
+    assert runner.invoke(cli, ["report", "--days", "365", "--json"]).exit_code == 0
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(0,)]
+    assert runner.invoke(cli, ["history", "prune", "--older-than", "10d"]).output.startswith(
+        "Removed 0 session")
+
+    write_log(log, attempts=2, start=8)  # written to again: a live session
+    assert history.sync(conn)["new"] == 1
+    assert _rows(conn, "SELECT count(*) FROM pruned") == [(0,)]
+
+
+def test_prune_tombstone_of_a_row_marked_for_reread(env):
+    """A row migration 2 marked (size -1) is matched on its mtime alone."""
+    log = write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET size = -1")
+    conn.commit()
+    assert history.prune(conn, 10) == 1
+    assert history.sync(conn)["pruned"] == 1
+    os.utime(log, (time.time() - 60, time.time() - 60))
+    assert history.sync(conn)["new"] == 1
+
+
+def test_migration_3_keeps_existing_sessions(env):
+    write_log(env / "a.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("DROP TABLE pruned")
+    conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    conn = history.connect()
+    assert _rows(conn, "SELECT count(*) FROM sessions") == [(1,)]
+    assert history.prune(conn, 10) == 1 and history.sync(conn)["pruned"] == 1
+
+
+def _stale_v3_db(env):
+    """A schema 3 DB as an older agentwatch left it: log a.jsonl's row has
+    wrong numbers but the file's exact size and mtime (so a plain sync calls
+    it unchanged), b.jsonl was pruned, gone.jsonl's file no longer exists."""
+    a, b = write_log(env / "a.jsonl"), write_log(env / "b.jsonl")
+    gone = write_log(env / "gone.jsonl")
+    conn = history.connect()
+    history.sync(conn)
+    gone.unlink()
+    conn.execute("UPDATE sessions SET actions = 999, tokens = 0, cost_usd = NULL"
+                 " WHERE log_hash IN (?, ?)", (history.log_hash(a), history.log_hash(gone)))
+    conn.execute("UPDATE session_models SET calls = 77")
+    conn.commit()
+    conn.execute("INSERT INTO pruned SELECT log_hash, size, mtime_ns FROM sessions"
+                 " WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("DELETE FROM sessions WHERE log_hash = ?", (history.log_hash(b),))
+    conn.execute("PRAGMA user_version = 3")
+    conn.commit()
+    conn.close()
+    return a, b, gone
+
+
+def test_migration_4_rereads_every_log_once(env):
+    """Round-2 bug: an upgraded DB kept the numbers older parsers wrote."""
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == history.SCHEMA_VERSION >= 4
+    counts = history.sync(conn)
+    assert (counts["updated"], counts["new"], counts["pruned"]) == (1, 0, 1)
+    row = _rows(conn, "SELECT actions, tokens FROM sessions WHERE log_hash = ?",
+                history.log_hash(a))[0]
+    assert row[0] < 999 and row[1] > 0
+    assert _rows(conn, "SELECT max(calls) FROM session_models WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 77
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]  # pruned stays out
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(gone)) == [(999,)]  # its log is gone: kept as is
+    assert history.sync(conn)["unchanged"] == 1  # once only
+
+
+def _v5_db_without_new_prices(env, monkeypatch):
+    """A schema 5 DB synced before the #343 models had a price."""
+    from agentwatch import cc_stats
+
+    new = write_log(env / "new.jsonl", model="claude-opus-5-6[1m]")
+    gone = write_log(env / "gone.jsonl", model="claude-fable-5-2")
+    write_log(env / "priced.jsonl")
+    write_log(env / "other.jsonl", model="gpt-5-codex")  # never has a price
+    with monkeypatch.context() as m:
+        m.setattr(cc_stats, "_KEYS_LONGEST_FIRST",
+                  [k for k in cc_stats._KEYS_LONGEST_FIRST if not k.endswith(("5-6", "5-2"))])
+        cc_stats.price_for.cache_clear()
+        conn = history.connect()
+        history.sync(conn)
+    cc_stats.price_for.cache_clear()
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE cost_usd IS NULL") == [(3,)]
+    conn.execute("PRAGMA user_version = 5")
+    conn.commit()
+    conn.close()
+    gone.unlink()
+    return new, gone
+
+
+def test_migration_6_prices_stored_sessions(env, monkeypatch):
+    new, gone = _v5_db_without_new_prices(env, monkeypatch)
+    conn = history.connect()
+    counts = history.sync(conn)
+    assert (counts["updated"], counts["unchanged"], counts["new"]) == (1, 2, 0)
+    h = history.log_hash(new)
+    # 8 calls of 10 in, 200 out, 40k cache read at $4 / $20 / $0.20.
+    cost = 8 * (10 * 4 + 200 * 20 + 40_000 * 0.20) / 1e6
+    assert _rows(conn, "SELECT cost_usd FROM sessions WHERE log_hash = ?",
+                 h)[0][0] == pytest.approx(cost)
+    assert _rows(conn, "SELECT cost_usd, cache_saved_usd IS NULL FROM session_models"
+                 " WHERE log_hash = ?", h) == [(pytest.approx(cost), 0)]
+    # Its log is gone: the row and its tokens stay, still without a price.
+    row = _rows(conn, "SELECT tokens, cost_usd FROM sessions WHERE log_hash = ?",
+                history.log_hash(gone))
+    assert row == [(8 * 40_210, None)]
+    assert history.sync(conn)["unchanged"] == 3  # once only
+
+
+def test_migration_6_rereads_a_logged_cost_without_savings(env, monkeypatch):
+    """A call with its own logged cost (Cline) lacks only the cache savings."""
+    new, _ = _v5_db_without_new_prices(env, monkeypatch)
+    old = sqlite3.connect(history.db_path())
+    old.execute("UPDATE session_models SET cost_usd = 1.0")
+    old.commit()
+    old.close()
+    conn = history.connect()
+    assert (history.log_hash(new),) in _rows(conn, "SELECT log_hash FROM sessions WHERE size = -1")
+
+
+def test_report_prices_stored_sessions(env, monkeypatch):
+    _v5_db_without_new_prices(env, monkeypatch)
+    args = ["report", "--days", "3650", "--format", "json"]
+    out = CliRunner().invoke(cli, args)
+    assert out.exit_code == 0, out.output
+    models = {m["model"]: m["cost_usd"] for m in json.loads(out.stdout)["models"]}
+    assert models["claude-opus-5-6[1m]"] > 0
+    assert models["claude-fable-5-2"] is None
+
+
+def test_sync_full_rereads_unchanged_logs(env):
+    a, b, gone = _stale_v3_db(env)
+    conn = history.connect()
+    history.sync(conn)
+    conn.execute("UPDATE sessions SET actions = 999 WHERE log_hash = ?", (history.log_hash(a),))
+    conn.commit()
+    assert history.sync(conn)["unchanged"] == 1
+    out = CliRunner().invoke(cli, ["history", "sync", "--full"])
+    assert out.exit_code == 0, out.output
+    assert "1 updated" in out.output and "1 pruned earlier, skipped" in out.output
+    assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
+                 history.log_hash(a))[0][0] < 999
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE log_hash = ?",
+                 history.log_hash(b)) == [(0,)]
+
+
+@pytest.mark.parametrize("value", ["0d", "0", "00d"])
+def test_prune_zero_days_is_refused(env, value):
+    write_log(env / "a.jsonl")
+    runner = CliRunner()
+    assert runner.invoke(cli, ["history", "sync"]).exit_code == 0
+    out = runner.invoke(cli, ["history", "prune", "--older-than", value])
+    assert out.exit_code == 2 and "at least 1 day" in out.output
+    conn = sqlite3.connect(history.db_path())
+    assert conn.execute("SELECT count(*) FROM sessions").fetchone() == (1,)
 
 
 # --- each adapter's history_logs ---------------------------------------------

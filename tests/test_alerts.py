@@ -17,7 +17,7 @@ from click.testing import CliRunner
 from agentwatch import alerts
 from agentwatch.alerts import Alerter, mask_url, notify_command, post_webhook
 from agentwatch.cli import cli
-from agentwatch.detectors.base import Category, Severity, Warning
+from agentwatch.detectors.base import Category, Severity, Warning, warning_dedup_key
 from agentwatch.themes import get_theme
 
 NASTY = 'say "hi" \'there\' `whoami` $(rm -rf ~) $env:PATH; & | <b>x</b>\nline 2 · —'
@@ -385,8 +385,45 @@ def test_headless_log_line_every_new_warning():
     a.observe("s", "claude-code", "myproj", w, _report())
     a.observe("s", "claude-code", "myproj", w, _report())
     assert len(lines) == 2
-    assert "LOW      Claude Code · myproj [stall] idle" in lines[0]
+    assert "LOW      Claude Code · myproj (s) [stall] idle" in lines[0]
     assert "CRITICAL" in lines[1] and "[loop]" in lines[1]
+
+
+def test_headless_line_names_the_session():
+    """Sweep D: two sessions in one project gave identical lines."""
+    lines = []
+    a = Alerter(log=lines.append)
+    for log in ("/p/-w-proj/7c76a1b2-0000-4000-8000-00000000000a.jsonl",
+                "/p/-w-proj/9e0f1d2c-0000-4000-8000-00000000000b.jsonl"):
+        a.observe(log, "claude-code", "proj", [_w()], _report())
+    assert "Claude Code · proj (7c76a1b2) [loop]" in lines[0]
+    assert "Claude Code · proj (9e0f1d2c) [loop]" in lines[1]
+
+
+@pytest.mark.parametrize("session, want", [
+    ("/s/9e0f1d2c-0000-4000-8000-00000000000b/events.jsonl", "9e0f1d2c"),  # Copilot CLI
+    ("/c/rollout-2026-10-09T10-00-00-0199aa11-2222-7333-8444-555566667777.jsonl", "0199aa11"),
+    ("/h/.local/share/opencode/opencode.db#ses_abc123", "ses_abc123"),
+    ("/x/chat-history.md", "chat-history"),
+    # a subagent row: its own agent id, not the parent session's UUID (#314 QA)
+    ("/p/-w/19fb9a39-1875-4dbb-a28e-cc9d19f6c451/subagents/agent-a200dee10417eb7ac.jsonl",
+     "agent-a200dee1"),
+])
+def test_short_id(session, want):
+    assert alerts.short_id(session) == want
+
+
+def test_headless_prints_an_escalated_warning_again():
+    """Sweep D: prompt_injection printed once at MEDIUM; its later CRITICAL
+    (same dedup key) was never printed."""
+    lines = []
+    a = Alerter(log=lines.append)
+    medium = _w(severity=Severity.MEDIUM, signal="prompt_injection", message="x")
+    critical = _w(severity=Severity.CRITICAL, signal="prompt_injection", message="x")
+    assert warning_dedup_key(medium) == warning_dedup_key(critical)
+    for w in (medium, medium, critical, critical, medium):
+        a.observe("s", "claude-code", "p", [w], _report())
+    assert [ln.split()[1] for ln in lines] == ["MEDIUM", "CRITICAL"]  # not on the way down
 
 
 def test_print_line_writes_real_stdout(monkeypatch, capsys):
@@ -825,4 +862,40 @@ async def test_headless_engine_smoke(tmp_path, monkeypatch):
                 break
     assert any("[loop]" in line for line in lines)
     assert any("[privilege_escalation]" in line for line in lines)
-    assert sent == ["agentwatch: s1.jsonl — privilege escalation"]
+    # --all-logs: the agent comes from the log path (round-2 L5)
+    assert sent == ["agentwatch: Claude Code · s1.jsonl — privilege escalation"]
+
+
+# --- C-L2: a subagent's alerts name the agent --------------------------------
+
+
+def test_subagent_alert_names_the_agent():
+    sent, lines = [], []
+    a = Alerter(notify=True, webhook="http://127.0.0.1/x", notify_existing=True,
+                log=lines.append)
+    a._desktop = lambda t, b: sent.append(t)
+    a._post = lambda text: sent.append(text.splitlines()[0])
+    a.observe("/p/s/subagents/agent-a1.jsonl", "claude-code", "proj", [_w()], _report(),
+              actions=1, kind="qa")
+    assert sent == ["agentwatch: Claude Code (qa) · proj — loop"] * 2
+    assert "Claude Code (qa) · proj (agent-a1) [loop]" in lines[0]
+
+
+@pytest.mark.parametrize("meta, want", [
+    ({"agentType": "qa"}, "Claude Code (qa) · "), (None, "Claude Code · ")])
+async def test_watch_all_names_subagents(tmp_path, meta, want):
+    from agentwatch.ui.multi_app import MultiAgentWatchApp
+
+    log = tmp_path / "s1" / "subagents" / "agent-a1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(_entries(["pytest tests/test_x.py"] * 8), encoding="utf-8")
+    if meta:
+        log.with_name("agent-a1.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    lines = []
+    app = MultiAgentWatchApp(watch_paths=[log], alerter=Alerter(log=lines.append))
+    async with app.run_test(headless=True) as pilot:
+        for _ in range(50):
+            await pilot.pause(0.1)
+            if lines:
+                break
+    assert lines and want in lines[0]
