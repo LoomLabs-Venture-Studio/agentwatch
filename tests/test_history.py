@@ -23,18 +23,18 @@ USAGE = {"input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 40
 T0 = datetime(2026, 10, 1, 12, 0, 0)
 
 
-def _line(i, kind, content, msg_id=None):
+def _line(i, kind, content, msg_id=None, model="claude-opus-5-5"):
     entry = {
         "type": kind, "sessionId": "s1",
         "timestamp": (T0 + timedelta(seconds=i)).isoformat() + "Z",
         "message": {"role": kind, "content": content},
     }
     if kind == "assistant":
-        entry["message"].update(id=msg_id, model="claude-opus-5-5", usage=USAGE)
+        entry["message"].update(id=msg_id, model=model, usage=USAGE)
     return entry
 
 
-def write_log(path, attempts=8, start=0):
+def write_log(path, attempts=8, start=0, model="claude-opus-5-5"):
     """A prompt, then the same failing command (with a secret and a private
     path in it) retried *attempts* times: a loop and an error spiral."""
     cmd = f"{PRIVATE_DIR}\\deploy.sh --token {SECRET}"
@@ -42,7 +42,7 @@ def write_log(path, attempts=8, start=0):
     for n in range(start, start + attempts):
         lines.append(_line(2 * n + 1, "assistant", [
             {"type": "tool_use", "id": f"tu_{n}", "name": "Bash", "input": {"command": cmd}},
-        ], f"msg_{n}"))
+        ], f"msg_{n}", model))
         lines.append(_line(2 * n + 2, "user", [{
             "type": "tool_result", "tool_use_id": f"tu_{n}", "is_error": True,
             "content": f"error: {PRIVATE_DIR}\\deploy.sh failed with {SECRET}",
@@ -502,6 +502,69 @@ def test_migration_4_rereads_every_log_once(env):
     assert _rows(conn, "SELECT actions FROM sessions WHERE log_hash = ?",
                  history.log_hash(gone)) == [(999,)]  # its log is gone: kept as is
     assert history.sync(conn)["unchanged"] == 1  # once only
+
+
+def _v5_db_without_new_prices(env, monkeypatch):
+    """A schema 5 DB synced before the #343 models had a price."""
+    from agentwatch import cc_stats
+
+    new = write_log(env / "new.jsonl", model="claude-opus-5-6[1m]")
+    gone = write_log(env / "gone.jsonl", model="claude-fable-5-2")
+    write_log(env / "priced.jsonl")
+    write_log(env / "other.jsonl", model="gpt-5-codex")  # never has a price
+    with monkeypatch.context() as m:
+        m.setattr(cc_stats, "_KEYS_LONGEST_FIRST",
+                  [k for k in cc_stats._KEYS_LONGEST_FIRST if not k.endswith(("5-6", "5-2"))])
+        cc_stats.price_for.cache_clear()
+        conn = history.connect()
+        history.sync(conn)
+    cc_stats.price_for.cache_clear()
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE cost_usd IS NULL") == [(3,)]
+    conn.execute("PRAGMA user_version = 5")
+    conn.commit()
+    conn.close()
+    gone.unlink()
+    return new, gone
+
+
+def test_migration_6_prices_stored_sessions(env, monkeypatch):
+    new, gone = _v5_db_without_new_prices(env, monkeypatch)
+    conn = history.connect()
+    counts = history.sync(conn)
+    assert (counts["updated"], counts["unchanged"], counts["new"]) == (1, 2, 0)
+    h = history.log_hash(new)
+    # 8 calls of 10 in, 200 out, 40k cache read at $4 / $20 / $0.20.
+    cost = 8 * (10 * 4 + 200 * 20 + 40_000 * 0.20) / 1e6
+    assert _rows(conn, "SELECT cost_usd FROM sessions WHERE log_hash = ?",
+                 h)[0][0] == pytest.approx(cost)
+    assert _rows(conn, "SELECT cost_usd, cache_saved_usd IS NULL FROM session_models"
+                 " WHERE log_hash = ?", h) == [(pytest.approx(cost), 0)]
+    # Its log is gone: the row and its tokens stay, still without a price.
+    row = _rows(conn, "SELECT tokens, cost_usd FROM sessions WHERE log_hash = ?",
+                history.log_hash(gone))
+    assert row == [(8 * 40_210, None)]
+    assert history.sync(conn)["unchanged"] == 3  # once only
+
+
+def test_migration_6_rereads_a_logged_cost_without_savings(env, monkeypatch):
+    """A call with its own logged cost (Cline) lacks only the cache savings."""
+    new, _ = _v5_db_without_new_prices(env, monkeypatch)
+    old = sqlite3.connect(history.db_path())
+    old.execute("UPDATE session_models SET cost_usd = 1.0")
+    old.commit()
+    old.close()
+    conn = history.connect()
+    assert (history.log_hash(new),) in _rows(conn, "SELECT log_hash FROM sessions WHERE size = -1")
+
+
+def test_report_prices_stored_sessions(env, monkeypatch):
+    _v5_db_without_new_prices(env, monkeypatch)
+    args = ["report", "--days", "3650", "--format", "json"]
+    out = CliRunner().invoke(cli, args)
+    assert out.exit_code == 0, out.output
+    models = {m["model"]: m["cost_usd"] for m in json.loads(out.stdout)["models"]}
+    assert models["claude-opus-5-6[1m]"] > 0
+    assert models["claude-fable-5-2"] is None
 
 
 def test_sync_full_rereads_unchanged_logs(env):

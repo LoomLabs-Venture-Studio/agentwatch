@@ -18,6 +18,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from agentwatch import claude_config
 from agentwatch.path_encoding import encode_path_for_claude
+from agentwatch.safe_text import json_loads
 
 
 class ToolCategory(Enum):
@@ -53,14 +54,17 @@ class BashCategory(Enum):
 # read it. USD per million tokens:
 #   (input, output, 5m cache write, cache read, 1h cache write)
 # Source: Anthropic API pricing, https://platform.claude.com/docs/en/about-claude/pricing
-# (first-party rates, fetched 2026-10-17). Bedrock/Vertex bill differently.
+# (first-party rates, fetched 2026-12-28). Bedrock/Vertex bill differently.
 # Keyed by model id; a dated snapshot ("-20250514") matches its base id. A
 # model not listed here has no price: callers show no cost, never a guess.
 PRICING: dict[str, tuple[float, float, float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 10.00, 0.20, 16.0),
+    "claude-mythos-5-2": (8.0, 40.0, 10.00, 0.20, 16.0),
     "claude-fable-5-1": (10.0, 50.0, 12.50, 0.25, 20.0),
     "claude-mythos-5-1": (10.0, 50.0, 12.50, 0.25, 20.0),
     "claude-fable-5": (10.0, 50.0, 12.50, 1.00, 20.0),
     "claude-mythos-5": (10.0, 50.0, 12.50, 1.00, 20.0),
+    "claude-opus-5-6": (4.0, 20.0, 5.00, 0.20, 8.0),
     "claude-opus-5-5": (4.0, 20.0, 5.00, 0.20, 8.0),
     "claude-opus-5": (5.0, 25.0, 6.25, 0.50, 10.0),
     "claude-opus-4-8": (5.0, 25.0, 6.25, 0.50, 10.0),
@@ -69,6 +73,7 @@ PRICING: dict[str, tuple[float, float, float, float, float]] = {
     "claude-opus-4-5": (5.0, 25.0, 6.25, 0.50, 10.0),
     "claude-opus-4-1": (15.0, 75.0, 18.75, 1.50, 30.0),
     "claude-opus-4": (15.0, 75.0, 18.75, 1.50, 30.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 2.50, 0.10, 4.0),
     "claude-sonnet-5-5": (2.0, 10.0, 2.50, 0.10, 4.0),
     "claude-sonnet-5": (2.0, 10.0, 2.50, 0.20, 4.0),
     "claude-sonnet-4-6": (3.0, 15.0, 3.75, 0.30, 6.0),
@@ -689,7 +694,7 @@ def recorded_cwd(jsonl: Path, max_lines: int = 50) -> str | None:
         with open(jsonl, encoding="utf-8", errors="ignore") as f:
             for line in islice(f, max_lines):
                 try:
-                    cwd = json.loads(line).get("cwd")
+                    cwd = json_loads(line).get("cwd")
                 except (ValueError, AttributeError):
                     continue
                 if isinstance(cwd, str) and cwd:
@@ -778,7 +783,7 @@ def parse_session_stats(jsonl_path: Path) -> StatsReport:
         if not line:
             continue
         try:
-            obj = json.loads(line)
+            obj = json_loads(line)
         except (json.JSONDecodeError, UnicodeDecodeError):
             continue
 
@@ -1196,7 +1201,7 @@ def _usage_by_message(files: list[Path]) -> dict[str, dict]:
             with open(path, encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     try:
-                        obj = json.loads(line)
+                        obj = json_loads(line)
                     except ValueError:
                         continue
                     if not isinstance(obj, dict) or obj.get("type") != "assistant":

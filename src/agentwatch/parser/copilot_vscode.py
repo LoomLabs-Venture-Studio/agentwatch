@@ -17,10 +17,11 @@ call still unconfirmed when its request finishes is reported as failed.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+from agentwatch.safe_text import json_loads
 
 from .logs import _redact_truncate, note_unreadable
 from .models import Action, ToolType
@@ -81,7 +82,7 @@ def replay(path: Path) -> dict | None:
         with open(path, encoding="utf-8", errors="ignore") as f:
             for line in f:
                 try:
-                    entry = json.loads(line)
+                    entry = json_loads(line)
                 except (ValueError, RecursionError) as exc:  # as logs._parse_jsonl
                     if line.strip():
                         note_unreadable(line, exc)

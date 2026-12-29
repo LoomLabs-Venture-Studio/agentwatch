@@ -130,6 +130,17 @@ _MIGRATIONS: list[list[str]] = [[
     # A Claude Code subagent log is now stored under its parent session's id
     # (it was `agent-<id>`): re-read those rows on the next sync.
     "UPDATE sessions SET size = -1 WHERE agent = 'claude-code' AND session_id LIKE 'agent-%'",
+], [
+    # Models priced since (#343): re-read the sessions stored without their
+    # price. No price means no cache_saved_usd either; a call with its own
+    # logged cost lacks only the latter.
+    """
+    UPDATE sessions SET size = -1 WHERE log_hash IN (
+        SELECT log_hash FROM session_models
+        WHERE cache_saved_usd IS NULL
+          AND (model LIKE '%claude-opus-5-6%' OR model LIKE '%claude-sonnet-5-6%'
+               OR model LIKE '%claude-fable-5-2%' OR model LIKE '%claude-mythos-5-2%')
+    )""",
 ]]
 SCHEMA_VERSION = len(_MIGRATIONS)
 

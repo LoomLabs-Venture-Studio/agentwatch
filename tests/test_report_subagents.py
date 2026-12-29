@@ -46,7 +46,7 @@ def test_existing_subagent_rows_are_reread(env, monkeypatch):  # noqa: F811
     conn = history.connect()
     history.sync(conn)
     conn.execute("UPDATE sessions SET session_id = 'agent-a' WHERE session_id = 'S1'")
-    conn.execute(f"PRAGMA user_version = {history.SCHEMA_VERSION - 1}")
+    conn.execute("PRAGMA user_version = 4")
     conn.commit()
     conn.close()
     conn = history.connect()

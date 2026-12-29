@@ -245,6 +245,14 @@ def test_unpriced_model_adds_nothing(tmp_path):
     assert budget.scan_cost(path, None)["usd"] == 0.0
 
 
+def test_opus_5_6_spend_counts_toward_the_cap(tmp_path):
+    _set(session=3.5)
+    # 1M input tokens ($3 of Sonnet) are $4 on Opus 5.6.
+    _post(_transcript(tmp_path / "s.jsonl", _assistant("m1", 3.0, model="claude-opus-5-6")))
+    assert budget.session_spend(coach.state_dir(), SID) == pytest.approx(4.0)
+    assert _out(_pre())["permissionDecision"] == "ask"
+
+
 # --- block / day caps from the status line cache ------------------------------------
 
 def _cache(block_cost: float | None = None, day_cost: float | None = None,
