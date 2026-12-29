@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agentwatch.safe_text import json_loads
+
 from .base import BaseAdapter, Watcher, folder_name, sniff_jsonl_format, source_path
 
 if TYPE_CHECKING:
@@ -19,7 +21,7 @@ def _session_start_cwd(path: Path) -> str | None:
     """``context.cwd`` from an ``events.jsonl``'s leading ``session.start`` line."""
     try:
         with open(path, encoding="utf-8", errors="ignore") as f:
-            entry = json.loads(f.readline())
+            entry = json_loads(f.readline())
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(entry, dict) or entry.get("type") != "session.start":

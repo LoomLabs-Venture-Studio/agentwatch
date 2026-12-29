@@ -14,6 +14,7 @@ from watchfiles import Change, awatch
 
 from agentwatch.agents.base import Watcher
 from agentwatch.discovery import AgentProcess
+from agentwatch.safe_text import json_loads
 
 from . import cline, copilot_vscode, opencode
 from .agy import AgyParser
@@ -180,7 +181,7 @@ class LogWatcher:
                         continue
 
                     try:
-                        entry = json.loads(line_stripped)
+                        entry = json_loads(line_stripped)
                         parsed = self._parse_entry(entry)
                         if self.session_id:
                             # Strict filtering: only include actions from THIS session

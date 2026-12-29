@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from agentwatch.safe_text import json_loads
+
 from .models import Action, ToolType
 
 logger = logging.getLogger(__name__)
@@ -389,7 +391,7 @@ def _read_analytics_entries(path: Path) -> list[dict]:
             if not line:
                 continue
             try:
-                entry = json.loads(line)
+                entry = json_loads(line)
             except json.JSONDecodeError:
                 continue
             entries.append(entry)

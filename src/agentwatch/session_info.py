@@ -14,7 +14,6 @@ Results are cached per (log, size, mtime_ns).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import stat
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agentwatch.parser.models import SessionStats, context_tokens
+from agentwatch.safe_text import json_loads
 
 if TYPE_CHECKING:
     from agentwatch.discovery import AgentProcess
@@ -111,7 +111,7 @@ def _entries(lines: list[bytes], marker: bytes):
         if marker not in line:
             continue
         try:
-            entry = json.loads(line)
+            entry = json_loads(line)
         except (ValueError, RecursionError):  # deep nesting raises RecursionError
             continue
         if isinstance(entry, dict):
@@ -156,7 +156,7 @@ def _log_branch(log: Path, size: int) -> str | None:
         if b'"gitBranch"' not in line:
             continue
         try:
-            entry = json.loads(line)
+            entry = json_loads(line)
         except (ValueError, RecursionError):
             continue
         branch = entry.get("gitBranch") if isinstance(entry, dict) else None

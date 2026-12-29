@@ -9,7 +9,6 @@ one-line message.
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -22,7 +21,7 @@ from agentwatch.discovery import AgentProcess
 from agentwatch.health.score import calculate_efficiency, calculate_health
 from agentwatch.parser import parse_file
 from agentwatch.parser.models import ActionBuffer
-from agentwatch.safe_text import safe_text
+from agentwatch.safe_text import json_loads, safe_text
 from agentwatch.themes import ascii_text
 
 SCHEMA = 1
@@ -48,7 +47,7 @@ def logs(session: Path) -> list[Path]:
 
 def _meta(log: Path) -> dict[str, Any]:
     try:
-        meta = json.loads(log.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        meta = json_loads(log.with_suffix(".meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return meta if isinstance(meta, dict) else {}
