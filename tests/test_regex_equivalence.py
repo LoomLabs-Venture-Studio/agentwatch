@@ -62,6 +62,14 @@ from agentwatch.detectors.registry import create_registry
 from agentwatch.detectors.security import pii, secret_scanner
 from agentwatch.parser.models import Action, ActionBuffer, ToolType
 
+# Rules #357 changed on purpose (a quoted value runs to its closing quote):
+# each is compared with its own source on `re`, so RE2, the windowed fallback
+# and `re` still agree. old_patterns() keeps the frozen ones: on the corpora
+# here the scanners' results are the same with both.
+_CHANGED_LABELS = {"password_assignment", "key_value_secret"}
+_FROZEN_PASSWORD = next(p for p, _, label in frozen.SECRET_PATTERNS
+                        if label == "password_assignment")
+
 # Patterns whose source changed in Sprint 49: compared on "matches?" only
 # (beacon) or on spans without groups (phone).
 _BOOL_ONLY = {("C2CommunicationDetector", "_pattern")}
@@ -104,6 +112,9 @@ def _new_pairs(registry=None):
         frozen.SECRET_PATTERNS, secret_scanner._SECRET_PATTERNS, strict=True
     )):
         assert label == nlabel
+        if label in _CHANGED_LABELS:
+            assert new.pattern != pat
+            pat = new.pattern
         pairs.append((f"secret:{i}:{label}", re.compile(pat, flags), new))
     for (pat, flags, label), (new, nlabel) in zip(
         frozen.PII_PATTERNS, pii._PII_PATTERNS, strict=True
@@ -119,12 +130,15 @@ def _new_pairs(registry=None):
         for det in registry.security_detectors:
             for key in (type(det).__name__, type(det).__name__ + ":file"):
                 for attr, (pat, flags) in frozen.DETECTOR_PATTERNS.get(key, {}).items():
+                    pat = pat.replace(_FROZEN_PASSWORD, secret_scanner.PASSWORD_ASSIGNMENT)
                     pairs.append(((type(det).__name__, attr), re.compile(pat, flags),
                                   getattr(det, attr)))
             for attr, items in frozen.DETECTOR_PATTERN_LISTS.get(type(det).__name__, {}).items():
                 news = getattr(det, attr)
                 assert len(news) == len(items), attr
                 for i, ((pat, flags), (src, new)) in enumerate(zip(items, news, strict=True)):
+                    if pat == _FROZEN_PASSWORD:
+                        pat = secret_scanner.PASSWORD_ASSIGNMENT
                     assert src == pat, (attr, i)
                     pairs.append(((type(det).__name__, f"{attr}[{i}]"), re.compile(pat, flags),
                                   new))

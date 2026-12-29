@@ -151,6 +151,11 @@ numbers refer to the GitHub repository.
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and
   `tools --calls` targets are shown as they are, secret masks (`…`) included.
+- A password that holds quotes, backslashes or other escapes is now hidden whole by
+  `scrub` and `audit --redact`, and reported by `audit`, `security-scan` and the live
+  scanner like a plain one. Before, `scrub` could say `Hid 0 value(s)` and leave it in the
+  "clean" copy. The same goes for escaped quotes in `client_secret`, `token` and `api_key`
+  values, and for alert and message text (#357).
 - **Commands Codex ran through its `exec_command` tool were not scanned.** Codex sends
   them as `cmd`; agentwatch read `command`, so a session that ran `sudo rm -rf /etc` was
   reported secure. Also scanned now: text typed into a running shell (`write_stdin`),

@@ -141,8 +141,30 @@ _p(r"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3[a-zA-Z0-9_\-\.]+", "supabase_j
 # every eyJ inside a long run the scan went to its end (quadratic, #32).
 _p(r"(?<![\w-])eyJ[a-zA-Z0-9_-]*+\.eyJ[a-zA-Z0-9_-]*+\.[a-zA-Z0-9_-]*", "jwt_token")
 
-# Generic password assignments
-_p(r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*['\"][^'\"]{8,}['\"]", "password_assignment")
+# Generic password assignments, for this scanner and SecretInOutputDetector.
+# The value runs to the quote that closes it (#357): a backslash and what
+# follows is one char, so an escaped quote does not end it, nor does the other
+# quote before a letter ("horse's"; before anything else it is code:
+# "'+password+'"). In order:
+# 1, 2. "..." and '...' on one line. After 8 chars any "'" may be in a "..."
+#    one, not the reverse: in raw JSON text a bare '"' ends the string.
+# 3, 4. Holding an escaped quote but not matched above: never closed (text cut
+#    for display), so to the end of the line, or with a "'" near its start.
+# 5. Whatever quotes: a value over several lines (prompt text and the like).
+# Two parts of an alternative never match the same text, so none backtracks
+# for long, without the possessive groups RE2 cannot take.
+_DQ_CHAR = r"[^'\"\\\r\n]|\\[^\r\n]|'\w"
+_SQ_CHAR = r"[^'\"\\\r\n]|\\[^\"\r\n]|\\?\"\w"
+PASSWORD_ASSIGNMENT = (
+    r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*(?:"
+    rf"\"(?:{_DQ_CHAR}){{8,}}"
+    r"(?:'(?:(?:[^\w\"\\\r\n]|\\[^\r\n])(?:[^\"\\\r\n]|\\[^\r\n])*)?)?\""
+    rf"|'(?:{_SQ_CHAR}){{8,}}'"
+    r"|\"(?:[^\"\\\r\n]|\\[^\"\r\n])*\\\"(?:[^\"\\\r\n]|\\[^\r\n])*"
+    rf"|'(?:[^'\"\\\r\n]|\\[^'\"\r\n]|\\?\"\w)*\\'(?:{_SQ_CHAR})*"
+    r"|['\"][^'\"]{8,}['\"])"
+)
+_p(PASSWORD_ASSIGNMENT, "password_assignment")
 
 # Bearer / token assignments
 _p(r"(?:bearer|token)['\"]?\s*[:=]\s*['\"]?[a-zA-Z0-9_\-]{20,}", "bearer_token")
@@ -294,18 +316,32 @@ _p(r"\bbearer\s+['\"]?(?P<secret>[a-z0-9_\-.=~+/]{20,})", "bearer_header")
 #   or a path (PWD=/home/...).
 # Its masked form never shows a tail (_NO_TAIL_LABELS).
 _KV_VALUE_CHAR = r"[^\s'\"`]"
+_KV_QUOTED_CHAR = r"(?:[^\s'\"`]|\\['\"])"
+
+
+def _kv_value_check(ch: str) -> str:
+    """The value rule above as look-aheads, *ch* being one value char. The
+    ones that scan the value are bounded: unbounded, every key in a long run
+    ("token:token:...") scanned to its end (quadratic)."""
+    return (
+        rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{ch}{{0,64}}?\*{{3}})"
+        rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{ch}))"
+        rf"(?={ch}{{8}})"
+        rf"(?={ch}{{0,64}}?[!@#^&*+=?~]"
+        rf"|(?={ch}{{0,64}}?\d)(?={ch}{{0,64}}?[a-z]))"
+    )
+
+
 _p(
     r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
     r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?"
-    r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
-    # The look-aheads that scan the value are bounded: unbounded, every key in
-    # a long run ("token:token:...") scanned to its end (quadratic).
-    rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{_KV_VALUE_CHAR}{{0,64}}?\*{{3}})"
-    rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{_KV_VALUE_CHAR}))"
-    rf"(?={_KV_VALUE_CHAR}{{8}})"
-    rf"(?={_KV_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~]"
-    rf"|(?={_KV_VALUE_CHAR}{{0,64}}?\d)(?={_KV_VALUE_CHAR}{{0,64}}?[a-z]))"
-    + _SECRET_VALUE,
+    r"['\"]?[^\S\n]*[:=][^\S\n]*"
+    # In a quoted value an escaped quote is a value char too (#357). In a bare
+    # one it is the quote that closes the text around it (raw JSON).
+    r"(?:['\"]" + _kv_value_check(_KV_QUOTED_CHAR)
+    + r"|['\"]?" + _kv_value_check(_KV_VALUE_CHAR) + ")"
+    # Right after its opening quote escaped quotes start the value.
+    + _SECRET_VALUE.replace("(?P<secret>", r"(?P<secret>(?:(?<=['\"])(?:(?:\\\\)*+\\['\"])++)?"),
     "key_value_secret",
 )
 # Labels whose masked value never reveals its last chars, however long: a
@@ -1229,6 +1265,8 @@ def _value_span(m: MatchLike, label: str) -> tuple[int, int]:
     """
     if "secret" in m.re.groupindex:
         return m.span("secret")
+    if label == "password_assignment":
+        return password_span(m)
     start, end = m.span()
     text = m.group(0)
     if label in _ASSIGNMENT_LABELS:
@@ -1320,10 +1358,18 @@ _COMMAND_END_RE = compile_linear(r"[|;&\n]")
 
 def _password_quote(m: MatchLike) -> int:
     """Index of the quote that opens a password_assignment match's value:
-    the value holds no quote, so it is the last one before the closing
-    quote."""
-    text, start, end = m.string, m.start(), m.end() - 1
-    return max(text.rfind("'", start, end), text.rfind('"', start, end))
+    the one after the separator."""
+    return m.start() + _ASSIGNMENT_PREFIX_RE.match(m.group(0)).end() - 1
+
+
+def password_span(m: MatchLike) -> tuple[int, int]:
+    """(start, end) of a password_assignment match's value: up to its closing
+    quote, or to its end if it has none (cut text; an escaped quote is part
+    of the value)."""
+    start, end = _password_quote(m) + 1, m.end()
+    body = m.string[start : end - 1]
+    escaped = (len(body) - len(body.rstrip("\\"))) % 2
+    return start, end if escaped or m.string[end - 1] not in "'\"" else end - 1
 
 
 def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
@@ -1453,8 +1499,8 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     the prompt), can be prompt text; any other is a value at once."""
     text = m.string
     quote = _password_quote(m)
-    value = text[quote + 1 : m.end() - 1]
-    if "\n" in value or "\r" in value or _reference(value):
+    value = text[slice(*password_span(m))]
+    if len(value) < 8 or "\n" in value or "\r" in value or _reference(value):
         return False
     first = value[0]
     if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:
