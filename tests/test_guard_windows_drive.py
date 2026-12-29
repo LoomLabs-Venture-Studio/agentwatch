@@ -139,3 +139,84 @@ def test_in_a_long_command():
     assert len(prefix) > guard.MAX_PARSE
     assert ask(prefix + "rm -rf C:/") == R["drive"]
     assert ask(prefix + "rmdir /s /q C:/") == R["drive"]
+
+
+BODY = r"""## Problem
+The guard allows wiping a drive:
+
+| Command | Guard |
+|---|---|
+| `rd /s /q C:\`, `rd /s /q C:/` | allowed |
+| `del /s /q C:\*.*`, `cmd /c rd /s /q C:\` | allowed |
+| `rm -rf C:/`, `rm -rf /c/` | allowed |
+| `rd /s /q %USERPROFILE%` | asks |
+
+PowerShell too (`Remove-Item -Recurse -Force C:\Users`), and `format C:\`. Don't ask
+on `rd /s /q build`; "C:\src\" stays allowed; $(rd /s /q C:\) is a substitution.
+"""
+
+
+def dq(text: str) -> str:
+    """*text* as a double-quoted bash word."""
+    for c in '\\"$`':
+        text = text.replace(c, "\\" + c)
+    return f'"{text}"'
+
+
+NAMED = (r"rd /s /q C:\\", r"rd /s /q C:\\\\", r"rmdir /s /q D:\\Users", r"del /s /q C:\\*.*",
+         r"Remove-Item -Recurse C:\\Users", r"Remove-Item -Recurse -Force C:\\",
+         "rd /s /q %USERPROFILE%", r"rm -rf C:\\", "rm -rf C:/", r"format C:\\", "format C:",
+         r"cmd /c rd /s /q C:\\", r"rd /s /q C:\\Windows\\System32")
+
+
+@pytest.mark.parametrize("named", NAMED)
+def test_escaped_code_span_is_text(named):
+    r"""QA on #360: `\`` and `\$(` in double quotes run nothing."""
+    for form in (r'git commit -m "docs: \`{}\` asks"', r'echo "never \$({})"',
+                 r'gh issue comment 359 -b "Tested \`{}\`: allowed, \`C:\\src\` passes"',
+                 r'echo "Do not run \`{}\`" >> README.md', r'echo "say \"{}\" once"',
+                 "cat > d.md <<EOF\n- \\`{}\\` asks\nEOF",
+                 "cat > d.md <<EOF\nIt's \\`{}\\`, he said.\nEOF"):
+        assert ask(form.format(named)) is None, form
+    # The pair before the backtick is a backslash: the backtick is live.
+    for form in (r'echo "$({})"', 'echo "`{}`"', r'echo "\\`{}`"', r'echo "\\$({})"',
+                 r'git commit -m "x \`ls\` $({})"', "cat <<EOF\n`{}`\nEOF",
+                 "cat <<EOF\n$({})\nEOF"):
+        assert ask(form.format(named)) is not None, form
+
+
+def test_backslash_runs_before_a_backtick():
+    """An odd run escapes the backtick, an even one does not."""
+    for n in range(1, 9):
+        command = 'echo "' + "\\" * n + "`rd /s /q C:/ \\\\ x`" + '"'
+        if n % 2 == 0:
+            assert ask(command) == R["drive"], n
+    for n in (1, 3, 5, 7):
+        assert ask(r'echo "\`rd /s /q C:' + "\\" * n + '`"') is None, n
+
+
+@pytest.mark.parametrize("form", [
+    "git commit -m {}", "gh pr create --draft --base develop --title x --body {}",
+    "gh issue create -t x -b {}", "gh pr comment 360 --body {}", "echo {} >> notes.md"])
+def test_issue_body_as_an_argument_passes(form):
+    assert ask(form.format(dq(BODY))) is None
+    assert ask(form.format("'" + BODY.replace("'", "'\\''") + "'")) is None
+
+
+def test_commit_message_in_a_quoted_heredoc_passes():
+    text = "fix(guard): `rd /s /q C:\\` asks [#359]\n\n`Remove-Item -Recurse C:\\Users` too."
+    assert ask(f"git commit -m \"$(cat <<'EOF'\n{text}\nEOF\n)\"") is None
+
+
+@pytest.mark.parametrize("command,key", [
+    (r"rd /s /q C:\Windows\System32", "drive"), ("rm -rf /c/Windows/SysWOW64/*", "drive"),
+    (r"rd /s /q C:\Windows\Temp", None), (r"del /s /q C:\Windows\Temp\*", None),
+    (r"rd /s /q C:\Windows\System32\x", None), (r"del /s C:\Windows\*.log", None),
+    (r"Remove-Item C:\ -Recurse -WhatIf", None), (r"rm -Recurse -Force C:\ -WhatIf", None),
+    (r"Remove-Item C:\ -Recurse -WhatIf:$false", "drive"),
+    # Not a dry run: a name to cmd, and to a BSD rm after an operand.
+    (r"rd /s /q C:\ -WhatIf", "drive"), ("rm -rf C:/ -WhatIf", "drive"),
+    (r'powershell -c "ri -r \$env:SystemDrive\\"', "drive"),
+])
+def test_windows_subfolders_and_whatif(command, key):
+    assert ask(command) == (R[key] if key else None)

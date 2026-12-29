@@ -134,10 +134,11 @@ numbers refer to the GitHub repository.
 - Command guard (#359): wiping a Windows drive was allowed. A recursive delete of a drive
   root (`rd /s /q C:\`, `del /s /q C:/*.*`, `Remove-Item -Recurse -Force C:\`, `rm -rf C:/`,
   `/c/` in Git Bash, `/mnt/c` in WSL), or of Users, Windows, Program Files or ProgramData on
-  it, now asks, also through `cmd /c` and `powershell -Command`, as do `format C:` and
+  it, or of a folder directly in Windows (System32), now asks, also through `cmd /c` and `powershell -Command`, as do `format C:` and
   `Format-Volume`. A home by its Windows path (`C:\Users\<name>`, `%USERPROFILE%`) asks like
   `rm -rf ~`. Folders deeper inside (`C:\src\app\node_modules`, `/c/Users/me/proj/build`) and
-  deletes without `/s` or `-Recurse` still pass. The answer does not depend on the OS the
+  deletes without `/s` or `-Recurse`, or with `-WhatIf`, still pass, as does text that only
+  names such a command (``git commit -m "docs: \`rd /s /q C:\\\`"``). The answer does not depend on the OS the
   guard runs on. Not covered: such commands inside one over 20,000 chars when they use
   backslashes or `rd` / `del`.
 - Command guard (#287): the state of one check is now per thread, so checks running at the

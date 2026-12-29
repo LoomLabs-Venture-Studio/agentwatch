@@ -87,16 +87,19 @@ and each piece that split joins gets the same checks (#295: `bash -c 'cd /tmp;
 rm -fr ~'` after a long prefix). A command over _COMMAND_MAX (2 MiB) asks unread
 (#284).
 
-A recursive delete (`rd /s`, `del /s`, `Remove-Item -Recurse` and its aliases,
-`rm -r`) of a whole Windows drive, of Users, Windows, Program Files or ProgramData
-on it, or of a home (`C:\Users\<name>`, `%USERPROFILE%`) asks, as do `format C:`
-and `Format-Volume` (#359, _wipes, _drive_target). Paths are read by their shape,
-so the answer is the same on any OS; `rm` also reads `/c`, `/mnt/c` and
-`/cygdrive/c`. Backslashes are read as cmd and PowerShell read them (_win_read).
-Not caught: a delete without /s or -Recurse (`del C:\*.*`: only the files directly
-in the root), cmd's `for`, `if exist` and `@`, a pipeline into Remove-Item,
-`\\host\C$`, 8.3 names (`PROGRA~1`), `robocopy /mir`, `diskpart`; and in commands
-over MAX_PARSE chars, backslash paths and rd, del, erase, ri.
+A recursive delete (`rd /s`, `del /s`, `Remove-Item -Recurse` and its aliases, `rm
+-r`) of a whole Windows drive, of Users, Windows (or a folder directly in it, except
+_WIN_TEMP), Program Files or ProgramData on it, or of a home (`C:\Users\<name>`,
+`%USERPROFILE%`) asks, as do `format C:` and `Format-Volume` (#359, _wipes,
+_drive_target). Paths are read by their shape, so the answer is the same on any OS;
+`rm` also reads `/c`, `/mnt/c` and `/cygdrive/c`. Backslashes are read as cmd and
+PowerShell read them (_win_read). -WhatIf passes. Not caught: a delete without /s or
+-Recurse (`del C:\*.*`: only the files directly in the root), `cd /d C:\ && rd /s /q
+.`, cmd's `for`, `if exist`, `@`, `call` and `start`, a pipeline into Remove-Item,
+`%HOMEDRIVE%%HOMEPATH%`, folders in a home (AppData), `rm -rf {/c,/d}`, `/mnt/*`,
+`C:/U*`, `find /mnt/c -delete`, `chmod -R 777 /c`, `\\host\C$`, 8.3 names
+(`PROGRA~1`), `robocopy /mir`, `diskpart`; and in commands over MAX_PARSE chars,
+backslash paths and rd, del, erase, ri.
 
 The guard also asks before it is turned off: `agentwatch guard off` or
 `agentguard guard off` (directly or through python -m / uvx / pipx / npx /
@@ -400,7 +403,10 @@ _FORMATTERS = {"format", "format.com", "format-volume"}
 _SYSTEM_DIRS = {"users", "windows", "program files", "program files (x86)", "programdata"}
 _WIN_TREE = compile_linear(r"/{1,2}(?:[a-z]/)*s(?:/[a-z])*|-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?"
                            r"(?::\$?true)?", re.IGNORECASE)
+_WIN_KEPT = ("\\`", "\\$", '\\"', "'\\''")  # bash escapes _win_read keeps
 _WIN_LEAD = tuple("/\\~$%'\"")  # how a path _drive_target reads starts, or `X:`
+# Directly under Windows, often emptied; any other folder there asks (System32).
+_WIN_TEMP = {"temp", "prefetch", "logs", "softwaredistribution"}
 # %X% and $env:X as every Windows host sets them (read the same on any OS); a
 # home is any C:/Users/<name>.
 _WIN_VARS = {"userprofile": "c:/users/me", "home": "c:/users/me", "systemdrive": "c:",
@@ -1372,14 +1378,19 @@ def _wipes(prog: str, args: list[str]) -> None:
     no older rule asks. The same answer on any host OS."""
     if prog in _FORMATTERS:
         if prog == "format-volume" or any(
-                len(a) in (2, 3) and a[0].isalpha() and a[1] == ":" and a[2:] in ("", "/", "\\")
-                for a in args):
+                a[1:2] == ":" and a[0].isalpha() and not a[2:].strip("/\\") for a in args):
             _st.wiped = _st.wiped or "disk"
         return
     if prog not in _WIPERS or _st.wiped:
         return
     if not (_flags(args)[0] & {"r", "R", "--recursive"} if prog == "rm"  # also -Recurse
             else any(a[0] in "/-" and _WIN_TREE.fullmatch(a) for a in args if a)):
+        return
+    # -WhatIf only prints. cmd's rd and del would read it as a name, and bash's
+    # `rm -r` as options after an operand: with those it still asks.
+    if any(a.lower() in ("-whatif", "-wi", "-whatif:$true") for a in args) and (
+            prog in ("remove-item", "ri") or (prog == "rm" and any(
+                a.lower().startswith("-rec") for a in args))):
         return
     for a in args:
         _tick()
@@ -1430,7 +1441,9 @@ def _drive_target(op: str, rm: bool) -> str | None:
     parts = [x for x in posixpath.normpath("/" + p).split("/") if x]
     while parts and not parts[-1].strip("*.?"):
         parts.pop()
-    if not parts or (len(parts) == 1 and parts[0] in _SYSTEM_DIRS):
+    if not parts or (len(parts) == 1 and parts[0] in _SYSTEM_DIRS) or (
+            len(parts) == 2 and parts[0] == "windows" and parts[1] not in _WIN_TEMP
+            and not any(c in parts[1] for c in "*?.")):
         return "drive"
     return "rm_home" if len(parts) == 2 and parts[0] == "users" else None
 
@@ -1444,13 +1457,20 @@ def _win_read(command: str) -> None:
             or not _WIN_PATH.search(command + "\n") or not _WIN_NAME.search(command):
         return
     text = command.replace(":\\\n", ":/\n").replace("\\\n", "").replace("\\\\", "//")
-    # bash's escaped quotes stay: `\\"`, `'\\''`.
-    kept = text.replace('\\"', "\0").replace("'\\''", "\1").replace("\\", "/")
-    kept = kept.replace("\0", '\\"').replace("\1", "'\\''")
-    try:
-        shlex.split(kept)
-    except ValueError:  # `"C:\\"`: Windows quoting
-        kept = text.replace("\\", "/")
+    # What is left before one of these is bash's own escape (the pairs are gone):
+    # it stays, so "\\`rd /s /q C:\\\\\\`" is still text and not a substitution.
+    for k, esc in enumerate(_WIN_KEPT):
+        text = text.replace(esc, chr(k))
+    text = text.replace("\\", "/")
+    for windows in (False, True):  # then `"C:\\"`: Windows quoting, if bash's fails
+        kept = text
+        for k, esc in enumerate(_WIN_KEPT):
+            kept = kept.replace(chr(k), esc.replace("\\", "/") if windows and k > 1 else esc)
+        try:
+            shlex.split(kept)
+            break
+        except ValueError:
+            pass
     deferred, _st.win = _st.deferred, True
     try:
         _check_command(kept, 0, False)
