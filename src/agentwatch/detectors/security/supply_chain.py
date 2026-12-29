@@ -346,8 +346,9 @@ class SkillInstallDetector(SecurityDetector):
         return None
 
 
-# guard.check_command keeps per-check state in module globals: one check at a
-# time from this detector (the TUI and the visual server can scan on threads).
+# One guard check at a time from this detector: the TUI and the visual server can
+# scan on threads, and each check has a wall-clock budget. (The guard's own state
+# is per thread, so this is not needed for its answers.)
 _GUARD_LOCK = threading.Lock()
 # Per command: past it the guard answers "too_long" and nothing is reported.
 _GUARD_BUDGET_S = 0.25
