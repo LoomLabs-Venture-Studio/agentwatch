@@ -30,6 +30,8 @@ import json
 import re
 from typing import Any
 
+from agentwatch.safe_text import json_loads
+
 from .logs import _parse_timestamp, classify_tool, error_text, url_hostname
 from .models import Action, ToolType
 
@@ -48,7 +50,7 @@ _USER_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?(?:</USER_REQUEST>|\Z)", r
 def _decode(value: Any) -> Any:
     if isinstance(value, str):
         try:
-            return json.loads(value)
+            return json_loads(value)
         except json.JSONDecodeError:
             return value
     return value

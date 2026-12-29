@@ -28,6 +28,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from agentwatch.safe_text import json_loads
+
 from .logs import _redact_truncate, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
@@ -70,7 +72,7 @@ def load(path: Path) -> tuple[list, bool] | None:
     mid-write, or neither shape. Never raises."""
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+            data = json_loads(f.read())
     except (OSError, ValueError):
         return None
     if isinstance(data, list):

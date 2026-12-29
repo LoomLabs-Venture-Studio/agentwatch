@@ -21,6 +21,7 @@ from typing import Any
 
 from agentwatch._regex import MatchLike, PatternLike, compile_linear
 from agentwatch.parser.models import ActionBuffer
+from agentwatch.safe_text import json_loads
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as _examples
@@ -1172,7 +1173,7 @@ def _claude_user_entries(
             if b'"user"' not in raw_line:
                 continue
             try:
-                entry = json.loads(raw_line)
+                entry = json_loads(raw_line)
             except ValueError:
                 continue
             message = entry.get("message") if isinstance(entry, dict) else None

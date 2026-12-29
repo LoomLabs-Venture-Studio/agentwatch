@@ -269,6 +269,10 @@ compromised. Only a download fed straight to a shell (`curl ... | sh`,
 
 ### Fixed
 
+- Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 have a price. Their cost showed as `n/a`
+  in `check`, `stats`, `report`, `watch-all` and `statusline`, and `budget` caps never
+  counted them. The next `history sync` or `report` re-reads the stored sessions that
+  used them, so past spend is filled in; a session whose log is gone stays without a price.
 - `c2_beacon` no longer stays critical on a poll of a local dev server because a curl / wget
   option value or an `echo` label holds a program's name (`curl -w "http %{http_code}"`).
   Such a word counts again when its output is piped, redirected or otherwise run, and every
@@ -281,6 +285,11 @@ compromised. Only a download fed straight to a shell (`curl ... | sh`,
   plain text (of several paths or hosts in one field, the riskiest is the one reported). Lines that can't be read are skipped, and `check` and
   `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
   verdict and exit code don't change.
+- `security-scan` and `check --security` no longer crash, without showing the finding, on a
+  log with half of a surrogate pair in it (JSON `\ud800`, e.g. an emoji cut in two). It is
+  now read as `�`, in every agent's logs and in the coach hook. The same character also
+  stopped the whole of `history sync` and turned off the hook's loop breaker for that
+  command. Valid pairs and emoji are unchanged (#347).
 - The `ascii` theme also writes agentwatch's own text (finding messages, tips,
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and

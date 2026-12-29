@@ -61,6 +61,8 @@ import sys
 import time
 from pathlib import Path
 
+from agentwatch.safe_text import json_loads
+
 # tempfile, threading and datetime are imported where used: `agentwatch statusline`
 # imports this module for its state helpers on every status line update.
 
@@ -306,7 +308,7 @@ def _tail_entries(transcript: Path):
         lines = lines[1:]  # first line is cut mid-record
     for line in lines:
         try:
-            yield json.loads(line)
+            yield json_loads(line)
         except ValueError:
             continue
 
@@ -572,7 +574,7 @@ def _turn_summary(transcript: Path) -> str:
     calls, usage = 0, {}
     for line in reversed(lines):
         try:
-            entry = json.loads(line)
+            entry = json_loads(line)
         except ValueError:
             continue
         msg = entry.get("message") if isinstance(entry, dict) else None
@@ -696,7 +698,7 @@ def _attention(payload: dict, session_id: str) -> None:
 def run(stdin_text: str) -> str | None:
     """Return the hook's stdout JSON, or None to print nothing."""
     try:
-        payload = json.loads(stdin_text)
+        payload = json_loads(stdin_text)
         event = payload["hook_event_name"]
         session_id = payload["session_id"]
         agent_id = payload.get("agent_id")

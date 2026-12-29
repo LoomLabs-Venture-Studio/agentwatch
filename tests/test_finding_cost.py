@@ -11,6 +11,7 @@ from agentwatch.cli import cli
 from agentwatch.detectors import create_registry
 from agentwatch.detectors.health import LoopDetector
 from agentwatch.parser import ActionBuffer, parse_file
+from agentwatch.parser.logs import claude_context_window
 from agentwatch.parser.models import Action, ToolType
 
 T0 = datetime(2026, 10, 1, 12, 0, 0)
@@ -105,6 +106,18 @@ def test_price_lookup_by_model_id_prefix(model, key):
 def test_unknown_model_has_no_price(model):
     assert price_for(model) is None
     assert usage_cost_usd(model, 1000, 1000) is None
+
+
+@pytest.mark.parametrize("key, rates", [
+    ("claude-opus-5-6", (4.0, 20.0, 5.0, 0.20, 8.0)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 2.5, 0.10, 4.0)),
+    ("claude-fable-5-2", (8.0, 40.0, 10.0, 0.20, 16.0)),
+    ("claude-mythos-5-2", (8.0, 40.0, 10.0, 0.20, 16.0)),
+])
+def test_models_priced_2026_12_28(key, rates):
+    for model in (key, f"{key}[1m]", f"{key}-20261201", f"us.anthropic.{key}-v1:0"):
+        assert price_for(model) == rates
+        assert claude_context_window(model) == 1_000_000
 
 
 def test_current_opus_is_not_priced_at_opus_4_1_rates():
