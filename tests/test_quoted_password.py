@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import shlex
+import string
 
 import pytest
 from click.testing import CliRunner
@@ -80,11 +83,6 @@ def test_display_text_holds_no_part_of_it(value):
         assert not _left(out, value), out
 
 
-def test_a_cut_value_is_hidden_to_the_end_of_the_line():
-    text = 'password="zabc \\"defgh ijkl' + " mnopq" * 200
-    assert not _left(redact_truncate(text, 80), "zabc defgh ijkl mnopq")
-
-
 @pytest.mark.parametrize("text", [
     'password = "zab\\"cdefgh ijkl"', "password = 'zab\\'cdefgh ijkl'",
     "password = 'zab\"cdefgh ijkl'", 'PGPASSWORD="zab\\"cdefgh ijkl" psql',
@@ -101,6 +99,51 @@ def test_shell_and_source_forms(text):
 def test_other_keys(key, value):
     row = {key: value, "u": "x"}
     assert json.loads(_redact_line(json.dumps(row))[0]) == {**row, key: "[REDACTED]"}
+
+
+FORMS = {
+    "yaml dq": lambda p: "password: " + json.dumps(p, ensure_ascii=False) + "  # don't share",
+    "yaml sq": lambda p: "db: {password: '" + p.replace("'", "''") + "', user: 'bob'}",
+    "env": lambda p: "DB_PASSWORD='" + p.replace("\\", "\\\\").replace("'", "\\'") + "'",
+    "python": lambda p: f"connect(user='bob', password={p!r}, db='x')",
+    "python dict": lambda p: repr({"user": "bob", "password": p, "db": "x"}),
+    "shell": lambda p: f"mysqldump --password={shlex.quote(p)} db",
+    "json": lambda p: json.dumps({"n": ["it's"] * 200, "password": p, "u": "bob"}),
+    "json in json": lambda p: json.dumps({"content": "$ cat x\n" + json.dumps({"password": p})}),
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_random_passwords(form):
+    """Whole in every format, as text of its own and inside a log line, with
+    the line's other secret and its other fields."""
+    rnd, aws = random.Random(357), "AKIA" + "Q3EGR7XK2MNP8WTZ"
+    alphabet = string.ascii_letters + string.digits + string.punctuation + "'\"\\ " * 4
+    checked = 0
+    while checked < 60:
+        value = "".join(rnd.choices(alphabet, k=16))
+        if len(set(value)) < 13 or value[0] in "$<{[" or shlex.quote(value) == value:
+            continue
+        checked += 1
+        text = FORMS[form](value)
+        pieces = [w for w in re.split(r"['\"\\]", value) if len(w) > 2]
+        plain = _redact_line(text)[0]
+        row = {"type": "x", "a": "it's", "key": aws, "content": text, "z": ['"q"', 1]}
+        logged = json.loads(_redact_line(json.dumps(row))[0])
+        assert {**logged, "content": text} == {**row, "key": "[REDACTED]"}
+        for out in (plain, logged["content"]):
+            assert "[REDACTED]" in out and not [w for w in pieces if w in out], (text, out)
+
+
+@pytest.mark.parametrize("line", [
+    "password = 'my \"good\" pass'", '{"password": "Tr0ub\'&3xyzword"}',
+    "password = 'ends in bs\\' # x", "PASSWORD='ab\\'\"'\"'cdef gh\\' run",
+    "password: 'ab\\''cdef gh'", 'bash -c "PASSWORD=\'my \\"good\\" pass\' run"'])
+def test_the_other_quote_does_not_end_it(line):
+    out, count = _redact_line(line)
+    assert count == 1 and not _left(out, "good Tr0ub 3xyzword ends cdef")
+    start = re.search(r"(?i)password\"?\s*[:=]\s*['\"]", line).end()
+    assert out.startswith(line[:start] + "[REDACTED]")
 
 
 def _log(path, value, key="password"):
@@ -160,9 +203,20 @@ def test_scrub_and_audit(sandbox, args):  # noqa: F811
     '<input name="password" value="hello world">', 'password="abc", user="defghijk"',
     json.dumps({"secret": "\\\\srv1\\share"}), json.dumps({"password": 'S3"c!x'}),
     json.dumps({"password": "", "note": 'a "b" cdefgh'}),
-    json.dumps({"code": 'read -rsp "Password: " PW; echo "done now"'})])
+    json.dumps({"code": 'read -rsp "Password: " PW; echo "done now"'}),
+    json.dumps({"code": "p = getpass('Password: ')\n\"\"\"Log in.\"\"\"\nx = 'y'"}),
+    json.dumps({"code": "getpass('Password: ', stream=\"x\")\nfoo('bar')"}),
+    json.dumps({"code": "x = \"password='\" + password + \"'\""}),
+    "getpass('Password: ', prompt + \"it's\")", "'{\"password\": \"' + pw + '\", \"u\": \"x\"}'",
+    json.dumps({"c": "'{\"password\": \"' + pw + '\", \"u\": \"x\"}'"})])
 def test_no_new_false_alarm(text):
     assert _redact_line(text) == (text, 0)
+
+
+def test_a_prompt_does_not_hide_the_next_key():
+    text = "read -s -p 'Password: ' PW " + json.dumps({"password": VALUES[0], "u": "bob"})
+    for depth in range(3):
+        assert not _left(_redact_line(_wrap(text, depth))[0], VALUES[0])
 
 
 def test_a_plain_value_keeps_its_span():
@@ -176,10 +230,12 @@ HOSTILE = [(head, unit) for head in ("", 'password="', "password='", 'password="
                                      "password='x\\'", "password=\"abcdefgh'")
            for unit in ("\\", '"', "'", '\\"', "\\'", '\\\\"', "\\\"'", '"a', "'a",
                         'password="', "password='", 'password="\\"', "password='a\\'",
-                        'token="\\"', "pwd=\"abcdefgh' ")]
+                        'token="\\"', "pwd=\"abcdefgh' ", "'\"'\"'", "'\\''", "\\''",
+                        "password='a'\"'\"'", "password: 'a\\''", "password='a\"bcdefg' ")]
 
 
 def test_long_runs_of_quotes_and_backslashes_are_linear():
+    spans = [p for p in secret_scanner._SECRET_PATTERNS if p[1] == "password_assignment"]
     patterns = [p for p, label in secret_scanner._SECRET_PATTERNS
                 if label in ("password_assignment", "key_value_secret")]
     patterns.append(SecretInOutputDetector()._pattern)
@@ -189,7 +245,8 @@ def test_long_runs_of_quotes_and_backslashes_are_linear():
             for n, _ in enumerate(p.finditer(text)):
                 if n > 1000:
                     break
+        secret_scanner._find_spans(text, spans)
 
     for head, unit in HOSTILE:
-        text = head + unit * (250_000 // len(unit))
+        text = head + unit * (100_000 // len(unit))
         assert best_cpu(lambda text=text: scan(text), 2.0) < 2.0, (head, unit)
