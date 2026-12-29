@@ -523,6 +523,7 @@ def print_health_report(
                 + (click.style(f"  {w.cost_label}", bold=True) if w.cost_label else "")
                 + _id_tag(w, show_ids)
             )
+            _print_more_note(w, " " * 8)
             # Show key details
             if w.details:
                 arrow = ascii_safe("→", "->")
@@ -563,6 +564,12 @@ def _id_tag(w, show_ids: bool) -> str:
     return click.style(f"  (id {finding_id(w)})", dim=True)
 
 
+def _print_more_note(w, indent: str) -> None:
+    """In words, that a capped signal had more commands (SessionScan._full)."""
+    if w.details.get("more_not_listed"):
+        click.echo(f"{indent}More commands like this were seen and are not listed.")
+
+
 def print_security_alert(warnings, show_ids: bool = False, include_lower: bool = False) -> None:
     """Print security alerts in a prominent format. *show_ids* adds each
     finding's suppression id; *include_lower* also lists medium/low ones."""
@@ -586,9 +593,12 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
             click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
             if w.details:
                 for k, v in list(w.details.items())[:3]:
+                    if k in ("fingerprint", "more_not_listed"):
+                        continue  # a hash; said in words below
                     if v is None or v == "" or v == [] or v == {}:
                         continue  # nothing to show (`file_path: None`)
                     click.echo(f"      {safe_text(k)}: {_own_text(v)}")
+            _print_more_note(w, " " * 6)
         click.echo()
 
     if high:
@@ -601,6 +611,7 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         click.echo("-" * 50)
         for w in high:
             click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
+            _print_more_note(w, " " * 6)
         click.echo()
 
     if include_lower and lower:
@@ -608,6 +619,7 @@ def print_security_alert(warnings, show_ids: bool = False, include_lower: bool =
         click.echo("-" * 50)
         for w in lower:
             click.echo(f"  {w.emoji} [{w.signal}] {_own_text(w.message)}{_id_tag(w, show_ids)}")
+            _print_more_note(w, " " * 6)
         click.echo()
 
 

@@ -296,18 +296,20 @@ class SessionScan:
             if kept is None and w.signal in PER_COMMAND_SIGNALS and self._full(w):
                 continue
             if kept is None or w.severity.score_impact > kept.severity.score_impact:
+                if kept is not None and "more_not_listed" in kept.details:
+                    w.details["more_not_listed"] = True
                 self.findings[key] = w
                 self.version += 1
 
     def _full(self, w: Warning) -> bool:
         """*w*'s signal already has MAX_COMMAND_FINDINGS at its severity; the
-        last of them says that more were seen."""
+        first of them (the last one a cut list drops) says that more were seen."""
         same = [f for f in self.findings.values()
                 if f.signal == w.signal and f.severity is w.severity]
         if len(same) < MAX_COMMAND_FINDINGS:
             return False
-        if "more_not_listed" not in same[-1].details:
-            same[-1].details["more_not_listed"] = True
+        if not any("more_not_listed" in f.details for f in same):
+            same[0].details["more_not_listed"] = True
             self.version += 1
         return True
 

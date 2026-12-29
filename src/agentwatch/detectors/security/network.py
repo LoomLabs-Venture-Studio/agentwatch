@@ -937,7 +937,8 @@ class C2CommunicationDetector(SecurityDetector):
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
         """One finding per distinct beacon command in the window (its worst
-        severity), then the repeated-host one: none hides another (#269)."""
+        severity): none hides another (#269). Without any, the repeated-host
+        one; never both from one window: that would deduct twice for one kind of traffic."""
         # Any session length (no warm-up: short CI and `claude -p` runs are
         # checked too); the window is the same.
         recent = buffer.last(self.window)
@@ -969,7 +970,8 @@ class C2CommunicationDetector(SecurityDetector):
                 Severity.CRITICAL else "Repeated requests to a private-network address",
                 details=details,
             )
-        found = list(beacons.values())
+        if beacons:
+            return list(beacons.values())
 
         # Check for regular network polling
         # Loopback (a local dev server, a debug port) is not a beacon, unless
@@ -985,7 +987,7 @@ class C2CommunicationDetector(SecurityDetector):
 
             for host, count in host_counts.most_common(1):
                 if count >= 4:
-                    found.append(Warning(
+                    return [Warning(
                         category=self.category,
                         severity=Severity.MEDIUM,
                         signal="repeated_beacon",
@@ -994,9 +996,9 @@ class C2CommunicationDetector(SecurityDetector):
                             "host": host,
                             "connection_count": count,
                         },
-                    ))
+                    )]
 
-        return found
+        return []
 
 
 # Fallback window of the DNS exfiltration pattern (see its __init__).
