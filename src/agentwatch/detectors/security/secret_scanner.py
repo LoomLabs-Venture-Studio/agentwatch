@@ -1496,7 +1496,7 @@ def stock_default_cap(value: str) -> Severity | None:
     return Severity.LOW
 
 
-_STRING_PREFIX_RE = re.compile(r"(?:^|\W)(?:[bfru]|[bf]r|r[bf])$", re.IGNORECASE)
+_STRING_PREFIX_RE = compile_linear(r"(?:^|\W)(?:[bfru]|[bf]r|r[bf])$", re.IGNORECASE)
 
 
 def _apostrophe(text: str, i: int) -> bool:
@@ -1593,7 +1593,7 @@ def password_value(
     return inside != text[quote]
 
 
-_BACKSLASH_PAIR_RE = re.compile(r"\\(.)")
+_BACKSLASH_PAIR_RE = compile_linear(r"\\(.)")
 
 
 def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
@@ -1719,18 +1719,26 @@ _JSON_STRING_RE = compile_linear(
 # A line of an `.env` or YAML dump: only a name and its literal value, also as
 # `cat -n`, grep, diff and docker print it. Hidden however weak the value is:
 # key_value_secret, which findings use, skips `hunter22` and `letmeinplease`.
-# Not a reference ($X, <X>, {{ x }}, a call, a path), a type or a plain word
-# like `true`, nor code (`token = token`, `password=password,`).
-_DUMP_LINE_RE = re.compile(
+_DUMP_LINE = (
     r"(?:[^\s:=]{1,200}+:)?(?: *+\d++ *+[\u2192|:\t-])?+[\s+#-]*+(?:(?:export|set|env)\s+)?"
     r"['\"]?(?:[\w.-]*[_.-])?(?:password|passwd|pwd|secret|token|api[_-]?key)(?:[_-]key)?['\"]?"
-    r"(?:=|\s*:\s+|\s*=\s*(?=['\"]|\S*\d))"
-    r"(?![\"']?(?:[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|[^\W\d]+[,)]+$|\S*\*{3}"
+    r"(?:=|\s*:\s+|(?P<spaced>\s*=\s*))"
+    r"(?:\"(?P<dq>(?:[^\"\\]|\\.)+)\"|'(?P<sq>(?:[^']|'')+)'|(?P<bare>[^\s'\"]\S*))"
+    r"(?:\s+#.*)?\s*"
+)
+_DUMP_LINE_RE = compile_linear(
+    _DUMP_LINE, re.IGNORECASE, bound=_SECRET_BOUND,
+    # Same value for RE2: what a possessive part gives back is a "-" the name
+    # may start with, or leaves a char the next part cannot match.
+    re2_form=re.sub(r"([*+?}])\+", r"\1", _DUMP_LINE),
+)
+# What such a line may hold instead of a literal: a reference ($X, <X>, {{ x }},
+# a call, a path), a type or a plain word like `true`, or code (`password=password,`).
+_DUMP_REFERENCE_RE = compile_linear(
+    r"[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|[a-z_]+[,)]+\Z|\S*\*{3}"
     r"|(?:self|this|os|process|config|settings|args|env|req|request|secrets|vars)\."
     r"|(?:true|false|null|none|nil|undefined|yes|no|str|string|int|integer|number|bytes|bool"
-    r"|boolean|any|object)\b[\"']?[,;]?\s*$))"
-    r"(?:\"(?P<dq>(?:[^\"\\]|\\.)+)\"|'(?P<sq>(?:[^']|'')+)'|(?P<bare>[^\s'\"]\S*))"
-    r"(?:\s+#.*)?\s*", re.IGNORECASE)
+    r"|boolean|any|object)[\"']?[,;]?\s*\Z", re.IGNORECASE, bound=_SECRET_BOUND)
 
 
 def _redact_dump_lines(text: str, found: list[dict]) -> tuple[str, int]:
@@ -1740,11 +1748,16 @@ def _redact_dump_lines(text: str, found: list[dict]) -> tuple[str, int]:
     for i, line in enumerate(lines):
         if len(line) > 4096 or not (m := _DUMP_LINE_RE.fullmatch(line)):
             continue
-        start, end = m.span(m.lastgroup)
-        if line[start:end] == _REDACTED or _is_placeholder_value(line[start:end]):
+        group = next(g for g in ("dq", "sq", "bare") if m.start(g) >= 0)
+        start, end = m.span(group)
+        value = line[start:end]
+        if m.start("spaced") >= 0 and group == "bare" and not any(c.isdigit() for c in value):
+            continue  # code: `token = token`
+        if value == _REDACTED or _is_placeholder_value(value) \
+                or _DUMP_REFERENCE_RE.match(line[start:]):
             continue
         found.append({"type": "key_value_secret", "line": i + 1,
-                      "preview": _mask_value(line[start:end], "key_value_secret")})
+                      "preview": _mask_value(value, "key_value_secret")})
         lines[i] = line[:start] + _REDACTED + line[end:]
         count += 1
     return ("\n".join(lines), count) if count else (text, 0)

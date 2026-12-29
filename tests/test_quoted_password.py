@@ -290,6 +290,45 @@ def test_a_yaml_value_ending_in_a_quote_is_hidden_whole():
     assert _redact_line(text)[0] == "passwd: '[REDACTED]'"
 
 
+def test_dump_lines_match_the_same_on_every_engine():
+    """The RE2 form and the windowed fallback give plain `re`'s value spans."""
+    plain = re.compile(secret_scanner._DUMP_LINE, re.IGNORECASE)
+    rng = random.Random(3)
+    parts = ["password", "token", "API_KEY", "DB_", "a.", "-", "--", "+", "#", " ", "\t", "=", ":",
+             ": ", " = ", "'", '"', "''", "\\", "12", "x9", "\u2192", "export ", "set ", "\u00e9",
+             "\r", "\u2028", "# c", "$X", "k\u017f"]
+    hits = 0
+    for _ in range(20_000):
+        line = "".join(rng.choices(parts, k=rng.randint(1, 5)))
+        if rng.random() < 0.5:
+            line = rng.choice(parts) + rng.choice(["password", "token"]) + rng.choice(
+                ["=", ": ", " = "]) + line
+        want, got = plain.fullmatch(line), secret_scanner._DUMP_LINE_RE.fullmatch(line)
+        assert (want is None) == (got is None), ascii(line)
+        if want:
+            hits += 1
+            for g in ("dq", "sq", "bare", "spaced"):
+                assert want.span(g) == got.span(g), ascii(line)
+    assert hits > 1000
+
+
+def test_hostile_dump_lines_are_linear():
+    """Lines at the 4,096 char limit, 500 KB of each."""
+    n = 4000
+    for line in (
+        "a" * n, "a." * (n // 2), "a_" * (n // 2) + "=", "-" * n, "- " * (n // 2), "1" * n,
+        "1" + " " * n, " " * n, "a:" * (n // 2), "password" * (n // 8), "token_" * (n // 6),
+        "password:" + " " * n, "password" + " " * n + "x", "password =" + " " * n,
+        "password: x" + " " * n + "y", "password: x" + " #" * (n // 2), 'password: "' + "a" * n,
+        'password: "' + "\\" * n, "password: '" + "'" * n, "password: '" + "a''" * (n // 3),
+        "password: " + "a" * n, "password: " + "a." * (n // 2), "password: " + "*" * n,
+        "password: " + "a**" * (n // 3), "password: a" + "," * n, "password: true" + " " * n + "x",
+    ):
+        text = f"{line}\n" * 125
+        assert best_cpu(lambda text=text: secret_scanner._redact_dump_lines(text, []), 5.0) < 5.0, \
+            line[:20]
+
+
 def test_a_plain_value_keeps_its_span():
     for text in ('password="abcdefgh" other="ijklmnop"', "{password: 'abcdefgh', user: \"it's\"}"):
         (_, _, m), = _claimed_matches(text, None)
