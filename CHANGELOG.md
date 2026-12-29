@@ -161,11 +161,15 @@ numbers refer to the GitHub repository.
   reported by `audit`, `security-scan` and the live scanner like a plain one. Before,
   `scrub` could say `Hid 0 value(s)` and leave it in the "clean" copy. The same goes for
   escaped quotes in `client_secret`, `token` and `api_key` values in double quotes, and for
-  alert and message text. Not covered: a value whose closing quote is missing (cut text),
-  and code inside another quoted string, where a value still ends at the first bare quote
-  (#357).
+  alert and message text. An apostrophe earlier on the line (`Here's`, `/home/o'brien`) no longer
+  counts as an open quote. Not covered: a value whose closing quote is missing (cut text);
+  code inside another quoted string, where a value still ends at the first bare quote; and
+  `client_secret`, `token` and `api_key` values that hold an apostrophe or a space (#357).
 - `scrub` and `audit --redact` judge the text inside a JSON string once it is decoded, so
-  they no longer cut code after `password=` or `token =` up to the next quote.
+  they no longer cut code after `password=` or `token =` up to the next quote. In such text
+  (`cat .env` in a log) a line that is only a name and its value has the value hidden however
+  weak it is (`DB_PASSWORD=hunter22`), and the next line stays. This adds no findings to
+  `audit` or `security-scan`.
 - **Commands Codex ran through its `exec_command` tool were not scanned.** Codex sends
   them as `cmd`; agentwatch read `command`, so a session that ran `sudo rm -rf /etc` was
   reported secure. Also scanned now: text typed into a running shell (`write_stdin`),

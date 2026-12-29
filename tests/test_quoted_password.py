@@ -63,6 +63,12 @@ def _wrap(line, depth):
     return line
 
 
+def _unwrap(line, depth):
+    for _ in range(depth):
+        line = json.loads(line)["content"].removesuffix("\nok")
+    return line
+
+
 @pytest.mark.parametrize("ascii_only", [True, False])
 @pytest.mark.parametrize("depth", [0, 1, 2])
 @pytest.mark.parametrize("value", VALUES)
@@ -217,6 +223,70 @@ def test_a_prompt_does_not_hide_the_next_key():
     text = "read -s -p 'Password: ' PW " + json.dumps({"password": VALUES[0], "u": "bob"})
     for depth in range(3):
         assert not _left(_redact_line(_wrap(text, depth))[0], VALUES[0])
+
+
+DUMP_LINES = [
+    ("DB_PASSWORD=hunter22", "hunter22"),
+    ("DB_PASSWORD=CorrectHorse", "CorrectHorse"),
+    ("export POSTGRES_PASSWORD=letmeinplease", "letmeinplease"),
+    ("JWT_SECRET=supersecretvalue", "supersecretvalue"),
+    ("  password: hunter22  # old", "hunter22"),
+    ("api_key: monkey123", "monkey123"),
+    ("api_key = 'aB3xyZ9k$\"mLq!'", "aB3xyZ9k$\"mLq!"),
+    ("DB_PASSWORD=aB3\"xyZ9", "aB3\"xyZ9"),
+    ("     3\u2192DB_PASSWORD=hunter22", "hunter22"),
+    (".env:3:DB_PASSWORD=hunter22\r", "hunter22"),
+]
+
+
+@pytest.mark.parametrize("line, value", DUMP_LINES)
+def test_a_weak_password_in_a_dump_inside_a_log_is_hidden(line, value):
+    """`cat .env` in a tool result: only the value goes, the next line stays."""
+    for text in (f"DB_USER=app\n{line}\nDB_HOST=db1", line):
+        for depth in (1, 2):
+            clean = _unwrap(_redact_line(_wrap(text, depth))[0], depth)
+            assert clean == text.replace(value, "[REDACTED]")
+
+
+@pytest.mark.parametrize("line", [
+    "PASSWORD=${DB_PASS}", "PASSWORD=$X", "PASSWORD=", "password: <your password>",
+    "password: {{ pw }}", "secret: true", "token: null", "token: str", "password: string;",
+    "token = get_token()", "token = tokens[0]", "token = token", "password=password,",
+    "password = args.password", "PWD=/home/u", "max_tokens: 4096",
+    "Enter the password: now please",
+])
+def test_a_reference_in_a_dump_inside_a_log_stays(line):
+    raw = _wrap(f"a b\n{line}\nc d", 1)
+    assert _redact_line(raw) == (raw, 0)
+
+
+@pytest.mark.parametrize("text, value", [
+    ("Here's the config: password: \"Tr0ub'4dor zz9\"", "Tr0ub'4dor zz9"),
+    ("I've set DB_PASSWORD=\"Tr0ub'4dor!zz9\" in .env", "Tr0ub'4dor!zz9"),
+    ("Don't commit this: password = 'my \"good\" pass9'", 'my "good" pass9'),
+    ("/home/o'brien/.env: DB_PASSWORD=\"Tr0ub'4dor!zz9\"", "Tr0ub'4dor!zz9"),
+    ("connect(b'abc', password=\"Tr0ub'4dor zz9\")", "Tr0ub'4dor zz9"),
+])
+def test_an_apostrophe_earlier_on_the_line_is_not_a_quote(text, value):
+    want = text.replace(value, "[REDACTED]")
+    assert _redact_line(text)[0] == want
+    assert _unwrap(_redact_line(_wrap(text, 1))[0], 1) == want
+
+
+def test_code_after_an_apostrophe_is_left_alone():
+    text = "# don't: x = \"password='\" + pw + \"'\""
+    assert _redact_line(text) == (text, 0)
+
+
+def test_escapes_do_not_make_a_password_look_repetitive():
+    line = json.dumps({"password": '\\/9u/"b"R]"]', "n": 1})
+    assert json.loads(_redact_line(line)[0]) == {"password": "[REDACTED]", "n": 1}
+
+
+def test_a_yaml_value_ending_in_a_quote_is_hidden_whole():
+    """The text that changed in test_regex_equivalence.py."""
+    text = "passwd: 'longpassword1'' .'"
+    assert _redact_line(text)[0] == "passwd: '[REDACTED]'"
 
 
 def test_a_plain_value_keeps_its_span():

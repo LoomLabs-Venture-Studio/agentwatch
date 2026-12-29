@@ -513,8 +513,30 @@ def test_redaction_matches(engine):
             return [_redactions(t) for t in texts]
 
     old = _old("redactions", compute)
-    for t, a, b in zip(texts, old, new, strict=True):
-        assert a == b, t[:300]
+    changed = [t for t, a, b in zip(texts, old, new, strict=True) if a != b]
+    unexpected = [t[:300] for t in changed if not _quote_in_password(t)]
+    assert not unexpected, unexpected[:5]
+
+    # #357: a password's value may now run past a quote. There the new output
+    # must hide every character the old one hid, in a clean copy and on display.
+    with old_patterns():
+        hidden = [_hidden(t) for t in changed]
+    for t, was in zip(changed, hidden, strict=True):
+        assert was <= _hidden(t), t[:300]
+
+
+def _hidden(text):
+    """Offsets of the characters `scrub` and the display masking hide."""
+    spans = [(s, e) for s, e, _ in secret_scanner._find_spans(text)]
+    spans += [m.span() for *_, m in secret_scanner._claimed_matches(text, None)]
+    return {i for s, e in spans for i in range(s, e)}
+
+
+def _quote_in_password(text):
+    pattern = next(p for p, label in secret_scanner._SECRET_PATTERNS
+                   if label == "password_assignment")
+    return any(q in text[slice(*secret_scanner.password_span(m))]
+               for m in pattern.finditer(text) for q in "'\"")
 
 
 def test_audit_findings_match(engine):

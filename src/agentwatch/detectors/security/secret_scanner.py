@@ -1496,6 +1496,15 @@ def stock_default_cap(value: str) -> Severity | None:
     return Severity.LOW
 
 
+_STRING_PREFIX_RE = re.compile(r"(?:^|\W)(?:[bfru]|[bf]r|r[bf])$", re.IGNORECASE)
+
+
+def _apostrophe(text: str, i: int) -> bool:
+    """The `'` at *i* is in a word (`it's`), not the quote of `b'abc'`."""
+    return i > 0 and text[i - 1].isalpha() and text[i + 1 : i + 2].isalpha() \
+        and not _STRING_PREFIX_RE.search(text[max(0, i - 3) : i])
+
+
 class _QuoteReader:
     """Which quote is open at a position of *text*, read left to right from
     the start of the line (quotes and backslash escapes) and carried from
@@ -1536,7 +1545,7 @@ class _QuoteReader:
                     self.escaped = not self.escaped
                 i += 2
                 continue
-            if c == "'" or c == '"':
+            if c == '"' or c == "'" and (inside == c or not _apostrophe(text, i)):
                 if inside is None:
                     inside, self.nested, self.escaped = c, False, False
                 elif c == inside:
@@ -1584,6 +1593,9 @@ def password_value(
     return inside != text[quote]
 
 
+_BACKSLASH_PAIR_RE = re.compile(r"\\(.)")
+
+
 def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
     """``_is_false_positive`` for a match, judged on the right text.
 
@@ -1607,6 +1619,9 @@ def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> b
     value = _match_value(m)
     if label == "password_assignment":  # a shell's quotes are not the value's
         value = value.replace("'\"'\"'", "'")
+        # nor are escapes, which make a random value longer and look repetitive
+        if not _is_false_positive(_BACKSLASH_PAIR_RE.sub(r"\1", value), file_path):
+            return False
     return _is_false_positive(value, file_path)
 
 
@@ -1701,6 +1716,40 @@ _JSON_STRING_RE = compile_linear(
 )
 
 
+# A line of an `.env` or YAML dump: only a name and its literal value, also as
+# `cat -n`, grep, diff and docker print it. Hidden however weak the value is:
+# key_value_secret, which findings use, skips `hunter22` and `letmeinplease`.
+# Not a reference ($X, <X>, {{ x }}, a call, a path), a type or a plain word
+# like `true`, nor code (`token = token`, `password=password,`).
+_DUMP_LINE_RE = re.compile(
+    r"(?:[^\s:=]{1,200}+:)?(?: *+\d++ *+[\u2192|:\t-])?+[\s+#-]*+(?:(?:export|set|env)\s+)?"
+    r"['\"]?(?:[\w.-]*[_.-])?(?:password|passwd|pwd|secret|token|api[_-]?key)(?:[_-]key)?['\"]?"
+    r"(?:=|\s*:\s+|\s*=\s*(?=['\"]|\S*\d))"
+    r"(?![\"']?(?:[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|\w+,$|\S*\*{3}"
+    r"|(?:self|this|os|process|config|settings|args|env|req|request|secrets|vars)\."
+    r"|(?:true|false|null|none|nil|undefined|yes|no|str|string|int|integer|number|bytes|bool"
+    r"|boolean|any|object)\b[\"']?[,;]?\s*$))"
+    r"(?:\"(?P<dq>(?:[^\"\\]|\\.)+)\"|'(?P<sq>(?:[^']|'')+)'|(?P<bare>[^\s'\"]\S*))"
+    r"(?:\s+#.*)?\s*", re.IGNORECASE)
+
+
+def _redact_dump_lines(text: str, found: list[dict]) -> tuple[str, int]:
+    """Hide the values of the _DUMP_LINE_RE lines in *text*."""
+    count = 0
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if len(line) > 4096 or not (m := _DUMP_LINE_RE.fullmatch(line)):
+            continue
+        start, end = m.span(m.lastgroup)
+        if line[start:end] == _REDACTED or _is_placeholder_value(line[start:end]):
+            continue
+        found.append({"type": "key_value_secret", "line": i + 1,
+                      "preview": _mask_value(line[start:end], "key_value_secret")})
+        lines[i] = line[:start] + _REDACTED + line[end:]
+        count += 1
+    return ("\n".join(lines), count) if count else (text, 0)
+
+
 def _redact_json_strings(
     text: str, patterns: list[tuple[PatternLike, str]], found: list[dict]
 ) -> tuple[str, int]:
@@ -1715,6 +1764,7 @@ def _redact_json_strings(
     """
     count = 0
     pos, lineno = 0, 1  # line of *pos*, counted incrementally (sub goes in order)
+    dumps = any(label == "key_value_secret" for _, label in patterns)
 
     def _sub(m: MatchLike) -> str:
         nonlocal count, pos, lineno
@@ -1725,12 +1775,9 @@ def _redact_json_strings(
         except ValueError:  # only in nested text: quotes that are not a token
             return m.group(0)
         new_found: list[dict] = []
-        value, n = _redact_mixed(value, patterns, new_found)
-        if "\\" in value:
-            # ponytail: one recursion per escape layer; each layer halves the
-            # backslashes, so depth stays logarithmic in the string length.
-            value, extra = _redact_json_strings(value, patterns, new_found)
-            n += extra
+        value, n = _redact_dump_lines(value, new_found) if dumps else (value, 0)
+        value, extra = _redact_mixed(value, patterns, new_found, nested=True)
+        n += extra
         if not n:
             return m.group(0)
         count += n
@@ -2007,11 +2054,12 @@ class ScrubResult:
 
 
 def _redact_mixed(
-    text: str, patterns: list[tuple[PatternLike, str]], found: list[dict]
+    text: str, patterns: list[tuple[PatternLike, str]], found: list[dict], nested: bool = False
 ) -> tuple[str, int]:
     """Redact text that may be JSON or hold lines of it (``cat a.jsonl``):
     each by ``_redact_line``, the text between them in one piece, since some
-    secrets (PEM blocks) span lines."""
+    secrets (PEM blocks) span lines. *nested*: the text was a JSON string, so
+    the string tokens in that other text are decoded and redacted too."""
     def is_json(s: str) -> bool:
         return s.lstrip()[:1] in ("{", "[") and _json_skeleton(s) is not _NOT_JSON
 
@@ -2027,6 +2075,11 @@ def _redact_mixed(
         for first, piece in zip(numbers, pieces):
             new: list[dict] = []
             piece, n = (_redact_line if json_lines else _redact_text)(piece, patterns, new)
+            if nested and not json_lines and "\\" in piece:
+                # ponytail: one recursion per escape layer; each layer halves the
+                # backslashes, so depth stays logarithmic in the string length.
+                piece, extra = _redact_json_strings(piece, patterns, new)
+                n += extra
             found += [{**f, "line": f["line"] + first} for f in new]
             out.append(piece)
             count += n
