@@ -10,10 +10,11 @@ module level -- those import this package, so imports happen inside methods.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+
+from agentwatch.safe_text import json_loads
 
 if TYPE_CHECKING:
     from agentwatch.discovery import AgentProcess
@@ -126,7 +127,7 @@ def sniff_jsonl_format(path: Path) -> str | None:
                 if not line:
                     continue
                 try:
-                    entry = json.loads(line)
+                    entry = json_loads(line)
                 except (ValueError, RecursionError):  # as _parse_jsonl
                     continue
                 if not isinstance(entry, dict):

@@ -32,6 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentwatch.safe_text import json_loads
+
 from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname
 from .models import Action, ToolType
 
@@ -208,7 +210,7 @@ def read_session(
     decoded: list[dict | None] = []
     for _, data in messages:
         try:
-            msg = json.loads(data)
+            msg = json_loads(data)
         except (TypeError, json.JSONDecodeError):
             msg = None
         decoded.append(msg if isinstance(msg, dict) else None)
@@ -221,7 +223,7 @@ def read_session(
             "SELECT data FROM part WHERE message_id = ? ORDER BY time_created, id", (mid,)
         ):
             try:
-                part = json.loads(pdata)
+                part = json_loads(pdata)
             except (TypeError, json.JSONDecodeError):
                 continue
             if isinstance(part, dict):

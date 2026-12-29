@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
+from agentwatch.safe_text import json_loads
+
 from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text
 
 # Sensitive path patterns for security detection -- moved to
@@ -889,7 +891,7 @@ def _parse_jsonl(path: Path, session_id: str | None = None) -> Iterator[Action]:
             has_text = True
 
             try:
-                entry = json.loads(line)
+                entry = json_loads(line)
             except (ValueError, RecursionError) as exc:  # also: too deep, or a huge number
                 note_unreadable(raw_line, exc)
                 continue

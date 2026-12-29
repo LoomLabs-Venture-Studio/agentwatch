@@ -17,6 +17,7 @@ from agentwatch import agents as _agents
 from agentwatch import claude_config
 from agentwatch.path_encoding import encode_path_for_claude
 from agentwatch.proc_snapshot import snapshot
+from agentwatch.safe_text import json_loads
 
 logger = logging.getLogger(__name__)
 
@@ -679,7 +680,7 @@ def _read_claude_session_record(
     except OSError:
         return _ClaudeSessionRecord(session_id=None)
     try:
-        record = json.loads(raw) if len(raw) <= _SESSION_RECORD_MAX_BYTES else None
+        record = json_loads(raw) if len(raw) <= _SESSION_RECORD_MAX_BYTES else None
     except ValueError:
         record = None
     if not isinstance(record, dict):
@@ -760,7 +761,7 @@ def _claude_session_id(log_file: Path) -> str:
     if index_file.exists():
         try:
             with open(index_file, "r") as f:
-                index_data = json.loads(f.read())
+                index_data = json_loads(f.read())
             # sessions-index.json may have session info keyed by ID
             if isinstance(index_data, dict) and session_id in index_data:
                 session_meta = index_data[session_id]
@@ -958,7 +959,7 @@ def _read_codex_session_meta(path: Path, max_lines: int = 5) -> dict | None:
                 if not line:
                     continue
                 try:
-                    entry = json.loads(line)
+                    entry = json_loads(line)
                 except json.JSONDecodeError:
                     continue
                 if entry.get("type") == "session_meta":

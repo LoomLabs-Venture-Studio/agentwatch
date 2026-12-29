@@ -11,7 +11,6 @@ found by ``cliSessionId`` (never by mtime: a projects dir can hold other
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -19,6 +18,7 @@ import time
 from pathlib import Path
 
 from agentwatch.proc_snapshot import snapshot
+from agentwatch.safe_text import json_loads
 
 from .cursor_discovery import _synthetic_pid
 from .discovery import AgentProcess
@@ -86,7 +86,7 @@ def find_claude_desktop_agents(now: float | None = None) -> list[AgentProcess]:
     for root in claude_desktop_roots():
         for meta_path in (root / "local-agent-mode-sessions").glob("*/*/local_*.json"):
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8", errors="ignore"))
+                meta = json_loads(meta_path.read_text(encoding="utf-8", errors="ignore"))
                 cli_id = meta["cliSessionId"]
                 cwd = meta["cwd"]
                 last_ms = meta["lastActivityAt"]
