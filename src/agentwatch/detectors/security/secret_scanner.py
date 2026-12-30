@@ -1665,7 +1665,7 @@ def _spans(
     before #357, where a password ended at its first quote and raw JSON text
     was matched like any other. Those hide some values by accident, such as a
     weak password followed by ``\\n`` and more text in a log line. Redaction
-    hides both, so it never hides less than it did; findings use today's only.
+    hides both; findings use today's only.
     """
     new: list[_Span] = []
     old: list[_Span] = []
@@ -1682,8 +1682,9 @@ def _spans(
         before = found
         if by_key:
             plain = (_first_quote_values(text) if label == "password_assignment"
-                     else (m.span("secret") for m in _KV_PLAIN_RE.finditer(text)))
-            before = [(s, e, label) for s, e in plain if not _is_false_positive(text[s:e], None)]
+                     else _KV_PLAIN_RE.finditer(text))
+            before = [(*_value_span(m, label), label) for m in plain
+                      if not _is_false_positive(_match_value(m))]
         # Skip only values that are exactly the placeholder (idempotent
         # re-runs). A value that merely contains it ("hunter-[REDACTED]!")
         # still gets fully redacted so no fragment of it is left behind.
@@ -1693,15 +1694,15 @@ def _spans(
     return new, old
 
 
-def _first_quote_values(text: str) -> Iterator[tuple[int, int]]:
-    """Password values as they were read before #357: up to the first quote,
+def _first_quote_values(text: str) -> Iterator[MatchLike]:
+    """Password matches as they were read before #357: up to the first quote,
     every apostrophe on the line a quote."""
     reader = _QuoteReader(text, words=False)
     pos = 0
     while (m := _PASSWORD_PLAIN_RE.search(text, pos)) is not None:
         quote = _password_quote(m)
         if password_value(m, reader, quote):
-            yield password_span(m)
+            yield m
             pos = m.end()
         else:
             pos = quote

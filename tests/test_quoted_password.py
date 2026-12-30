@@ -376,7 +376,8 @@ def _before_357(text, layer=0):
             else:
                 span = m.span("secret")
             value = text[slice(*span)]
-            if value != "[REDACTED]" and not secret_scanner._is_false_positive(value, None):
+            judged = m.group(0) if label == "password_assignment" else value
+            if value != "[REDACTED]" and not secret_scanner._is_false_positive(judged):
                 spans.append((*span, label, value))
     out = secret_scanner._hide(text, spans)[0]
     if layer == 0 and secret_scanner._json_skeleton(out) != secret_scanner._json_skeleton(text):
@@ -407,7 +408,9 @@ LOG_FORMS = [
     "{n}='{v}'", '{n}="{v}"', "{n}: '{v}'", '"{n}": "{v}",', '{{"{n}": "{v}", "u": 1}}',
     "f({n}='{v}', b=2)", "Here's {n}: \"{v}\"", "# don't use {n}='{v}'", "echo \"{n}='{v}'\"",
     "curl -d '{n}={v}' h", "bash -c \"{n}='{v}' run\"", "{n}={v}; run", 'read -p "{n}: " PW',
+    "$ echo '{n}: '\n{v}\nrole: {w}", "x='{n}=' {v}\nenv={w}'", '$ printf "{n}: "\n{v}\nuser={w}',
 ]
+STOCK_WORDS = ["admin", "root", "postgres", "test", "example", "changeme"]
 LOG_VALUES = [
     "hunter22", "letmeinplease", "CorrectHorse", "true", "none", "letmein,", "\\back99",
     "p@ss:word1", "aB3xyZ9k$mLq!", "Tr0ub'4dor zz9", 'my "good" pass9', "${DB}",
@@ -434,9 +437,13 @@ def test_nothing_hidden_before_357_is_left_in_a_log_string(depth):
             value = rng.choice(LOG_VALUES)
         name = rng.choice(["DB_PASSWORD", "password", "token", "api_key", "JWT_SECRET", "pwd"])
         lines = rng.choices(LOG_LINES, k=rng.randint(0, 2))
-        lines.append(rng.choice(LOG_FORMS).format(n=name, v=value))
-        lines += rng.choices(LOG_LINES, k=rng.randint(0, 3))
-        line = _wrap("\n".join(lines), depth)
+        lines.append(rng.choice(LOG_FORMS).format(
+            n=name, v=value, w=rng.choice([*STOCK_WORDS, "bob"])))
+        if rng.random() < 0.7:
+            lines += rng.choices(LOG_LINES, k=rng.randint(0, 3))
+        line = json.dumps({"content": "\n".join(lines)})
+        for _ in range(depth - 1):
+            line = json.dumps({"content": line})
         old, new = _before_357(line), _redact_line(line)[0]
         assert not _words(new) - _words(old), (line, old, new)
         assert secret_scanner._json_skeleton(new) == secret_scanner._json_skeleton(line)
@@ -456,6 +463,27 @@ def test_a_weak_password_within_a_log_line_is_hidden(text):
     clean, count = _redact_line(json.dumps(row))
     assert "hunter22" not in clean and count == 1
     assert json.loads(clean)["cwd"] == "/x"
+
+
+@pytest.mark.parametrize("args", [["scrub", "--in-place"], ["audit", "--all", "--redact"]],
+                         ids=["scrub", "audit"])
+def test_a_password_typed_after_a_prompt_is_hidden(sandbox, args):  # noqa: F811
+    """The old rules read from the prompt's closing quote to the end of the
+    text; a stock word there says nothing about the password before it."""
+    for old in sandbox.glob("*.jsonl"):
+        old.unlink()
+    log = _log(sandbox / "a.jsonl", VALUES[0])  # audit only rewrites a log with a finding
+    row = json.loads(log.read_text().splitlines()[1])
+    texts = [f.format(w=w) for w in STOCK_WORDS for f in (
+        "$ echo 'Password: '\nZq9w8r7tKp\nrole: {w}", "x='password=' Zq9w8r7tKp\nenv={w}'")]
+    with log.open("a") as out:
+        for text in texts:
+            row["message"]["content"][0]["content"] = text
+            out.write(json.dumps(row) + "\n")
+    os.utime(log, (log.stat().st_mtime - 3600,) * 2)
+    CliRunner().invoke(cli, args + ([str(log)] if args[0] == "scrub" else []))
+    clean = "\n".join(log.read_text().splitlines()[2:])
+    assert clean.count("[REDACTED]") == len(texts) and "Zq9w8r7tKp" not in clean
 
 
 def test_a_value_both_rules_find_counts_once_and_the_old_patterns_are_frozen():
