@@ -1899,6 +1899,8 @@ def _json_pieces(text: str) -> Iterator[tuple[bool, str]]:
             json.loads(s)
         except ValueError:
             return False
+        except RecursionError:  # nested too deeply: its strings are still read
+            return True
         return True
 
     if is_json(text):

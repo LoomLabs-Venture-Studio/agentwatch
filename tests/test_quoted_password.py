@@ -206,6 +206,33 @@ def test_scrub_and_audit(sandbox, args):  # noqa: F811
     assert [json.loads(x) for x in out.read_text().splitlines()] == rows
 
 
+# Over 1,000 levels is too deep for json on 3.11, 20,000 on every version.
+@pytest.mark.parametrize("depth", [1100, 20_000])
+@pytest.mark.parametrize("deep", [
+    lambda n: "[" * n + "]" * n, lambda n: '{"a":' * n + "1" + "}" * n,
+    lambda n: "[" * n, lambda n: "[" * n + "x",
+], ids=["array", "object", "cut", "not json"])
+@pytest.mark.parametrize("args", [["scrub", "--in-place"], ["audit", "--all", "--redact"]],
+                         ids=["scrub", "audit"])
+def test_deep_json_in_a_tool_result(sandbox, args, deep, depth):  # noqa: F811
+    for old in sandbox.glob("*.jsonl"):
+        old.unlink()
+    text = f"{deep(depth)}\nDB_PASSWORD=Hunter22xyz! then password=\"{VALUES[9]}\"\n"
+    log = _log(sandbox / "a.jsonl", VALUES[0])
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    for content in (text, deep(depth) + f' DB_PASSWORD="{VALUES[9]}"'):
+        rows[1]["message"]["content"][0]["content"] = content
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        os.utime(log, (log.stat().st_mtime - 3600,) * 2)
+        res = CliRunner().invoke(cli, args + ([str(log)] if args[0] == "scrub" else []))
+        assert isinstance(res.exception, (SystemExit, type(None))), res.exception
+        clean = json.loads(log.read_text().splitlines()[1])["message"]["content"][0]["content"]
+        assert clean.startswith(deep(depth))
+        assert "Hunter22" not in clean and not _left(clean, VALUES[9])
+        for made in sandbox.glob("*.bak*"):
+            made.unlink()
+
+
 @pytest.mark.parametrize("text", [
     "x['password'] = '\"+password+\"'", "\"password='\" + password + \"'\"",
     '<input name="password" value="hello world">', 'password="abc", user="defghijk"',
