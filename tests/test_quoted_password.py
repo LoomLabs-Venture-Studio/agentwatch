@@ -9,8 +9,10 @@ import random
 import re
 import shlex
 import string
+from collections import Counter
 
 import pytest
+import regex_frozen as frozen
 from click.testing import CliRunner
 from regex_sizes import best_cpu
 from test_visual import sandbox  # noqa: F401 -- fixture
@@ -241,11 +243,12 @@ DUMP_LINES = [
 
 @pytest.mark.parametrize("line, value", DUMP_LINES)
 def test_a_weak_password_in_a_dump_inside_a_log_is_hidden(line, value):
-    """`cat .env` in a tool result: only the value goes, the next line stays."""
-    for text in (f"DB_USER=app\n{line}\nDB_HOST=db1", line):
+    """`cat .env` in a tool result. What follows can go too (_before_357)."""
+    for text in (f"DB_USER=app\n{line}\nDB_HOST=db1", f"DB_USER=app\n{line}\n"):
         for depth in (1, 2):
-            clean = _unwrap(_redact_line(_wrap(text, depth))[0], depth)
-            assert clean == text.replace(value, "[REDACTED]")
+            clean = _unwrap(_redact_line(_wrap(text, depth))[0], 1)
+            assert value not in clean
+            assert "DB_USER=app" in clean and "[REDACTED]" in clean
 
 
 @pytest.mark.parametrize("line", [
@@ -325,8 +328,122 @@ def test_hostile_dump_lines_are_linear():
         "password: " + "a**" * (n // 3), "password: a" + "," * n, "password: true" + " " * n + "x",
     ):
         text = f"{line}\n" * 125
-        assert best_cpu(lambda text=text: secret_scanner._redact_dump_lines(text, []), 5.0) < 5.0, \
+        assert best_cpu(lambda text=text: secret_scanner._dump_spans(text), 5.0) < 5.0, \
             line[:20]
+
+
+def _before_357(text, layer=0):
+    """What `scrub` made of a JSON log line before #357, by its two password
+    patterns alone: the raw line, then each string decoded, at every depth."""
+    spans = []
+    for pattern, label in OLD_PATTERNS:
+        reader, pos = secret_scanner._QuoteReader(text, words=False), 0
+        while (m := pattern.search(text, pos)) is not None:
+            pos = m.end()
+            if label == "password_assignment":
+                start = max(text.rfind(q, m.start(), m.end() - 1) for q in "'\"") + 1
+                span = (start, m.end() - 1)
+                if not secret_scanner.password_value(m, reader, start - 1):
+                    pos = start - 1
+                    continue
+            else:
+                span = m.span("secret")
+            value = text[slice(*span)]
+            if value != "[REDACTED]" and not secret_scanner._is_false_positive(value, None):
+                spans.append((*span, label, value))
+    out = secret_scanner._hide(text, spans)[0]
+    if layer == 0 and secret_scanner._json_skeleton(out) != secret_scanner._json_skeleton(text):
+        out = text
+
+    def decoded(m):
+        if m.group(1):
+            return m.group(0)
+        try:
+            value = json.loads(m.group(0))
+        except ValueError:
+            return m.group(0)
+        clean = _before_357(value, layer + 1)
+        return m.group(0) if clean == value else json.dumps(clean)
+
+    if layer == 0 or "\\" in out:
+        out = re.sub(r'"(?:[^"\\]|\\.)*+(?:"(\s*:)?|\\?\Z)', decoded, out)
+    return out
+
+
+OLD_PATTERNS = [(re.compile(p, f), label) for p, f, label in frozen.SECRET_PATTERNS
+                if label in ("password_assignment", "key_value_secret")]
+LOG_FORMS = [
+    "{n}={v}", "{n}: {v}", "{n}:{v}", "{n} = {v}", "export A=1 {n}={v}", "ENV A=1 {n}={v}",
+    "Environment={n}={v}", "> {n}={v}", "* {n}: {v}", "web_1  | {n}={v}", "   3\t{n}={v}",
+    "2026-01-01T00:00:00Z app {n}={v}", "$ docker run -e A=1 -e {n}={v}", "run --{n}={v} db",
+    "The staging {n}: {v}", "jdbc:mysql://h/db?user=u&{n}={v}", "https://h/x?{n}={v}&b=2",
+    "{n}='{v}'", '{n}="{v}"', "{n}: '{v}'", '"{n}": "{v}",', '{{"{n}": "{v}", "u": 1}}',
+    "f({n}='{v}', b=2)", "Here's {n}: \"{v}\"", "# don't use {n}='{v}'", "echo \"{n}='{v}'\"",
+    "curl -d '{n}={v}' h", "bash -c \"{n}='{v}' run\"", "{n}={v}; run", 'read -p "{n}: " PW',
+]
+LOG_VALUES = [
+    "hunter22", "letmeinplease", "CorrectHorse", "true", "none", "letmein,", "\\back99",
+    "p@ss:word1", "aB3xyZ9k$mLq!", "Tr0ub'4dor zz9", 'my "good" pass9', "${DB}",
+    "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+]
+LOG_LINES = ["", "ok", "A=1", "DB_HOST=db1", "Log in at db1", "it's fine", 'say "hi"', "x: y",
+             '{"a": 1}', '{"token": "abc12345x", "b": 2}']
+
+
+def _words(text):
+    return Counter(re.findall(r"\w+", text.replace("[REDACTED]", " ")))
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_nothing_hidden_before_357_is_left_in_a_log_string(depth):
+    """Dumps, commands, prose, URLs and compose logs in a JSON log line: every
+    word the old rules hid is hidden, and the line stays valid JSON."""
+    rng = random.Random(depth)
+    hidden = 0
+    for _ in range(4000):
+        chars = string.ascii_letters + string.digits + "!@#$%'\"\\ &=:,"
+        value = "".join(rng.choices(chars, k=rng.randint(4, 20)))
+        if rng.random() < 0.6:
+            value = rng.choice(LOG_VALUES)
+        name = rng.choice(["DB_PASSWORD", "password", "token", "api_key", "JWT_SECRET", "pwd"])
+        lines = rng.choices(LOG_LINES, k=rng.randint(0, 2))
+        lines.append(rng.choice(LOG_FORMS).format(n=name, v=value))
+        lines += rng.choices(LOG_LINES, k=rng.randint(0, 3))
+        line = _wrap("\n".join(lines), depth)
+        old, new = _before_357(line), _redact_line(line)[0]
+        assert not _words(new) - _words(old), (line, old, new)
+        assert secret_scanner._json_skeleton(new) == secret_scanner._json_skeleton(line)
+        hidden += old != line
+    assert hidden > 1500
+
+
+@pytest.mark.parametrize("text", [
+    "2026-01-01T00:00:00Z app DB_PASSWORD=hunter22\nnext",
+    "$ docker run -e A=1 -e DB_PASSWORD=hunter22\nok",
+    "web_1  | DB_PASSWORD=hunter22\nweb_1  | PORT=1",
+    "The staging password: hunter22\nLog in at db1",
+    "jdbc:mysql://h/db?user=u&password=hunter22\nok",
+])
+def test_a_weak_password_within_a_log_line_is_hidden(text):
+    row = {"content": text, "cwd": "/x"}
+    clean, count = _redact_line(json.dumps(row))
+    assert "hunter22" not in clean and count == 1
+    assert json.loads(clean)["cwd"] == "/x"
+
+
+def test_a_value_both_rules_find_counts_once_and_the_old_patterns_are_frozen():
+    line = json.dumps({"content": f'x password="{VALUES[9]}" y\nDB_PASSWORD=Hunter22xyz!\n'})
+    assert _redact_line(line)[1] == 2
+    assert _redact_line(_redact_line(line)[0]) == (_redact_line(line)[0], 0)
+    assert {p.pattern for p, _ in OLD_PATTERNS} == {
+        secret_scanner._PASSWORD_PLAIN, secret_scanner._KV_PLAIN}
+
+
+def test_a_raw_match_over_two_strings_is_dropped_but_the_decoded_one_is_not():
+    """A match that would break the JSON (a URL that runs on) is refused."""
+    row = {"a": "postgres://u:Sup3rPw99x", "b": "q@h/db", "c": 'z DB_PASSWORD="Tr0ub\'4dor zz9"'}
+    clean = _redact_line(json.dumps(row, separators=(",", ":")))[0]
+    assert json.loads(clean) == {**row, "c": 'z DB_PASSWORD="[REDACTED]"'}
 
 
 def test_a_plain_value_keeps_its_span():

@@ -161,15 +161,17 @@ numbers refer to the GitHub repository.
   reported by `audit`, `security-scan` and the live scanner like a plain one. Before,
   `scrub` could say `Hid 0 value(s)` and leave it in the "clean" copy. The same goes for
   escaped quotes in `client_secret`, `token` and `api_key` values in double quotes, and for
-  alert and message text. An apostrophe earlier on the line (`Here's`, `/home/o'brien`) no longer
-  counts as an open quote. Not covered: a value whose closing quote is missing (cut text);
-  code inside another quoted string, where a value still ends at the first bare quote; and
-  `client_secret`, `token` and `api_key` values that hold an apostrophe or a space (#357).
-- `scrub` and `audit --redact` judge the text inside a JSON string once it is decoded, so
-  they no longer cut code after `password=` or `token =` up to the next quote. In such text
-  (`cat .env` in a log) a line that is only a name and its value has the value hidden however
-  weak it is (`DB_PASSWORD=hunter22`), and the next line stays. This adds no findings to
-  `audit` or `security-scan`.
+  alert and message text. An apostrophe inside a word (`Here's`, `/home/o'brien`) no longer counts as
+  an open quote; one at a word's edge (`users'`, `5'`) still does. Not covered: a value whose
+  closing quote is missing (cut text); code inside another quoted string, where a value still
+  ends at the first bare quote; and `client_secret`, `token` and `api_key` values that hold
+  an apostrophe or a space (#357).
+- `scrub` and `audit --redact` also hide a weak password on a line of its own inside a log
+  (`cat .env`, a YAML dump: `DB_PASSWORD=hunter22`), whatever its strength. This adds no
+  findings to `audit` or `security-scan`. What they hid in a log line before is still
+  hidden, so text right after a password (the next line of a dump, code after `token =`)
+  can still be cut with it. Not covered: a weak value under a name that does not end in
+  password, pwd, secret, token or api key (`ENCRYPTION_KEY`, `SMTP_PASS`).
 - **Commands Codex ran through its `exec_command` tool were not scanned.** Codex sends
   them as `cmd`; agentwatch read `command`, so a session that ran `sudo rm -rf /etc` was
   reported secure. Also scanned now: text typed into a running shell (`write_stdin`),
