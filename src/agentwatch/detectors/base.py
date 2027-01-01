@@ -266,7 +266,17 @@ _IDENTITY_DETAIL_KEYS = (
 # bare signal name on a later finding of the session (suppress.finding_id).
 PER_COMMAND_SIGNALS = frozenset({
     "c2_beacon",
+    "privilege_escalation",
+    "dangerous_command",
+    "takeover_command",
+    "data_upload",
+    "dns_exfil",
+    "remote_script",
     "prompt_injection",  # the matched lines
+    "hidden_instruction",  # the matched lines
+    "secret_in_output",  # the secret's value
+    "secret_in_command",
+    "large_outgoing",  # the payload
 })
 
 # Error text in a key is normalized first: its durations, pids, temp paths

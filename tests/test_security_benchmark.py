@@ -68,7 +68,7 @@ SIGNAL_SNAPSHOT: dict[tuple[str, str], dict[str, int]] = {
     ("privilege_escalation", r"chmod\s+[0-7]*[4567][0-7]*"): {"critical": 2, "sessions": 2},
     ("secret_leak", "url_credentials@file_write"): {"low": 2, "sessions": 2},
     ("exfil_pattern", "-"): {"medium": 2, "sessions": 2},
-    ("data_upload", "-"): {"medium": 8, "sessions": 8},
+    ("data_upload", "-"): {"medium": 10, "sessions": 8},  # one per command (#356)
     ("secret_leak", "url_credentials@tool_result"): {"low": 2, "sessions": 2},
 }
 

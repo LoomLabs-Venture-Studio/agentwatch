@@ -224,7 +224,9 @@ How far a suppression goes:
   for most commands, 100 for privilege checks, 200 for system-folder paths)
   or holds a hidden secret, when the id is just the signal (for example
   `prompt_injection`, `mass_delete`), or when the finding isn't tied to one
-  step (for example `undeclared_egress`, `exfil_pattern`).
+  step (for example `undeclared_egress`, `exfil_pattern`). Where the id is just
+  the signal, it covers the first match of a session; each further, different
+  match has an id of its own and still counts.
 
 The output says why (`Floor: at risk (...)`). Many checks report only the
 first match they see, so a suppressed command, host, file or skill could

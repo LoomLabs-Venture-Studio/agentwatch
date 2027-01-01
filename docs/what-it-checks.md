@@ -218,7 +218,9 @@ the session secure. The same floor applies when an id may name more than one
 finding: the command or path was cut at the check's limit (80 characters for
 most commands, 100 for privilege checks, 200 for system-folder paths) or holds
 a hidden secret, the id is just the signal, or the finding isn't tied to one
-step. The output prints `Floor: at risk (...)` with the reason. Because many
+step. An id that is just the signal (`prompt_injection`, `hidden_instruction`)
+covers the first match of a session; each further, different match has an id of
+its own and still counts. The output prints `Floor: at risk (...)` with the reason. Because many
 checks report only the first match they see, AgentWatch re-checks the session
 without each suppressed command, host, file or skill, so a different one of
 the same kind is still reported and counts; a suppression is only fully

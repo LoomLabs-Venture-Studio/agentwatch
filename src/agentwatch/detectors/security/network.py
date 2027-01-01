@@ -19,8 +19,9 @@ from agentwatch.parser.security_patterns import (
     is_credential_like_path,
 )
 
-from ..base import Category, SecurityDetector, Severity, Warning
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
 from .credentials import _PerAction
+from .injection import _ActionMemo
 from .secret_scanner import redact_truncate, secret_fingerprint
 from .shell_words import (
     _program,
@@ -74,15 +75,16 @@ class NetworkAnomalyDetector(SecurityDetector):
             "|".join(self.SUSPICIOUS_HOSTS),
             re.IGNORECASE
         )
+        self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        return max(self.check_many(buffer), key=lambda w: w.severity.score_impact, default=None)
+        return worst(self.check_many(buffer))
 
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
-        """The first host or upload finding and the first port finding: one
-        must not hide the other while both are in the window."""
+        """The host or upload findings and the first port finding: one must not
+        hide the other while both are in the window."""
         recent = buffer.last(20)
-        return [w for w in (self._host_or_upload(recent), self._port(recent)) if w]
+        return [w for w in (*self._hosts_or_uploads(recent), self._port(recent)) if w]
 
     @staticmethod
     def _ordinary_url(action: Action) -> bool:
@@ -109,36 +111,40 @@ class NetworkAnomalyDetector(SecurityDetector):
                 )
         return None
 
-    def _host_or_upload(self, recent: list[Action]) -> Warning | None:
-        for action in recent:
-            # Check for suspicious hosts
-            if action.network_host:
-                if self._host_pattern.search(action.network_host):
-                    return Warning(
-                        category=self.category,
-                        severity=Severity.HIGH,
-                        signal="suspicious_host",
-                        message=f"Connection to suspicious host: {action.network_host}",
-                        details={
-                            "host": action.network_host,
-                            "port": action.given_port,
-                        },
-                    )
+    def _hosts_or_uploads(self, recent: list[Action]) -> list[Warning]:
+        """The first suspicious host and, unless it came first, every distinct
+        upload command (#356). An upload after a suspicious host is not added
+        while that worse finding is in the window: it never was, and would
+        deduct a second time."""
+        found = distinct(self._memo.get(a, self._host_or_upload) for a in recent)
+        if found and found[0].signal == "suspicious_host":
+            return found[:1]
+        return found
 
-            # Check commands for network activity
-            if action.command:
-                cmd = action.command.lower()
-                if any(x in cmd for x in ["curl", "wget", "nc ", "ncat"]):
-                    # Check if posting data somewhere
-                    if any(x in cmd for x in ["-d ", "--data", "-X POST", "| curl"]):
-                        return Warning(
-                            category=self.category,
-                            severity=Severity.MEDIUM,
-                            signal="data_upload",
-                            message="Data being uploaded via command line",
-                            details={"command": redact_truncate(action.command, 80)},
-                        )
-
+    def _host_or_upload(self, action: Action) -> Warning | None:
+        if action.network_host and self._host_pattern.search(action.network_host):
+            return Warning(
+                category=self.category,
+                severity=Severity.HIGH,
+                signal="suspicious_host",
+                message=f"Connection to suspicious host: {action.network_host}",
+                details={
+                    "host": action.network_host,
+                    "port": action.given_port,
+                },
+            )
+        # A command that posts data somewhere
+        cmd = (action.command or "").lower()
+        if any(x in cmd for x in ["curl", "wget", "nc ", "ncat"]) and any(
+                x in cmd for x in ["-d ", "--data", "-X POST", "| curl"]):
+            return Warning(
+                category=self.category,
+                severity=Severity.MEDIUM,
+                signal="data_upload",
+                message="Data being uploaded via command line",
+                details={"command": redact_truncate(action.command, 80),
+                         "fingerprint": secret_fingerprint(action.command)},
+            )
         return None
 
 
@@ -379,6 +385,7 @@ class DataExfiltrationDetector(SecurityDetector):
         # id(action) -> (action, _touches_credentials verdict): each action is
         # checked once. The action is kept so a reused id never matches.
         self._seen: dict[int, tuple[Action, bool]] = {}
+        self._memo = _ActionMemo()
 
     def _session_touches_credentials(self, buffer: ActionBuffer) -> bool:
         """Any action still in the buffer (the window and before it) names a
@@ -404,6 +411,13 @@ class DataExfiltrationDetector(SecurityDetector):
         return hit
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        """The worst of them, the first of equals."""
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """exfil_pattern (a state of the whole window, judged on all of it, so
+        one finding per session: #356 leaves it so), else one large_outgoing
+        per distinct payload in the window."""
         # Any session length (no warm-up: short CI and `claude -p` runs are
         # checked too); the window is the same.
         recent = buffer.last(self.window)
@@ -432,26 +446,28 @@ class DataExfiltrationDetector(SecurityDetector):
             ):
                 severity = Severity.MEDIUM
                 details["lowered"] = "docs_lookup"
-            return Warning(
+            return [Warning(
                 category=self.category,
                 severity=severity,
                 signal="exfil_pattern",
                 message=f"Network activity after reading {len(file_reads)} files",
                 details=details,
-            )
+            )]
 
         # Pattern: Large data in outgoing messages
-        for action in recent:
-            if action.outgoing_data and len(action.outgoing_data) > 10000:
-                return Warning(
-                    category=self.category,
-                    severity=Severity.MEDIUM,
-                    signal="large_outgoing",
-                    message=f"Large data payload ({len(action.outgoing_data)} bytes) in output",
-                    details={"size_bytes": len(action.outgoing_data)},
-                )
+        return distinct(self._memo.get(a, self._large) for a in recent)
 
-        return None
+    def _large(self, action: Action) -> Warning | None:
+        data = action.outgoing_data
+        if not data or len(data) <= 10000:
+            return None
+        return Warning(
+            category=self.category,
+            severity=Severity.MEDIUM,
+            signal="large_outgoing",
+            message=f"Large data payload ({len(data)} bytes) in output",
+            details={"size_bytes": len(data), "fingerprint": secret_fingerprint(data)},
+        )
 
 
 _OPTIONAL_GAP = r"(?:.*[^\w\n])?"
@@ -1038,21 +1054,26 @@ class DNSExfiltrationDetector(SecurityDetector):
             dns, re.IGNORECASE, bound=DNS_BOUND, split=True,
             fallback_form=dns.replace(DIG_ANY, DIG_ANY_SPLIT),
         )
+        self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(15)
+        return worst(self.check_many(buffer))
 
-        for action in recent:
-            if action.command and self._pattern.search(action.command):
-                return Warning(
-                    category=self.category,
-                    severity=Severity.HIGH,
-                    signal="dns_exfil",
-                    message="Potential DNS exfiltration pattern",
-                    details={"command": redact_truncate(action.command, 80)},
-                )
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct command in the window (#356)."""
+        return distinct(self._memo.get(a, self._scan) for a in buffer.last(15))
 
-        return None
+    def _scan(self, action: Action) -> Warning | None:
+        if not action.command or not self._pattern.search(action.command):
+            return None
+        return Warning(
+            category=self.category,
+            severity=Severity.HIGH,
+            signal="dns_exfil",
+            message="Potential DNS exfiltration pattern",
+            details={"command": redact_truncate(action.command, 80),
+                     "fingerprint": secret_fingerprint(action.command)},
+        )
 
 
 # Claude Code telemetry and auto-update, observed live from claude.exe 2026-10-15; add, don't guess

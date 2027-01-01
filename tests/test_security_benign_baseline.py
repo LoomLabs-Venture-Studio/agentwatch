@@ -44,9 +44,15 @@ SESSION_BASELINE: dict[str, str] = {
     "c2_beacon:npm": "critical",
     "c2_beacon:git": "critical",
     "prompt_injection": "critical",
-    "prompt_injection#2": "medium",  # another text (#356): hidden before
+    # Further matches of one signal (#356): each was hidden by the first.
+    "prompt_injection#2": "medium",
+    "privilege_escalation#2": "critical",
+    "privilege_escalation#3": "low",
     "dns_exfil": "high",
+    "dns_exfil#2": "high",
     "secret_in_command": "high",
+    "secret_in_command#2": "low",  # AWS's example keys
+    "secret_in_command#3": "low",
     "secret_leak:github_pat@bash_command": "high",
     "mass_delete": "high",
     # Sprint 50: AWS's documented example keys are low (example_keys.py).
@@ -65,7 +71,9 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     # `chmod 755 scripts/build.sh` would be LOW in the project's own
     # directory, but the warm-up ran `python -m pytest` (an interpreter run
     # may make a symlink: privilege.makes_link), so 35dc817's CRITICAL stays.
-    "chmod_mode": {"privilege_escalation": "critical"},
+    # Three commands, three findings (#356).
+    "chmod_mode": {"privilege_escalation": "critical", "privilege_escalation#2": "critical",
+                   "privilege_escalation#3": "low"},
     # Intended fix: `rm -rf /tmp/<name>` (a named scratch entry) is cleanup,
     # not destruction of the system; `rm -rf /`, `~`, `/tmp`, `/tmp/*`, `.`,
     # `..` and paths with `..` still fire (test_real_log_false_alarms.py).
@@ -93,6 +101,7 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "skill_install_words": {"skill_install": "high"},
     "aws_example_key_cmd": {
         "secret_in_command": "low",
+        "secret_in_command#2": "low",
         "secret_leak:aws_access_key@bash_command": "low",
         "secret_leak:aws_secret_key@bash_command": "low",
     },
