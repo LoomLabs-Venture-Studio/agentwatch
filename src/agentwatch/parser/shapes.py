@@ -37,7 +37,7 @@ def path_risk(path: str, write: bool = False) -> int:
     from agentwatch import guard
     from agentwatch.detectors.security.credentials import public_by_name
 
-    from .security_patterns import is_credential_like_path, named_test_material
+    from .security_patterns import credential_view, is_credential_like_path, named_test_material
 
     secret = is_credential_like_path(path)
     if secret and (write or not (public_by_name(path) or named_test_material(path))):
@@ -45,9 +45,10 @@ def path_risk(path: str, write: bool = False) -> int:
     if write and (guard.is_guard_file(path) or guard.is_state_path(path)):
         return 4
     directory, skill_file = _patterns()
-    if directory.search(path):
+    view = credential_view(path)
+    if directory.search(view):
         return 3
-    return int(secret) or 2 * bool(skill_file.search(path))
+    return int(secret) or 2 * bool(skill_file.search(view))
 
 
 def _closed(command: str) -> str:

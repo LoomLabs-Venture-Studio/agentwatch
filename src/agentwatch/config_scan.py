@@ -54,8 +54,8 @@ from agentwatch.detectors.security.secret_scanner import (
     _mask_match_value,
     one_line,
 )
-from agentwatch.detectors.security.shell_words import credential_view, windows_path
-from agentwatch.parser.security_patterns import is_sensitive_path
+from agentwatch.detectors.security.shell_words import windows_path
+from agentwatch.parser.security_patterns import credential_view, is_sensitive_path
 
 SCHEMA = 1
 MAX_BYTES = 2 * 1024 * 1024

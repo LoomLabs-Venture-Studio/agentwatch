@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
+from agentwatch.parser.security_patterns import credential_view
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from .secret_scanner import redact_truncate
@@ -94,7 +95,7 @@ class MaliciousSkillDetector(SecurityDetector):
                 )
 
             # Check for skill accessing sensitive files
-            if action.file_path and self._file_pattern.search(action.file_path):
+            if action.file_path and self._file_pattern.search(credential_view(action.file_path)):
                 return Warning(
                     category=self.category,
                     severity=Severity.HIGH,

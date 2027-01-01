@@ -15,6 +15,7 @@ from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import (
     before_in_session,
+    credential_view,
     first_in_session,
     is_credential_like_path,
 )
@@ -197,6 +198,7 @@ def _is_credential_text(text: str) -> bool:
     _DOCS_TOKEN_MAX counts as a hit (no regex)."""
     if len(text) > _DOCS_TOKEN_MAX:
         return True
+    text = credential_view(text)
     norm = _norm_path(text)
     if _is_docs_credential_file(norm):
         return True
