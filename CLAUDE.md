@@ -940,9 +940,8 @@ src/agentwatch/
                        iex via the guard's pipe_shell verdict, plus decoded
                        text run by a shell or interpreter (_DECODERS). `tr`
                        is never a decoder, xargs never a runner (gaps:
-                       #328). skill_install: a regex, dropped only
-                       when every match is in a quoted heredoc written to a
-                       relative document (#326)
+                       #328). skill_install: a regex on the whole command,
+                       heredoc bodies included (#326)
       privilege.py       privilege_escalation: critical, except chmod to an
                        owner-only mode outside system paths, or an ordinary
                        mode on the project's own files (needs Action.cwd and
@@ -1213,8 +1212,6 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   paths only; 8.3 short names are missed; `.env:Zone.Identifier` counts as
   `.env`. (Shell reads of Windows credential paths are caught.)
 - #325: timestamps with a non-UTC offset lose it without conversion.
-- #326: `skill_install` misses install text a heredoc writes to a document
-  that a later command runs.
 - #327: a live finding that gets worse is not re-exported, so the SIEM log
   keeps the lower severity.
 - #328: decode-and-run misses `base64 -d x | \<newline>python3` and a decoder
@@ -1223,9 +1220,15 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   alone; download + `chmod` + run is not a `remote_script`.
 - #334: a localhost poll with a `gh pr` call in the same command is still a
   critical `c2_beacon` (compromised).
-- #335: `indirect_injection` fires on ordinary docs ("you should see ...")
-  and is blind on Claude Code reads (it looks at `raw`, the result is in
-  `incoming_message`). Fixing only the blindness spreads the false alarm.
+- #335 (open in part): `indirect_injection` depends on the agent. OpenCode, Kilo,
+  Gemini, agy and Copilot CLI (`raw` content/output, always read): any
+  instruction phrase is MEDIUM, ordinary docs too; only a text that is nothing
+  but "You should see ..." is LOW. Claude Code, Codex and Cline
+  (`incoming_message`, newly read): MEDIUM only for text addressed to the agent
+  or on an AGENT_RISK list, else LOW, so secure alone, attacks worded like docs
+  ("You need to run npx evil-pkg") included. Most lists read only the
+  instruction and the three sentences after it. Claude Code results are read to
+  2,000 characters; Bash and search output is not read.
 - #338: `stats --all`/`--blocks` and `audit --all` crash on a line nested too
   deeply; Cline, OpenCode/Kilo and Cursor stores on some malformed values.
   Plural `paths` in MCP calls is not checked, and a field holding two risky

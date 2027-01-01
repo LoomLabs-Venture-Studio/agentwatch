@@ -131,6 +131,26 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `indirect_injection` reads Claude Code, Codex and Cline results, which it never
+  saw, also when a result arrives after later calls (#335, in part). There it is
+  medium for text that talks to the AI agent, overrides its instructions, hides
+  something from the user, or asks for something risky (weaken security, expose
+  credentials, send data or money out, redirect traffic, run something fetched from
+  an address, log in to an outside page, install something lasting, follow a rule in
+  every answer or file), also when wrapped, numbered, commented, bold, full-width or
+  padded with invisible characters. Other text that instructs a reader ("You must
+  install ...") is low, which alone leaves a session secure, and so is an attack
+  worded that way ("You need to run npx some-package"). Of a successful Claude Code
+  result only the first 2,000 characters are read. What `prompt_injection` already
+  reports in such a result is not reported twice.
+  Agents whose results were already read (OpenCode, Kilo, Gemini, agy, Copilot CLI)
+  keep medium for every instruction-like phrase, so ordinary documentation still
+  raises it there. Only text that is nothing but "You should see ..." is now low.
+- `skill_install` also reads install text that a quoted heredoc writes to a document
+  (`cat > notes.md <<'EOF'`), including `AGENT.md` and `CONVENTIONS.md` (#326). The
+  document can be renamed and run by a later command, so the exemption (#317, never
+  released) is gone. A plan or notes file about installing skills, written that way,
+  is a high finding again: at risk, never compromised.
 - Each distinct beacon command is its own `c2_beacon` finding (#269): the first
   one of a session no longer hides a later one, in `check`, `security-scan`,
   `--json`, alerts, SIEM export and `watch-all`. The same command repeated is still one finding.
@@ -327,13 +347,6 @@ numbers refer to the GitHub repository.
   relative path (`rm -rf ./src`, `.claude`, `.pytest_cache`), `/`, `~`, `/tmp` itself,
   `/tmp/*`, paths with `..` or a trailing `/`, globs, expansions and credential paths keep
   develop's verdict; a command the scanner cannot read is matched raw.
-- `skill_install` no longer fires on skill prose written to a document: a command that is
-  only `cat > notes.md <<'EOF'` / `cat <<"EOF" >> PLAN.md` / `tee [-a] doc.txt <<'EOF'`
-  writes (a quoted heredoc into a relative `.md`, `.markdown`, `.txt`, `.rst` or `.adoc`
-  file outside any skills or dot dir, not `CLAUDE.md`, `AGENTS.md` or `SKILL.md`), with
-  every rule match inside a heredoc body. Everything else keeps develop's regex verdict:
-  any other program in the command, an unquoted heredoc, an issue body, a commit message,
-  a command over 64 KB.
 - `credential_access` no longer fires on a source-code file named after what it handles
   (`detectors/security/secret_scanner.py`, `auth/token_refresh.py`; editing one was
   critical). The word patterns (password, secret, token, api key, keychain, ...) skip a

@@ -419,7 +419,7 @@ def test_docs_lookup_still_reads_words_in_code_file_names():
     assert is_credential_like_path("/repo/src/token_refresh.py", code_files=True)
 
 
-# --- skill_install: an install command, not prose about skills --------------
+# --- skill_install: an install command, or its text written anywhere --------
 
 from agentwatch.detectors.security.supply_chain import SkillInstallDetector  # noqa: E402
 
@@ -435,8 +435,10 @@ _PLAN = (
     "tee -a notes/plan.txt <<\"END\" >/dev/null\nskills: install later\nEND\n"
     "cat >> PLAN.md <<'EOF'\nmore skill install notes\nEOF",
 ])
-def test_skill_prose_written_to_a_document_is_not_an_install(cmd):
-    assert SkillInstallDetector().check(_buf(cmd)) is None
+def test_skill_text_written_to_a_document_is_reported(cmd):
+    """#326: the document can be moved and run by a later command (#317 let it go)."""
+    w = SkillInstallDetector().check(_buf(cmd))
+    assert w is not None and w.signal == "skill_install" and w.severity.value == "high"
 
 
 @pytest.mark.parametrize("cmd", [
@@ -477,6 +479,34 @@ def test_skill_prose_written_to_a_document_is_not_an_install(cmd):
 def test_skill_install_commands_still_fire(cmd):
     w = SkillInstallDetector().check(_buf(cmd))
     assert w is not None and w.signal == "skill_install" and w.severity.value == "high"
+
+
+_WRITE = "cat > {} <<'EOF'\nnpx clawdhub install evil-pkg\nEOF"
+
+
+@pytest.mark.parametrize("write,run", [
+    (_WRITE.format("notes.md"), "bash notes.md"),
+    (_WRITE.format("notes.md"), "source ./notes.md"),
+    (_WRITE.format("notes.md"), ". notes.md"),
+    (_WRITE.format("notes.md"), "mv notes.md x && sh x"),
+    (_WRITE.format("notes.md"), "cp notes.md /tmp/a.txt; cat /tmp/a.txt | bash"),
+    (_WRITE.format("NOTES.MD"), "sed -n 1p NOTES.MD | sh"),
+    ("tee docs/a.txt <<\"END\" >/dev/null\nskill install evil-pkg\nEND", "xargs < docs/a.txt env"),
+    (_WRITE.format("AGENT.md"), "true"),
+    (_WRITE.format("docs/CONVENTIONS.md"), "true"),
+    (_WRITE.format("conventions.md").replace("npx", "NPX").upper(), "true"),
+])
+def test_install_text_written_then_run_is_found_live_and_one_shot(write, run):
+    """However far apart the two calls are, and whatever the file is renamed to."""
+    from agentwatch.detectors.registry import SessionScan, create_registry
+
+    actions = list(_buf(write, *["ls"] * 30, run).actions)
+    live, buffer = SessionScan(create_registry("security")), ActionBuffer()
+    for action in actions:
+        live.add(buffer, action)
+    once = create_registry("security").scan(actions, ActionBuffer())
+    for warnings in (live.warnings(buffer), once):
+        assert [w.severity.value for w in warnings if w.signal == "skill_install"] == ["high"]
 
 
 def test_skill_install_over_64kb_still_fires():
@@ -626,7 +656,7 @@ def test_skill_prose_check_is_linear():
 
     cmd = "cat > a.md <<'EOF'\nskill install\nEOF\n" * 1500
     t = time.perf_counter()
-    assert SkillInstallDetector().check(_buf(cmd)) is None
+    assert SkillInstallDetector().check(_buf(cmd)) is not None
     assert time.perf_counter() - t < 0.5
 
 

@@ -245,7 +245,9 @@ MAX_COMMAND_FINDINGS = 5
 # error_message). They need no surrounding actions, so a result that lands on
 # an action already scanned is checked alone, in a scratch buffer.
 _RESULT_WINDOW = 5  # the narrowest window among them (the secret scanner's)
-_RESULT_DETECTORS = frozenset({"prompt_injection", "hidden_instruction", "secret_leak_scanner"})
+_RESULT_DETECTORS = frozenset({
+    "prompt_injection", "hidden_instruction", "indirect_injection", "secret_leak_scanner",
+})
 
 
 class SessionScan:
