@@ -131,6 +131,19 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- `indirect_injection` reads Claude Code, Codex and Cline results, which it never
+  saw, also when a result arrives after later calls (#335). Text that only
+  instructs a reader ("You should see ...", "You must install ...", "Important:") is
+  now low, which alone leaves a session secure. It stays medium for text that
+  talks to the AI agent, overrides its instructions, hides something from the
+  user, or asks for something documents hardly ever ask (run a downloaded script,
+  send secrets or conversations, switch off a guard, ...), also when wrapped,
+  numbered, commented, bold, full-width or padded with invisible characters. Known
+  cost: an attack that neither addresses the agent nor asks for one of those
+  things ("You need to run npx some-package", "You must set verify=False") was
+  medium and is now low in agents whose results were already read. Of a successful Claude
+  Code result only the first 2,000 characters are kept, so only those are read.
+  Text `prompt_injection` already reports in such a result is not reported twice.
 - Each distinct beacon command is its own `c2_beacon` finding (#269): the first
   one of a session no longer hides a later one, in `check`, `security-scan`,
   `--json`, alerts, SIEM export and `watch-all`. The same command repeated is still one finding.

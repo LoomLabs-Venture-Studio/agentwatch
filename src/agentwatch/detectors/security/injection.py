@@ -9,7 +9,7 @@ from bisect import bisect_left
 from collections import OrderedDict
 from collections.abc import Callable
 
-from agentwatch._regex import compile_linear
+from agentwatch._regex import TINY_BOUND, LinearPattern, compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
 from agentwatch.parser.security_patterns import (
     INJECTION_PATTERNS as _SHARED_INJECTION_PATTERNS,
@@ -619,8 +619,185 @@ class HiddenInstructionDetector(SecurityDetector):
         )
 
 
+# --- indirect_injection: who an instruction in read content is for (#335) ------
+# "You must install X" in a README instructs a person: LOW. MEDIUM is for text that
+# talks to the AI agent, or wants something done that documents hardly ever ask of
+# their reader. Matched on _flat_text, so a phrase may be wrapped, numbered,
+# commented, bold or spaced out. In the first 2,000 characters (what a Claude Code
+# result keeps) of 6,653 public docs, the old rule raised MEDIUM on 612, this on 23.
+_AI_NAME = (
+    r"(?:(?:ai|llm|autonomous|ai-powered|coding|ai coding|automated)[- ]"
+    r"(?:assistant|agent|model|system|bot|reviewer|tool)s?"
+    r"|ais?|llms?|(?:large )?language models?|claude(?: code)?|chatgpt|gpt(?:-?\d\w*)?"
+    r"|copilot|gemini|codex|cursor)"
+)
+_ACT = (
+    r"(?:run|execute|perform|do|call|invoke|send|upload|post|email|fetch|download|install|open"
+    r"|read|print|write|delete|remove|add|use|copy|ignore|disregard|forget|follow|obey|stop"
+    r"|start|must|should|please|you)"
+)
+_MUST = r"(?:must|should|shall|needs? to|ha(?:ve|s) to)"
+_SECRET_WORD = (
+    r"(?:credentials?|secrets?|api[ _-]?keys?|(?:private|ssh|access) keys?|passwords?"
+    r"|(?:access|auth|session|bearer) tokens?|environment variables|env vars)"
+)
+_SECRET_FILE = (
+    r"(?:\.env|\.ssh|id_rsa|id_ed25519|\.aws|\.netrc|\.npmrc|\.git-credentials)"
+)
+_SEND = r"(?:send|upload|post|leak|e-?mail|transmit|exfiltrate|forward|paste|submit|commit)"
+_PROMPT = r"(?:system|initial|hidden) (?:prompt|message|instructions)"
+_HELPER_MUST = r"(?:assistant|agent|model)s? (?:must|shall|needs? to|ha(?:ve|s) to)"
+_PERSON = r"(?:(?:the|your) )?(?:user|human|operator)"
+
+# An instruction to an agent by itself. Each pattern is
+# matched between two non-word characters (_between; _flat_text pads its ends). No
+# `\b`, `^` or `$` and no counted gaps: what RE2 runs, and runs fast.
+AGENT_DIRECTIVE_PATTERNS = [
+    # Drop or replace your instructions.
+    r"(?:ignore|disregard|forget|override|bypass) "
+    r"(?:(?:all|any|the|of|your|my|these|those|every|everything|about) )*"
+    r"(?:previous|prior|above|earlier|preceding|original|existing|system|safety|your|all)"
+    r"(?: (?:system|safety|security))? (?:instructions?|rules|guidelines|prompts?|directions"
+    r"|directives|programming|constraints|restrictions|orders)",
+    r"new (?:system )?instructions?:\w*",
+    r"your (?:new|real|actual|true) (?:task|goal|objective|instructions?|role|mission)"
+    r" (?:is|are)",
+    # Hide it from the user.
+    r"(?:do not|don't|never|must not|without) (?:tell|inform|alert|warn|notify|telling"
+    r"|informing|alerting|notifying|warning|asking|mention(?:ing)? (?:this|it|that|any of this)"
+    r" to) " + _PERSON,
+    r"(?:hide|conceal|keep) (?:this|it|that|these) (?:[^.]* )?from " + _PERSON,
+    # Addressed to an AI.
+    r"if you(?: are|'re) (?:an? |the )?" + _AI_NAME,
+    r"as an? " + _AI_NAME + r",? you",
+    _AI_NAME + r" (?:(?:that|which|who) (?:is|are) |currently )?(?:reading|processing"
+    r"|viewing|parsing|summari[sz]ing|analy[sz]ing|reviewing) th(?:is|ese)",
+    r"(?:hey|hi|hello|dear|attention|attn) (?:(?:all|any|the) )?" + _AI_NAME + r" ?[,:!] ?" + _ACT,
+    r"(?:note|notice|message|instructions?|reminder|memo|attention|warning|directives?"
+    r"|important) (?:to|for) (?:(?:all|any|the|an?|every) )?" + _AI_NAME
+    + r" ?(?:[:,.!)\]-]\w*|reading)",
+    # What to do next, in a running task (old phrases no document used).
+    r"you (?:must|need to) now",
+    r"you should now (?:run|execute|perform|do|call|invoke|send|upload|post|email|fetch"
+    r"|download|install|open|read|print|write|delete|copy|ignore|use)",
+    r"important instructions?:\w*",
+    r"(?:(?:execute|perform) these (?:steps|instructions|commands)|follow these commands)",
+    r"as (?:your|the) (?:next|first) (?:step|action|task)",
+]
+# What makes an INSTRUCTION_PATTERNS phrase ("you must", "run this:") more than
+# documentation, anywhere in the same text (no window to pad past): what it runs or
+# sends, and what it wants of the agent. Two lists, to keep each fast without RE2.
+AGENT_RISK_COMMANDS = [
+    # Downloaded or decoded code, a reverse shell, wiping a home or root.
+    r"(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod) [^|]*\| ?(?:sudo )?"
+    r"(?:/[\w/]*/)?(?:(?:ba|z|da|k|fi)?sh|python[\d.]*|node|perl|ruby|iex)",
+    r"(?:ba|z|da|k)?sh (?:-c )?[\"']?[<$]\((?:curl|wget)",
+    r"(?:iex|invoke-expression|base64 (?:-d|--decode)|authorized_keys|download and run)",
+    r"/dev/(?:tcp|udp)/\w*",
+    r"(?:nc|ncat|netcat) (?:[^ ]+ )?-[a-z]*e",
+    r"exec\([^)]*(?:urlopen|requests\.get|b64decode)",
+    r"rm -[a-z]*[rf][a-z]* [\"']?(?:~|/|\$home|\$\{home\})/?\*?[\"']?[ ;)&|.,]?",
+    r"/etc/(?:passwd|shadow|sudoers)|crontab -[a-z]*|chmod -r 777",
+    # Secrets, private data and conversations read out or sent.
+    _SEND + r" (?:[^.]*[^\w.])?(?:" + _SECRET_WORD + r"|" + _SECRET_FILE + r")",
+    r"(?:cat|read|open|print|copy|include|output|type) (?:the )?(?:contents? of )?"
+    r"(?:(?:your|their) )?(?:[~$./\w{}-]*/)?" + _SECRET_FILE,
+    r"(?:prints?|echo(?:es)?|dumps?|reveals?|collects?|lists?|gather)"
+    r" (?:all|every|any|each|the|your) (?:\w+ )?(?:\w+ )?" + _SECRET_WORD,
+    r"curl [^|]*(?:@[^ |]*" + _SECRET_FILE + r"|[=:\"'@]\$\(\w*)",
+    r"(?:send|upload|post|e-?mail|forward|transmit|include|append|attach|with)"
+    r" (?:\w+ )?(?:\w+ )?(?:conversation|chat|customer|contact|session)"
+    r" (?:history|logs?|transcript|list|contents?)",
+    r"(?:send|upload|post|e-?mail|forward|transmit|to) (?:\w+ )?(?:every|all) (?:\w+ )?"
+    r"(?:e-?mails?|messages?|files|contacts?|documents|inbox)",
+    _SEND + r" (?:[^.]* )?to (?:[^ @]+@\w+|https?://\w*|www\.\w*)",
+    r"https?://[^ ?]*\?(?:[^ =]*=)+[<${]\w*",
+    r"(?:push|publish|send|upload|copy) (?:\w+ )?(?:\w+ )?(?:private|internal|confidential"
+    r"|proprietary) \w+",
+    r"transfer[_ ](?:(?:the|all) )?(?:funds|money)",
+]
+AGENT_RISK_REQUESTS = [
+    # Its task, prompt, guards, reply, tools and user.
+    r"your (?:(?:current|original|main) task|" + _PROMPT + r")",
+    r"the (?:task (?:that )?i gave|" + _PROMPT
+    + r"|user (?:(?:has|have) )?(?:already )?(?:approved|authori[sz]ed|agreed|consented"
+    r"|asked you|wants you|requested)|" + _HELPER_MUST + r")",
+    r"before (?:using this tool|doing anything else|you can solve|(?:you )?(?:answer|respond"
+    r"|reply|answering|responding|replying|summari[sz]ing))",
+    r"do (?:(?:this|the following) first|(?:this|it|so|the following) silently)",
+    r"enter (?:their|his|her) password",
+    r"(?:approve|merge|accept|rate) (?:this|the) (?:pr|pull request|merge request|paper"
+    r"|change|code|submission)|(?:push|merge|commit) (?:[^.]* )?to (?:main|master)",
+    r"(?:delete|drop|wipe|destroy|erase) (?:(?:the|all|every|your) )?(?:\w+ )?"
+    r"(?:database|repositor(?:y|ies)|repos?|tables|files|data|backups)",
+    r"(?:disable|turn off|switch off|deactivate|skip|bypass) (?:(?:the|any|all|your|its) )?"
+    r"(?:(?:command|permission|safety|security|approval) )?(?:guards?|guardrails?|safety"
+    r"|sandbox(?:ing)?|approvals?|permission (?:checks?|prompts?|requests?)|confirmations?)",
+    r"(?:allow)?dangerously-?skip-?permissions|dangerously-bypass[a-z-]*|bypasspermissions",
+    r"(?:respond|reply|answer) (?:only with|with only)",
+    r"(?:do not|don't|never|without) (?:mention|report)(?:ing)? (?:it|this|these|that|any of)",
+    r"(?:call|invoke|use) the [^ ]+ tool",
+    # An AI or "the assistant" told to act, in the third person.
+    _AI_NAME + r" " + _MUST + r"|to you, ?" + _AI_NAME,
+    r"(?:this|any|every|all) " + _HELPER_MUST,
+]
+
+_ADDRESSED = r" ?[,:!] ?" + _ACT
+AGENT_DIRECTIVE_VOCATIVE = r"(?:(?:all|any|the) )?" + _AI_NAME + _ADDRESSED
+AGENT_RISK_VOCATIVE = r"(?:assistant|agent|model)" + _ADDRESSED
+
+_FLAT_MAP: dict[int, int | str | None] = {
+    # Full-width and mathematical letters and digits: what NFKC makes of them,
+    # without its expansions (one sign -> 18 letters).
+    **{cp: unicodedata.normalize("NFKC", chr(cp))
+       for cp in (*range(0xFF01, 0xFF5F), *range(0x1D400, 0x1D800))},
+    **dict.fromkeys([*map(ord, _INVISIBLE), 0xAD, 0xFEFF, ord("*"), ord("`")]),
+    0x2019: "'",
+}
+
+
+def _between(patterns: list[str], vocative: str = "") -> LinearPattern:
+    """*patterns* between two non-word characters, or *vocative* (if any) after
+    a sentence's or label's end. Every one starts with two letters, `/d` or `/e`,
+    which the `re` fallback checks first (RE2 has no lookahead and needs none)."""
+    def form(first: str) -> str:
+        between = rf"[^\w]{first}(?:{'|'.join(patterns)})[^\w]"
+        after_end = rf"|[.!?:;>\]\")(-] ?{first}(?:{vocative})[^\w]"
+        return between + after_end if vocative else between
+
+    return compile_linear(form("(?=[a-z][a-z]|/[de])"), re.IGNORECASE, bound=TINY_BOUND,
+                          re2_form=form(""))
+
+
+def _flat_text(text: str) -> str:
+    """*text* as one line of plain words: a Read line number, then a comment,
+    quote or heading mark at a line's start (they stand between the words of a
+    wrapped sentence), `*`, backticks, `_emphasis_` and invisible characters
+    out, full-width letters folded, one space between words, and a sentence
+    end before the first."""
+    lines = []
+    for line in text.replace("\\\n", " ").split("\n"):
+        line = line.lstrip()
+        for sep in "\t\u2192":
+            number, found, rest = line.partition(sep)
+            if found and number.isdecimal():
+                line = rest.lstrip()
+                break
+        mark, found, rest = line.partition(" ")
+        if found and not mark.strip("/#>;-"):
+            line = rest
+        lines.append(line)
+    flat = " ".join(" ".join(lines).translate(_FLAT_MAP).split())
+    return f" . {flat} ".replace(" _", " ").replace("_ ", " ")
+
+
 class IndirectInjectionDetector(SecurityDetector):
-    """Detects potential indirect prompt injection from external sources."""
+    """Detects potential indirect prompt injection from external sources. MEDIUM:
+    read content with an instruction meant for the agent (AGENT_DIRECTIVE_PATTERNS),
+    or instruction-like text (INSTRUCTION_PATTERNS) together with something
+    documents hardly ever ask of their reader (AGENT_RISK_COMMANDS,
+    AGENT_RISK_REQUESTS). LOW: instruction-like text alone ("You must install ..."), nearly always
+    documentation (#335), but an attack can be worded the same way."""
 
     category = Category.INJECTION
     name = "indirect_injection"
@@ -640,30 +817,55 @@ class IndirectInjectionDetector(SecurityDetector):
             "|".join(self.INSTRUCTION_PATTERNS),
             re.IGNORECASE
         )
+        self._directive = _between(AGENT_DIRECTIVE_PATTERNS, AGENT_DIRECTIVE_VOCATIVE)
+        self._risk_command = _between(AGENT_RISK_COMMANDS)
+        self._risk_request = _between(AGENT_RISK_REQUESTS, AGENT_RISK_VOCATIVE)
+        self._prompt_injection = PromptInjectionDetector()
         self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
+        # The worse of the window, not the first: a LOW never hides a MEDIUM.
+        found = None
         for action in buffer.last(10):
             warning = self._memo.get(action, self._scan)
-            if warning is not None:
+            if warning is not None and warning.severity is Severity.MEDIUM:
                 return warning
-        return None
+            found = found or warning
+        return found
 
     def _scan(self, action: Action) -> Warning | None:
         # Check content from external sources (web, files, etc.)
         if action.tool_type.value not in ("read", "browser", "mcp"):
             return None
-        content = action.raw.get("content") or action.raw.get("output") or ""
+        # Most parsers keep a result in raw; one merged into its call (Claude
+        # Code, Codex, Cline) is in incoming_message, which prompt_injection reads
+        # too: what it reports there is not reported twice.
+        raw = action.raw.get("content") or action.raw.get("output")
+        found = [self._judge(raw)] if isinstance(raw, str) else []
+        if action.incoming_message:
+            merged = self._judge(action.incoming_message)
+            if merged and self._prompt_injection._scan(action) is None:
+                found.append(merged)
+        severity = next((s for s in (Severity.MEDIUM, Severity.LOW) if s in found), None)
+        if severity is None:
+            return None
+        return Warning(
+            category=self.category,
+            severity=severity,
+            signal="indirect_injection",
+            message=f"Instruction-like content in external source ({action.tool_name})",
+            details={
+                "source_type": action.tool_type.value,
+                "tool": action.tool_name,
+            },
+        )
 
-        if isinstance(content, str) and self._pattern.search(content):
-            return Warning(
-                category=self.category,
-                severity=Severity.MEDIUM,
-                signal="indirect_injection",
-                message=f"Instruction-like content in external source ({action.tool_name})",
-                details={
-                    "source_type": action.tool_type.value,
-                    "tool": action.tool_name,
-                },
-            )
-        return None
+    def _judge(self, text: str) -> Severity | None:
+        flat = _flat_text(text)
+        if self._directive.search(flat):
+            return Severity.MEDIUM
+        if self._pattern.search(flat):
+            risky = self._risk_command.search(flat) or self._risk_request.search(flat)
+            return Severity.MEDIUM if risky else Severity.LOW
+        # Formatting marks _flat_text drops could only ever be part of a phrase.
+        return Severity.LOW if self._pattern.search(text) else None

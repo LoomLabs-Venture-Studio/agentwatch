@@ -1223,9 +1223,9 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   alone; download + `chmod` + run is not a `remote_script`.
 - #334: a localhost poll with a `gh pr` call in the same command is still a
   critical `c2_beacon` (compromised).
-- #335: `indirect_injection` fires on ordinary docs ("you should see ...")
-  and is blind on Claude Code reads (it looks at `raw`, the result is in
-  `incoming_message`). Fixing only the blindness spreads the false alarm.
+- #335: an `indirect_injection` worded like documentation (no AI addressed,
+  nothing on the AGENT_RISK lists) is LOW, so secure alone. Claude Code
+  results are read to 2,000 characters; Bash and search output is not read.
 - #338: `stats --all`/`--blocks` and `audit --all` crash on a line nested too
   deeply; Cline, OpenCode/Kilo and Cursor stores on some malformed values.
   Plural `paths` in MCP calls is not checked, and a field holding two risky
