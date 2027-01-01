@@ -112,14 +112,13 @@ class NetworkAnomalyDetector(SecurityDetector):
         return None
 
     def _hosts_or_uploads(self, recent: list[Action]) -> list[Warning]:
-        """The first suspicious host and, unless it came first, every distinct
-        upload command (#356). An upload after a suspicious host is not added
-        while that worse finding is in the window: it never was, and would
-        deduct a second time."""
+        """The first suspicious host, or every distinct upload command (#356):
+        whichever came first in the window, never both, which would deduct twice
+        where one finding was shown before."""
         found = distinct(self._memo.get(a, self._host_or_upload) for a in recent)
         if found and found[0].signal == "suspicious_host":
             return found[:1]
-        return found
+        return [w for w in found if w.signal == "data_upload"]
 
     def _host_or_upload(self, action: Action) -> Warning | None:
         if action.network_host and self._host_pattern.search(action.network_host):

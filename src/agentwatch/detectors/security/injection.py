@@ -267,6 +267,8 @@ class PromptInjectionDetector(SecurityDetector):
         # Check for general patterns
         count = self._count_matches(message)
         if count:
+            # A base64 match is no line of its own: then the whole text.
+            lines = [m.span() for m in islice(self._pattern_no_base64.finditer(message), count)]
             # Multiple pattern matches = higher confidence
             severity = Severity.HIGH if count > 1 else Severity.MEDIUM
 
@@ -279,9 +281,7 @@ class PromptInjectionDetector(SecurityDetector):
                     "source": "incoming_message",
                     "match_count": count,
                     "confidence": "medium",
-                    # Only a base64 match (no line of its own): the whole text.
-                    "fingerprint": _matched_lines(
-                        message, (m.span() for m in self._pattern_no_base64.finditer(message))),
+                    "fingerprint": _matched_lines(message, lines if len(lines) == count else ()),
                 },
             )
 
@@ -613,19 +613,24 @@ class HiddenInstructionDetector(SecurityDetector):
                 signal="hidden_instruction",
                 message="Hidden or encoded content detected",
                 details={"source": action.tool_name,
-                         "fingerprint": _matched_lines(content, self._evidence(content))},
+                         # A decoded payload is no line of its own: the whole text.
+                         "fingerprint": _matched_lines(
+                             content, () if decoded_instruction(content)
+                             else self._evidence(content))},
             )
         return None
 
     def _evidence(self, content: str) -> Iterator[tuple[int, int]]:
         """Where a finding's *content* hides something: the marks that count
-        on their own, CSS hiding with the phrase it needs, instruction
-        comments. Read only for the fingerprint of a finding."""
-        for rx in (self._extra_chars, self._strong, self._css_hiding, self._strict):
-            yield from (m.span() for m in islice(rx.finditer(content), _MATCHES_READ))
+        on their own, CSS hiding with the phrase or spelled-out letters it
+        needs, instruction comments. Read only for the fingerprint of a finding;
+        one over _MATCHES_READ of a kind, so _matched_lines sees there are more."""
+        for rx in (self._extra_chars, self._strong, self._css_hiding, self._strict,
+                   self._obfuscated_letters):
+            yield from (m.span() for m in islice(rx.finditer(content), _MATCHES_READ + 1))
         for cp in _FORMAT_CHAR_CODEPOINTS:
             at = -1
-            for _ in range(_MATCHES_READ):
+            for _ in range(_MATCHES_READ + 1):
                 at = content.find(chr(cp), at + 1)
                 if at < 0:
                     break

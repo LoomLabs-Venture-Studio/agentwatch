@@ -153,7 +153,7 @@ numbers refer to the GitHub repository.
   different match is listed (`sudo rm -rf /opt/x` after `sudo apt update`, a second
   token), at most 5 per session and severity, and each signal still deducts once. A
   secret in the agent's output is no longer hidden by one in a command just before
-  it, nor a suspicious host by an upload. An example key next to a real one in
+  it. An example key next to a real one in
   another command is `low`. `exfil_pattern` stays one finding per session: it
   describes the whole window, not one match.
 - A Claude Code tool call that was started but never written as a call (Claude
