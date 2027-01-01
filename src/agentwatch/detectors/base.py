@@ -120,6 +120,9 @@ class Warning:
     cost_usd: float | None = None
     # Those calls, so a session total can count a call shared by two findings once.
     calls: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
+    # Set by SessionScan: a PER_COMMAND_SIGNALS finding that is not the first of
+    # its signal in the session. Only suppress.finding_id reads it.
+    later: bool = field(default=False, repr=False, compare=False)
 
     @property
     def emoji(self) -> str:
@@ -252,15 +255,19 @@ _IDENTITY_DETAIL_KEYS = (
     "target",
     # secret_scanner.secret_fingerprint() of a leaked value (keyed hash, never
     # the value): two different secrets of one type and channel are two findings.
-    # Also of a whole command, for PER_COMMAND_SIGNALS.
+    # Also of a whole command or other matched text, for PER_COMMAND_SIGNALS.
     "fingerprint",
 )
 
-# Signals with one finding per distinct command (details.fingerprint, of the
-# whole command). They deduct once from a score however many commands there are
-# (health.score), are capped per session (registry.SessionScan) and their
-# suppression id leaves the fingerprint out (suppress.finding_id).
-PER_COMMAND_SIGNALS = frozenset({"c2_beacon"})
+# Signals with one finding per distinct command, or other matched text
+# (details.fingerprint of it). They deduct once from a score however many there
+# are (health.score) and are capped per session (registry.SessionScan). Their
+# suppression id leaves the fingerprint out, unless the id would then be the
+# bare signal name on a later finding of the session (suppress.finding_id).
+PER_COMMAND_SIGNALS = frozenset({
+    "c2_beacon",
+    "prompt_injection",  # the matched lines
+})
 
 # Error text in a key is normalized first: its durations, pids, temp paths
 # and timestamps change on every run of the same failure.
@@ -301,6 +308,36 @@ def warning_dedup_key(warning: Warning) -> str:
                 value = normalize_error(str(value))
             parts.append(f"{key}={value}")
     return "|".join(parts)
+
+
+def worst(warnings: "Iterable[Warning]") -> Warning | None:
+    """The most severe of *warnings*, the first of equals."""
+    return max(warnings, key=lambda w: w.severity.score_impact, default=None)
+
+
+def distinct(warnings: "Iterable[Warning | None]") -> list[Warning]:
+    """One of *warnings* per warning_dedup_key, its worst, in order."""
+    out: dict[str, Warning] = {}
+    for w in warnings:
+        if w is not None:
+            key = warning_dedup_key(w)
+            if key not in out or w.severity.score_impact > out[key].severity.score_impact:
+                out[key] = w
+    return list(out.values())
+
+
+def cut_list(warnings: list[Warning], n: int) -> list[Warning]:
+    """The *n* of *warnings* a short list shows, in their order. Further
+    findings of a PER_COMMAND_SIGNALS signal give way to everything else, so
+    its variants never push another finding out."""
+    first: list[int] = []
+    further: list[int] = []
+    seen: set[str] = set()
+    for i, w in enumerate(warnings):
+        (further if w.signal in seen else first).append(i)
+        if w.signal in PER_COMMAND_SIGNALS:
+            seen.add(w.signal)
+    return [warnings[i] for i in sorted((first + further)[:n])]
 
 
 class Detector(ABC):

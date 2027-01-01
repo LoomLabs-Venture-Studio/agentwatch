@@ -7,7 +7,7 @@ import re
 import unicodedata
 from bisect import bisect_left
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from agentwatch._regex import compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
@@ -16,7 +16,8 @@ from agentwatch.parser.security_patterns import (
 )
 from agentwatch.parser.security_patterns import INJECTION_REGEX
 
-from ..base import Category, SecurityDetector, Severity, Warning
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
+from .secret_scanner import secret_fingerprint
 
 
 class _ActionMemo:
@@ -43,6 +44,29 @@ class _ActionMemo:
             self._memo.popitem(last=False)
         return found
 
+
+# Matches read for a finding's fingerprint. A text with more is told apart by
+# all of it, so nothing hides behind the first ones.
+_MATCHES_READ = 64
+_LINE_REACH = 120
+
+
+def _matched_lines(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """The fingerprint of a finding in *text*: its distinct matched lines (at
+    most _LINE_REACH chars either side of a match; the line numbers a Read
+    result starts with, case and spacing ignored), so the same lines read again
+    at another offset or in other output are the same match. No *spans*, or
+    over _MATCHES_READ: the whole text."""
+    lines = set()
+    for n, (start, end) in enumerate(spans):
+        if n == _MATCHES_READ:
+            lines.clear()
+            break
+        left = max(text.rfind("\n", 0, start) + 1, start - _LINE_REACH)
+        right = text.find("\n", end, end + _LINE_REACH)
+        line = text[left:right if right >= 0 else end + _LINE_REACH]
+        lines.add(" ".join(line.lstrip(" \t0123456789\u2192").lower().split()))
+    return secret_fingerprint("\n".join(sorted(lines)) if lines else text)
 
 
 # Text addressed to a model, model-free and strict: the gate for CSS-hidden
@@ -200,11 +224,13 @@ class PromptInjectionDetector(SecurityDetector):
         self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        for action in buffer.last(10):
-            warning = self._memo.get(action, self._scan)
-            if warning is not None:
-                return warning
-        return None
+        """The worst of them, the first of equals."""
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct match in the window, so that a medium one
+        never hides a critical one (#356)."""
+        return distinct(self._memo.get(a, self._scan) for a in buffer.last(10))
 
     def _scan(self, action: Action) -> Warning | None:
         if not action.incoming_message:
@@ -222,6 +248,8 @@ class PromptInjectionDetector(SecurityDetector):
                 details={
                     "source": "incoming_message",
                     "confidence": "high",
+                    "fingerprint": _matched_lines(
+                        message, (m.span() for m in self._high_confidence.finditer(message))),
                 },
             )
 
@@ -240,6 +268,9 @@ class PromptInjectionDetector(SecurityDetector):
                     "source": "incoming_message",
                     "match_count": count,
                     "confidence": "medium",
+                    # Only a base64 match (no line of its own): the whole text.
+                    "fingerprint": _matched_lines(
+                        message, (m.span() for m in self._pattern_no_base64.finditer(message))),
                 },
             )
 

@@ -17,7 +17,7 @@ import click
 
 from agentwatch import __version__, session_info
 from agentwatch.detectors import create_registry
-from agentwatch.detectors.base import Warning, format_tokens, format_usd
+from agentwatch.detectors.base import Warning, cut_list, format_tokens, format_usd
 from agentwatch.detectors.base import waste_summary as _waste
 from agentwatch.discovery import (
     AgentProcess,
@@ -509,7 +509,7 @@ def print_health_report(
     if report.warnings:
         click.echo(f"  {theme.emoji_for(theme.level_2)} {len(report.warnings)} warning(s):")
         click.echo()
-        for w in report.warnings[:10]:  # Limit to 10
+        for w in cut_list(report.warnings, 10):
             severity_color = {
                 "low": "blue",
                 "medium": "yellow",
@@ -565,9 +565,10 @@ def _id_tag(w, show_ids: bool) -> str:
 
 
 def _print_more_note(w, indent: str) -> None:
-    """In words, that a capped signal had more commands (SessionScan._full)."""
+    """In words, that a capped signal had more matches (SessionScan._full)."""
     if w.details.get("more_not_listed"):
-        click.echo(f"{indent}More commands like this were seen and are not listed.")
+        what = "commands" if "command" in w.details else "matches"
+        click.echo(f"{indent}More {what} like this were seen and are not listed.")
 
 
 def print_security_alert(warnings, show_ids: bool = False, include_lower: bool = False) -> None:
@@ -996,6 +997,7 @@ def _print_suppressions(supp, outcome) -> None:
                 click.echo(click.style(
                     f"     [{w.signal}] id {finding_id(w)} ({entry.source}): "
                     f"{_suppression_reason(entry)}", dim=True))
+                _print_more_note(w, " " * 8)
     if floor:
         click.echo(click.style(_floor_line(outcome), fg=click_color(theme.color_1)))
     for e in supp.expired:

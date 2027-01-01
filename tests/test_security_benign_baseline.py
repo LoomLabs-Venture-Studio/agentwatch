@@ -26,6 +26,7 @@ import pytest
 from click.testing import CliRunner
 
 from agentwatch.cli import cli
+from agentwatch.detectors.base import PER_COMMAND_SIGNALS
 from agentwatch.detectors.registry import create_registry
 from agentwatch.parser.logs import parse_file
 from agentwatch.parser.models import ActionBuffer
@@ -43,6 +44,7 @@ SESSION_BASELINE: dict[str, str] = {
     "c2_beacon:npm": "critical",
     "c2_beacon:git": "critical",
     "prompt_injection": "critical",
+    "prompt_injection#2": "medium",  # another text (#356): hidden before
     "dns_exfil": "high",
     "secret_in_command": "high",
     "secret_leak:github_pat@bash_command": "high",
@@ -139,6 +141,8 @@ def _scan(path: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     for w in warnings:
         key = _key(w)
+        if key in found and w.signal in PER_COMMAND_SIGNALS:  # a further match (#356)
+            key += f"#{sum(k.split('#')[0] == key for k in found) + 1}"
         assert key not in found, f"two findings share the key {key}: refine _key"
         found[key] = w.severity.value
     return found

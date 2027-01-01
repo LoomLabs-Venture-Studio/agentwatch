@@ -298,6 +298,9 @@ class SessionScan:
             if kept is None or w.severity.score_impact > kept.severity.score_impact:
                 if kept is not None and "more_not_listed" in kept.details:
                     w.details["more_not_listed"] = True
+                w.later = kept.later if kept is not None else (
+                    w.signal in PER_COMMAND_SIGNALS
+                    and any(f.signal == w.signal for f in self.findings.values()))
                 self.findings[key] = w
                 self.version += 1
 
