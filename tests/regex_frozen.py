@@ -279,6 +279,8 @@ GUARD_REWRITTEN = {"_DIRECTIVE", "_OPT_I", "_OPT_N", "_OPT_S", "_OPT_C"}
 GUARD_ADDED = {
     # The self-tamper fix: _GUARD_RAW's sibling for the other controls (plain
     # `re`, GUARD_EXEMPT).
+    # #296: where a pipeline ends (plain `re`, GUARD_EXEMPT).
+    '_PIPE_ENDS': ('\\\\.|[$<>]\\(|[<>|]&|&>|[()`;\\n&#]', 0),
     '_CONTROL_RAW': ('budget\\s+(?:off|set)\\b|notify\\s+o(?:n|ff)\\b'
                      '|agentwatch[/\\\\]+(?:coach\\b|ignore\\.toml)', 2),
     # Round 3: a brace sequence expression's body (G1) and a program name the

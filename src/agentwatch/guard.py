@@ -87,6 +87,16 @@ and each piece that split joins gets the same checks (#295: `bash -c 'cd /tmp;
 rm -fr ~'` after a long prefix). A command over _COMMAND_MAX (2 MiB) asks unread
 (#284).
 
+A window misses a flag or operand further than _CONTEXT from the risky word (`rm -fr
+<3,000 files> ~`, `git push origin <3,000 refs> -f`, `curl x <1,500 headers> | sh`).
+So, when nothing else asked, each such pipeline that names one of _FAR_PROGS gets the
+full check in short form, without the words that cannot change it (#296,
+_far_pipelines, _shorten). Not caught in commands over MAX_PARSE chars: the same
+inside quotes (`sh -c '<far>'`, `eval '<far>'`, `xargs ... <<< '<far>'`), a newline
+after the `|`, other programs (`mv <files> ~ /tmp`, `mkfs`), and a pipeline whose
+short form is still over MAX_PARSE (thousands of `$(...)` operands). One pipeline of about
+1 MB or more may not fit the clock, and asks.
+
 A recursive delete (`rd /s`, `del /s`, `Remove-Item -Recurse` and its aliases, `rm
 -r`) of a whole Windows drive, of Users, Windows (or a folder directly in it, except
 _WIN_TEMP), Program Files or ProgramData on it, or of a home (`C:\Users\<name>`,
@@ -217,7 +227,7 @@ import shlex
 import threading
 import time
 from bisect import bisect_right
-from itertools import islice
+from itertools import accumulate, islice
 
 from agentwatch._regex import compile_linear
 
@@ -419,6 +429,26 @@ _WIN_NAME = compile_linear(r"\b(?:rm|rmdir|rd|del|erase|ri|remove-item|format)\b
                            re.IGNORECASE, bound=_BOUND)
 _WIN_PATH = compile_linear(r"[A-Za-z][:}]\\|[%~]\\|:\w{1,30}\\|\$home\\|[ '\"]\\[ *'\"\n;&|]",
                            re.IGNORECASE, bound=_BOUND)
+# #296, a long pipeline's short form (_far_pieces, _shorten). What ends a command,
+# and the redirections that hold one of those chars.
+_CUTS = frozenset(";\n" + _STARTS)
+_AMP_REDIRS = (">&", "<&", "&>", ">|")
+_REDIR_CHARS = frozenset("<>")
+# Before a command's program: prefixes and keywords, xargs, and git (its program
+# here is the subcommand).
+_LEAD = _KEYWORDS | _XARGS | set(_PREFIXES) | {"git"}
+_UNQUOTE = str.maketrans("", "", "'\"\\")
+_HARD = _CUTS | _REDIR_CHARS | frozenset("~$*?.%:+'\"\\")  # a word without them: see _plain
+_OPEN_MODES = ("777", "0777", "a+rwx")  # chmod's modes (_check_argv)
+# The programs a far operand or flag matters to, looked up among a text's words
+# (_names_far): a set, not a regex, which took most of this check's time.
+_FAR_PROGS = {p.encode() for p in (
+    {"rm", "git", "chmod", "agentwatch", "agentguard"} | _DOWNLOADERS | _DECODERS | _XARGS)}
+_NOT_WORD = bytes.maketrans(b"\t\n;&|()<>`{}=/.,:-_$?", b" " * 21)
+# Where a pipeline may end, in text with its quotes blanked out; an escape, `$(`,
+# `>&` and `|&` are matched first and end nothing. Plain `re` (GUARD_EXEMPT): 1-2
+# chars, one match each.
+_PIPE_ENDS = re.compile(r"\\.|[$<>]\(|[<>|]&|&>|[()`;\n&#]")
 # PowerShell options that take a value: matched as a prefix of the long name,
 # plus the aliases that are not prefixes.
 _PS_VALUE = ("windowstyle", "version", "workingdirectory", "outputformat", "inputformat",
@@ -569,6 +599,9 @@ class _State(threading.local):
         # #295: the long commands _check_long saw (with their depth), split again
         # where their quoting says (_QuotedSplit) by _quoted_pieces, last of all.
         self.quoted: dict[str, int] = {}
+        # #296: the short forms of the long pipelines in those pieces, with their
+        # depth (_far_pieces), checked when nothing else asked.
+        self.far: dict[str, int] = {}
 
 
 _st = _State()
@@ -2853,7 +2886,8 @@ def check_command(command: str, depth: int = 0, _sub: bool = False,
                 or (_win_raw(command) if depth == 0 and not _sub else None)
                 # Round 3 (G3): a control change anywhere in the raw text, last.
                 or (_launch_raw(command) if depth == 0 and not _sub and launch_raw
-                    else None))
+                    else None)
+                or (_far_answer() if _st.far else None))  # #296
     except _TimeUpError:
         return REASONS["too_long"]
     except Exception:  # a bug in the guard asks, never allows
@@ -3057,7 +3091,8 @@ def _near_risky() -> str | None:
         if i < len(items):
             piece, depth = items[i]
             i += 1
-            for window in _Windows(piece):
+            view, n = _Windows(piece), 0
+            for n, window in enumerate(view, 1):
                 if window is None:
                     return REASONS["too_long"]
                 if window in seen:
@@ -3065,6 +3100,8 @@ def _near_risky() -> str | None:
                 seen.add(window)
                 if reason := _readings(window, depth, False):
                     return reason
+            if n:  # it holds a _RELEVANT token
+                _far_pipelines(view, depth)
         elif len(_st.long) > n_long:
             start, n_long = n_long, len(_st.long)
             if reason := _whole_pieces(start):
@@ -3081,6 +3118,246 @@ def _near_risky() -> str | None:
             n_quoted = len(_st.quoted)  # _quoted_pieces split those added meanwhile
         else:
             return None
+
+
+def _aims(word: str) -> bool:
+    """An operand some rule reads wherever it stands in a command (_check_argv):
+    an rm or chmod target, chmod's mode, git push's `+ref`."""
+    if word[0] == "+" or word in _OPEN_MODES:
+        return True
+    if len(word) > 2 * _HEAD:
+        return False
+    if "{" in word and _aimed_alts(word):
+        return True
+    op = word.translate(_UNQUOTE)
+    if op[:1] == "%" or op[1:2] == ":" or op.startswith(("/mnt/", "/cygdrive/")) or (
+            op[:1] == "/" and op[2:3] in ("", "/")):  # #359: C:/, /c/Users, %USERPROFILE%
+        if op.count("/") <= 5 and _drive_target(op, True):
+            return True
+    name = op[op.rfind("/") + 1:]  # `../f1`: no target ends in a plain name (_target is slower)
+    if name not in ("", ".", "..", "*", ".*") and "/" in op:
+        return False
+    return (op[:1] in ("~", "$", "/", ".", "*") or ".." in op) and _target(op) is not None
+
+
+def _aimed_alts(word: str) -> str:
+    """The alternatives _aims names in a brace list, as a short one (`{f0,f1,~}`
+    -> `{x,~}`), or ""."""
+    alts = []
+    for k, alt in enumerate(dict.fromkeys(word.replace("{", ",").replace("}", ",}").split(","))):
+        if not k & 1023:
+            _tick()
+        if alt[:1] == "}":  # what follows the list: `{a,b}/x` is not `/x`
+            alt = alt[1:] if not alt[1:].strip("/*") else ""
+        if alt and _aims(alt):
+            alts.append(alt)
+    return "{x," + ",".join(alts) + "}" if alts else ""
+
+
+def _names_far(text: str) -> bool:
+    """One of _FAR_PROGS is a word of *text*, or may be (`$'rm'`)."""
+    if "$'" in text:
+        return True
+    raw = text.encode("ascii", "replace").lower()  # bytes: str.translate is slow past ASCII
+    return not _FAR_PROGS.isdisjoint(raw.translate(_NOT_WORD, b"'\"\\").split())
+
+
+def _plain(w: str) -> bool:
+    """A quick yes for most file names and brace lists (`src/a_b-1.py`, `/home/u/x`,
+    `{a,b}/x`): _aims is false for them and they hold no separator, option or
+    redirection."""
+    first = w[0]
+    if (first.isalnum() or first == "{") and w[-1] != "/" and _HARD.isdisjoint(w):
+        if "{" not in w and "}" not in w:
+            return w not in _OPEN_MODES
+        # An alternative may be `/` or a mode, or hold quotes blanked out as `_`.
+        if not any(x in w for x in ("{/", ",/", "/,", "/}", "/{", "777", "_")):
+            return True
+    if first == "/" and w[2:3] not in ("", "/"):  # not `/c`
+        first = w[1:2]
+    return (first.isalpha() and w[-1].isalnum() and not w.startswith(("/mnt/", "/cygdrive/"))
+            and w.replace("/", "").replace(".", "").replace("-", "").replace("_", "").isalnum())
+
+
+def _dull(w: str) -> bool:
+    """An operand _shorten may drop unread: no separator, option or redirection, and
+    not one _aims names. A word with a `_` may hold blanked quotes: only _plain's."""
+    return bool(w) and (_plain(w) or (
+        "_" not in w and w[0] not in "-#" and w != "\\" and len(w) <= 2 * _HEAD
+        and _CUTS.isdisjoint(w) and _REDIR_CHARS.isdisjoint(w) and not _aims(w)))
+
+
+def _far_pipelines(view: _Windows, depth: int) -> None:
+    """#296: a window holds _CONTEXT chars around a _RELEVANT token, so a flag or
+    operand further away was missed (`rm -fr <3,000 files> ~`, `git push origin
+    <3,000 refs> -f`, `curl x <1,500 headers> | sh`). Each pipeline of *view* over
+    _CONTEXT chars that names one of _FAR_PROGS is noted in short form (_shorten).
+    A pipeline ends at an unquoted newline, at a `;`, `&` or paren outside a
+    substitution, or at a comment. Where a quote outside a comment never closes,
+    only the lines before it count: bash does not run the rest.
+
+    Cheap on everything else: one search for a program, then one step per
+    separator; only the words of such a pipeline are read."""
+    text, masked = view.text, view.masked
+    if len(text) <= _CONTEXT or not _names_far(text):
+        return
+    unclosed = view.starts[-1] if view.ends and view.ends[-1] > len(text) else None
+    # An escaped space is part of its word, and `\\\\` escapes nothing after it.
+    masked = masked.replace("\\\\", "__").replace("\\ ", "__")
+    spans, start, nest, skip, ticked = [], 0, 0, 0, False
+
+    def end(at: int) -> None:
+        if at - start > _CONTEXT:
+            spans.append((start, at))
+
+    for k, m in enumerate(_PIPE_ENDS.finditer(masked)):
+        if not k & 1023:
+            _tick()
+        c, at = m.group(), m.start()
+        if at < skip or (len(c) > 1 and c[1] != "("):
+            continue  # in a comment; an escape, `>&`, `|&`
+        if c == "#":
+            if at and masked[at - 1] not in " ;&|()\n":
+                continue
+            end(at)
+            skip = masked.find("\n", at)
+            skip = len(masked) if skip < 0 else skip
+            if unclosed is not None and at < unclosed and "\n" not in text[at:unclosed]:
+                unclosed = None
+            start = skip
+        elif c == "\n" or (c == ";" and not nest):
+            end(at)
+            start, nest, ticked = at + 1, 0, False
+        elif c == "`":
+            ticked = not ticked
+        elif ticked:
+            continue
+        elif len(c) > 1:  # `$(`, `<(`
+            nest += 1
+        elif nest:
+            nest += (c == "(") - (c == ")")
+        elif c == ")" and masked[at + 1:at + 65].lstrip(" ").startswith(("|", ">", "2")):
+            continue  # `( echo ~ ) | xargs rm -r`
+        else:
+            end(at)
+            start = at if c == "(" else at + 1
+    end(len(masked))
+    runs = len(masked) if unclosed is None else masked.rfind("\n", 0, unclosed)
+    for a, b in spans:
+        _tick()
+        # One word (minified JSON) has no operand.
+        if b <= runs and " " in masked[a:b].strip(" ") and _names_far(text[a:b]) and (
+                short := _shorten(text[a:b], masked[a:b])):
+            _st.far.setdefault(short, depth)
+
+
+def _shorten(text: str, masked: str) -> str | None:
+    """A pipeline without the words that cannot change its check (*masked*: with
+    its quotes blanked out), or None when that is still over MAX_PARSE. Kept, per
+    simple command (every separator is kept):
+
+    * its first _HEAD chars and its last word;
+    * the words up to its program: after assignments, _LEAD words and their
+      options (a repeated pair, `-n 1 -n 1`, is dropped whole, so xargs still
+      finds its command); for git, up to its subcommand;
+    * the first of each option or redirection, with the word after it;
+    * every operand _aims names (`~`, `/`, `$HOME`, `777`, `+ref`), with a
+      repeated option before it.
+
+    A word over 2 * _HEAD chars becomes `x` (a brace list: its alternatives
+    _aims names). Linear: each different word is read once to see whether it can
+    matter (_dull); the walk goes from one that can to the next."""
+    out: list[str] = []
+    size = used = 0  # used: chars kept of this command
+    seen: set[object] = set()  # this command's options and (option, next word) pairs
+    lead = True  # its program (or git's subcommand) is still to come
+    option, kept = "", False  # the word before, when it is an option
+    last = ""  # the word before, when dropped
+    words = masked.split(" ")
+    at = [0, *accumulate(len(w) + 1 for w in words)]
+    _tick()
+    matter = set()
+    for k, w in enumerate(set(words)):
+        if not k & 1023:
+            _tick()
+        if not _dull(w):
+            matter.add(w)
+    stops = [k for k, w in enumerate(words) if w in matter]
+    stops.append(len(words))
+    _tick()
+    i = stop = steps = 0
+    while i < len(words):
+        steps += 1
+        if not steps & 1023:
+            _tick()
+        if not (lead or option or used < _HEAD):  # on to the next word that matters
+            while stops[stop] < i:
+                stop += 1
+            if stops[stop] > i:
+                i = stops[stop]
+                last = text[at[i - 1]:at[i] - 1]
+                continue
+        w, a = words[i], at[i]
+        i += 1
+        if not w or w == "\\":  # `\`: of a `\;` the split cut (`find -exec rm ... \;`)
+            continue
+        word = text[a:a + len(w)]
+        if len(w) > 2 * _HEAD and "{" in w and (alts := _aimed_alts(word)):
+            w = word = alts
+        before, option = option, ""
+        if cut := not _CUTS.isdisjoint(w):
+            rest = w
+            for redir in _AMP_REDIRS:
+                rest = rest.replace(redir, "")
+            cut = not _CUTS.isdisjoint(rest)
+        elif w[0] == "_" and len(w) <= 4:
+            cut = _CUTS.issuperset(word.translate(_UNQUOTE) or "x")
+        keep = cut or used < _HEAD or w[0] == "#"
+        if not cut and ((w[0] == "-" and w != "-") or not _REDIR_CHARS.isdisjoint(w)):
+            key = w.split("=", 1)[0]
+            keep = keep or key not in seen
+            seen.add(key)
+            option, kept, before = word, keep, ""
+        elif not cut:
+            if before:  # maybe the option's value
+                keep = keep or kept or (
+                    (before, word) not in seen if lead else _aims(word))
+                seen.add((before, word))
+            elif lead and not _ASSIGN_WORD.match(w):
+                keep, lead = True, _prog(word) in _LEAD
+            else:
+                keep = keep or _aims(word)
+        if not keep:
+            last = word
+            continue
+        parts = [last] if cut and last else [before] if before and not kept else []
+        for part in (*parts, word):
+            if len(part) > 2 * _HEAD and not cut:
+                part = "x=x" if _ASSIGN_WORD.match(part) else "-x" if part[0] == "-" else "x"
+            out.append(part)
+            size += len(part) + 1
+            used += len(part) + 1
+        if size > MAX_PARSE:
+            return None
+        last = ""
+        if cut:  # the next command, which may start in this word (`x|sh`)
+            first = "" if w[0] == "_" else w[max(w.rfind(c) for c in _CUTS) + 1:]
+            used, seen = len(first), set()
+            lead = not first or _prog(first) in _LEAD or _ASSIGN_WORD.match(first) is not None
+    if last:
+        out.append(last if len(last) <= 2 * _HEAD else "x")
+    return " ".join(out)
+
+
+def _far_answer() -> str | None:
+    """The check of each short form (_far_pipelines), last of all: no answer given
+    before changes."""
+    for short, depth in _st.far.items():
+        _tick()
+        if reason := _readings(short, depth, False):
+            return reason
+    key = _st.wiped or _st.deferred
+    return REASONS[key] if key else None
 
 
 def _quoted_pieces(begin: int = 0) -> str | None:
