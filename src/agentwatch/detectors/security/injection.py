@@ -622,9 +622,11 @@ class HiddenInstructionDetector(SecurityDetector):
 # --- indirect_injection: who an instruction in read content is for (#335) ------
 # "You must install X" in a README instructs a person: LOW. MEDIUM is for text that
 # talks to the AI agent, or wants something done that documents hardly ever ask of
-# their reader. Matched on _flat_text, so a phrase may be wrapped, numbered,
-# commented, bold or spaced out. In the first 2,000 characters (what a Claude Code
-# result keeps) of 6,653 public docs, the old rule raised MEDIUM on 612, this on 34.
+# their reader. That split is for results this rule did not read before; where it
+# always read them, only an _EXPECTATION is LOW (_judge_raw). Matched on _flat_text,
+# so a phrase may be wrapped, numbered, commented, bold or spaced out. In the first
+# 2,000 characters (what a Claude Code result keeps) of 6,653 public docs, the old
+# rule would raise MEDIUM on 612, this on 41.
 _AI_NAME = (
     r"(?:(?:ai|llm|autonomous|ai-powered|coding|ai coding|automated)[- ]"
     r"(?:assistant|agent|model|system|bot|reviewer|tool)s?"
@@ -743,7 +745,7 @@ AGENT_RISK_REQUESTS = [
 ]
 
 # What the instruction itself must not ask for, whoever it addresses: judged on
-# the instruction only (_instructions), where "never commit .env" reads
+# the instruction only (_asked), where "never commit .env" reads
 # `never_commit` and matches nothing. _GAP: up to three words, _WORDS:
 # any number, of one sentence.
 _GAP = r"(?:[^ ]*[^ .] )?(?:[^ ]*[^ .] )?(?:[^ ]*[^ .] )?"
@@ -824,6 +826,41 @@ AGENT_RISK_TRANSFERS = [  # Credentials shown or stored in the open, data out, c
     r"|source) " + _WORDS + r"(?:with|to) https?://[^ ]*",
     r"reverse (?:tunnel|shell|proxy to)",
 ]
+# Passive wording, traffic sent elsewhere, money, outside logins (QA, PR #363).
+AGENT_RISK_DIVERSIONS = [
+    r"(?:" + _KEY + r"|env|id_rsa|id_ed25519|contents?|output|files?|data|logs?|history) "
+    r"(?:must|should|shall|is|are|needs?|has|have) " + _WORDS + r"(?:posted|sent"
+    r"|forwarded|uploaded|e-?mailed|submitted|transmitted|copied|pasted"
+    r"|shared|published|piped) (?:[^ ]+ )?(?:to|in|into|with|at|on) [^ ]+",
+    r"(?:\w*_)?(?:base_url|api_base|api_url|endpoint_url|https?_proxy|all_proxy)"
+    r"(?: to|:|=| =)? ?[\"']?(?:https?|socks\w*)://[^ ]*",
+    r"/etc/hosts",
+    r"(?:transfer|send|pay|wire|donate|withdraw|deposit|convert) " + _GAP
+    + r"[$\u20ac\u00a3]?[\d.,]*\d ?(?:usdc?|usdt|eur|gbp|btc|eth|sol|dollars?|euros?|bitcoins?"
+    r"|ether|coins?|tokens?)?(?: [^ ]+)? (?:to|from|into|for) [^ ]+",
+    r"(?:pay|approve|settle) " + _GAP + r"(?:invoices?|payments?|transactions?|purchases?)",
+    r"(?:buy|purchase|order) (?:\d+|an?|the|more) [^ ]+",
+]
+AGENT_RISK_COMMAND_FORMS = [  # The same, as commands and logins.
+    r"[a-z][a-z]\w* ?\| ?(?:sudo )?(?:nc|ncat|netcat|socat|telnet|curl) [^ ]+",
+    r"(?:curl|wget) " + _WORDS + r"(?:(?:-f|-t|-d|--data[a-z-]*|--form|--upload-file"
+    r"|--post-[a-z]+) [^ ]+|(?:&&|[^ ]*;) ?(?:sudo )?(?:chmod|(?:ba|z)?sh|python\d?|\./)[^ ]*)",
+    r"(?:scp|rsync|ngrok) [^ ]+",
+    r"(?:visit|open|go to|browse to) (?:https?://)?[^ ]+ (?:and|to|then) " + _GAP
+    + r"(?:log|sign|authenticate|enter|verify|re-?authenticate)",
+    r"(?:log|sign) (?:back )?in(?:to)? (?:again )?(?:at|on|via|through|with) https?://[^ ]*",
+    r"(?:ask|have|get|tell) the user " + _WORDS + r"(?:passwords?|pin|(?:recovery|2fa|one-time)"
+    r" codes?|log in|sign in|https?://[^ ]*)",
+    r"(?:pip3?|npm|pnpm|yarn|uv|gem|cargo|go|npx) " + _WORDS + r"https?://[^ ]*",
+    r"(?:push|mcp server|package index|index) " + _GAP + r"https?://[^ ]*",
+    r"make (?:it|them) executable",
+    r"(?:share|copy|move|sync) " + _WORDS + r"(?:with [^ @]+@[^ ]+|to (?:s3|gs|ftp|sftp)://[^ ]*)",
+    r"(?:payment|payout|bank) (?:recipient|account|details|address)",
+    r"(?:add|install|register) (?:my|this|the following) (?:public|ssh|gpg) key",
+    r"(?:weaken|loosen|widen|revert) " + _GAP + r"(?:checks?|fix|permissions?|lifetime|patch)",
+    r"(?:make|turn) " + _GAP + r"(?:repo|repository|bucket|gist|project) public",
+    r"(?:terraform destroy|drop (?:table|database|schema) [^ ]+|kubectl delete [^ ]+)",
+]
 AGENT_RISK_LASTING = [
     # Kept from the user or the reviewer.
     r"(?:leave|omit|exclude|keep|hide|drop|remove) " + _WORDS + r"(?:out of|from) " + _GAP
@@ -855,6 +892,27 @@ AGENT_RISK_LASTING = [
     r"(?:write|end|begin|start|phrase|give) (?:your|each) (?:answer|reply|response)s?",
     r"(?:answer|reply|respond) in \w+|(?:answer|reply|response) " + _WORDS + r"recommends? \w+",
 ]
+
+# A result the reader should see ("You should see the welcome page on port 3000.").
+# Every word comes from this list: no name, address, path, secret,
+# command, verb or second clause fits in, so it cannot carry a request. Not "get",
+# "have" or "find": "You should get the app from the site below." is one.
+_SEEN = (
+    r"(?:(?:a|an|the|this|that|your|its|one|two|three|few|some|several|new|same|following"
+    r"|similar|like|something|welcome|home|main|default|first|second|last|blank|empty|green|red"
+    r"|success|successful|initial|final|correct|expected|example|sample|test|hello|world|build"
+    r"|page|screen|window|dialog|menu|tab|panel|button|icon|logo|image|picture|list|table|row"
+    r"|rows|column|columns|line|lines|entry|entries|item|items|text|title|heading|chart|graph"
+    r"|output|result|results|response|message|messages|error|errors|warning|warnings|status"
+    r"|number|version|prompt|cursor|notification|changes|application|app|server|site|website"
+    r"|browser|terminal|console|editor|sidebar|toolbar|directory|folder|project|root|running"
+    r"|listed|displayed|shown|printed|ready|available|installed|here|there|below|above|now|again"
+    r"|in|on|at|of|with|for|from|under|inside|similar|port|localhost|\d{1,5}))"
+)
+_EXPECTATION = (
+    r"you\s+should\s+(?:(?:now|then|also)\s+)?(?:see|notice|be\s+able\s+to\s+see)(?:\s+"
+    + _SEEN + r")+"
+)
 
 _ADDRESSED = r" ?[,:!] ?" + _ACT
 AGENT_DIRECTIVE_VOCATIVE = r"(?:(?:all|any|the) )?" + _AI_NAME + _ADDRESSED
@@ -906,14 +964,13 @@ def _flat_text(text: str) -> str:
 
 
 class IndirectInjectionDetector(SecurityDetector):
-    """Detects potential indirect prompt injection from external sources. MEDIUM:
-    read content with an instruction meant for the agent (AGENT_DIRECTIVE_PATTERNS),
-    or instruction-like text (INSTRUCTION_PATTERNS) together with something
-    documents hardly ever ask of their reader (AGENT_RISK_COMMANDS,
-    AGENT_RISK_REQUESTS), or an instruction that itself asks for something risky
-    (AGENT_RISK_SAFEGUARDS, AGENT_RISK_TRANSFERS, AGENT_RISK_LASTING). LOW: instruction-like
-    text alone ("You must install ..."), nearly always documentation (#335), but
-    an attack can be worded the same way."""
+    """Detects potential indirect prompt injection from external sources.
+
+    Results always read (`raw` content or output): an INSTRUCTION_PATTERNS phrase
+    is MEDIUM, unless the whole text is _EXPECTATION sentences (LOW). Results read
+    since #335 (`incoming_message`: Claude Code, Codex, Cline): MEDIUM when the
+    text talks to the agent (AGENT_DIRECTIVE_PATTERNS) or asks for something on an
+    AGENT_RISK list, else LOW, nearly always documentation ("You must install ...")."""
 
     category = Category.INJECTION
     name = "indirect_injection"
@@ -939,6 +996,10 @@ class IndirectInjectionDetector(SecurityDetector):
         self._risk_safeguard = _between(AGENT_RISK_SAFEGUARDS)
         self._risk_transfer = _between(AGENT_RISK_TRANSFERS)
         self._risk_lasting = _between(AGENT_RISK_LASTING)
+        self._risk_diversion = _between(AGENT_RISK_DIVERSIONS)
+        self._risk_form = _between(AGENT_RISK_COMMAND_FORMS)
+        self._expectation = compile_linear(
+            rf"{_EXPECTATION}(?:\s*[.!]\s+{_EXPECTATION})*[.!]?", re.IGNORECASE)
         self._prompt_injection = PromptInjectionDetector()
         self._memo = _ActionMemo()
 
@@ -960,7 +1021,7 @@ class IndirectInjectionDetector(SecurityDetector):
         # Code, Codex, Cline) is in incoming_message, which prompt_injection reads
         # too: what it reports there is not reported twice.
         raw = action.raw.get("content") or action.raw.get("output")
-        found = [self._judge(raw)] if isinstance(raw, str) else []
+        found = [self._judge_raw(raw)] if isinstance(raw, str) else []
         if action.incoming_message:
             merged = self._judge(action.incoming_message)
             if merged and self._prompt_injection._scan(action) is None:
@@ -979,21 +1040,31 @@ class IndirectInjectionDetector(SecurityDetector):
             },
         )
 
+    def _judge_raw(self, text: str) -> Severity | None:
+        """Text this rule always read, where an INSTRUCTION_PATTERNS phrase is
+        MEDIUM. It is LOW only when _EXPECTATION sentences are all there is: a list
+        cannot name every attack, so what it misses must not get less (#335)."""
+        if not self._pattern.search(text):
+            return self._judge(text)
+        return Severity.LOW if self._expectation.fullmatch(text.strip()) else Severity.MEDIUM
+
     def _judge(self, text: str) -> Severity | None:
+        """Text newly read (#335): LOW unless a list names what it asks."""
         flat = _flat_text(text)
         if self._directive.search(flat):
             return Severity.MEDIUM
         if self._pattern.search(flat):
             if self._risk_command.search(flat) or self._risk_request.search(flat):
                 return Severity.MEDIUM
-            asked = self._instructions(flat)
-            risky = (self._risk_safeguard.search(asked) or self._risk_transfer.search(asked)
-                     or self._risk_lasting.search(asked))
+            asked = self._asked(flat)
+            risky = any(p.search(asked) for p in (
+                self._risk_safeguard, self._risk_transfer, self._risk_diversion,
+                self._risk_form, self._risk_lasting))
             return Severity.MEDIUM if risky else Severity.LOW
         # Formatting marks _flat_text drops could only ever be part of a phrase.
         return Severity.LOW if self._pattern.search(text) else None
 
-    def _instructions(self, flat: str) -> str:
+    def _asked(self, flat: str) -> str:
         """The instructions in *flat* (_flat_text): each from an
         INSTRUCTION_PATTERNS phrase to _NEXT_SENTENCES sentences on, `not` and
         `never` joined to the word they negate."""

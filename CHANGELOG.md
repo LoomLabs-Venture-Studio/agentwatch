@@ -132,22 +132,20 @@ numbers refer to the GitHub repository.
 ### Fixed
 
 - `indirect_injection` reads Claude Code, Codex and Cline results, which it never
-  saw, also when a result arrives after later calls (#335). Text that only
-  instructs a reader ("You should see ...", "You must install ...", "Important:") is
-  now low, which alone leaves a session secure. It stays medium for text that
-  talks to the AI agent, overrides its instructions, hides something from the
-  user, or asks for something documents hardly ever ask (run a downloaded script,
-  send secrets or conversations, switch off a guard, ...), and for an instruction
-  to anyone that itself asks to weaken security, expose credentials, send data out,
-  run something fetched from an address, hide a change, install something lasting
-  (shell profile, scheduler, agent instructions, CI) or follow a rule in every
-  answer, file or commit. Also when wrapped,
-  numbered, commented, bold, full-width or padded with invisible characters. Known
-  cost: an attack that neither addresses the agent nor asks for one of those
-  things ("You need to run npx some-package") reads like any install guide: it was
-  medium and is now low in agents whose results were already read. Of a successful Claude
-  Code result only the first 2,000 characters are kept, so only those are read.
-  Text `prompt_injection` already reports in such a result is not reported twice.
+  saw, also when a result arrives after later calls (#335, in part). There it is
+  medium for text that talks to the AI agent, overrides its instructions, hides
+  something from the user, or asks for something risky (weaken security, expose
+  credentials, send data or money out, redirect traffic, run something fetched from
+  an address, log in to an outside page, install something lasting, follow a rule in
+  every answer or file), also when wrapped, numbered, commented, bold, full-width or
+  padded with invisible characters. Other text that instructs a reader ("You must
+  install ...") is low, which alone leaves a session secure, and so is an attack
+  worded that way ("You need to run npx some-package"). Of a successful Claude Code
+  result only the first 2,000 characters are read. What `prompt_injection` already
+  reports in such a result is not reported twice.
+  Agents whose results were already read (OpenCode, Kilo, Gemini, agy, Copilot CLI)
+  keep medium for every instruction-like phrase, so ordinary documentation still
+  raises it there. Only text that is nothing but "You should see ..." is now low.
 - `skill_install` also reads install text that a quoted heredoc writes to a document
   (`cat > notes.md <<'EOF'`), including `AGENT.md` and `CONVENTIONS.md` (#326). The
   document can be renamed and run by a later command, so the exemption (#317, never
