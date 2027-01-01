@@ -193,13 +193,36 @@ def _named_credential(path: str) -> bool:
     return False
 
 
+# The 8.3 short names Windows gives these (exact parts; the dot is dropped).
+_SHORT_NAMES = {"aws~1": ".aws", "ssh~1": ".ssh", "gnupg~1": ".gnupg", "creden~1": "credentials"}
+_ZONE = ":zone.identifier"
+
+
+def credential_view(path: str) -> str:
+    """*path* as the credential rules should read it (#303): 8.3 short names
+    spelled out (`AWS~1\\CREDEN~1`), and the `Zone.Identifier` mark Windows
+    keeps next to a downloaded env file (`.env:Zone.Identifier`: where it came
+    from, none of its text) not named after that file; its directories still
+    count. Any other path unchanged."""
+    if "~1" in path:
+        path = "/".join(
+            _SHORT_NAMES.get(p.lower(), p) for p in path.replace("\\", "/").split("/"))
+    if path.lower().endswith(_ZONE):
+        cut = max(path.rfind("/"), path.rfind("\\")) + 1
+        if is_env_file(path[cut:-len(_ZONE)].lower()):
+            return path[:cut] + "Zone.Identifier"
+    return path
+
+
 def is_sensitive_path(path: str | None) -> bool:
     """Check if a path matches known sensitive patterns, POSIX or Windows
     form (`C:\\Users\\dev\\.aws\\credentials`, `.env::$DATA`), or names a
     credential file (_named_credential: `.env.local`, `.git-credentials`,
-    `~/.kube/config`, `~/.claude/.credentials.json`, ...)."""
+    `~/.kube/config`, `~/.claude/.credentials.json`, ...). Read through
+    credential_view, so an env file's `Zone.Identifier` mark is not the file."""
     if not path:
         return False
+    path = credential_view(path)
     return any(SENSITIVE_PATH_REGEX.search(p) for p in _path_forms(path)) \
         or _named_credential(path)
 
@@ -291,6 +314,7 @@ def is_credential_like_path(path: str | None, *, code_files: bool = False) -> bo
     """
     if not path:
         return False
+    path = credential_view(path)
     extra = code_files or not _code_file(path)
     return any(
         SENSITIVE_PATH_REGEX.search(p) or (extra and CREDENTIAL_EXTRA_PATTERN.search(p))
