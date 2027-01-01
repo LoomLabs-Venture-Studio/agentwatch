@@ -22,7 +22,7 @@ from pathlib import Path
 import _qa_secret_cases
 import pytest
 
-from agentwatch.detectors.base import Severity, warning_dedup_key
+from agentwatch.detectors.base import PER_COMMAND_SIGNALS, Severity, warning_dedup_key
 from agentwatch.detectors.registry import create_registry
 from agentwatch.detectors.security import example_keys
 from agentwatch.detectors.security.credentials import SecretInOutputDetector
@@ -258,7 +258,12 @@ REAL_LATER = [
 
 
 def _secret_in(found: dict[str, list[str]]) -> dict[str, list[str]]:
-    return {k: v for k, v in found.items() if not k.startswith("secret_leak|")}
+    """secret_in_* signal -> the severities of its findings (#356: one per secret)."""
+    out: dict[str, list[str]] = {}
+    for k, v in found.items():
+        if not k.startswith("secret_leak|"):
+            out.setdefault(_FP.sub("", k), []).extend(v)
+    return out
 
 
 @pytest.mark.parametrize("later", REAL_LATER)
@@ -268,7 +273,8 @@ def test_an_example_write_does_not_mask_a_later_real_command(later, monkeypatch)
         {"command": later},
     ]
     dev = _secret_in(_develop(monkeypatch, actions))
-    assert dev == {"secret_in_output": ["critical"]}
+    # The real one in the command has a finding of its own (#356).
+    assert dev == {"secret_in_output": ["critical"], "secret_in_command": ["high"]}
     assert _secret_in(_scan(actions)) == dev
 
 
@@ -276,7 +282,8 @@ def test_an_example_write_does_not_mask_a_later_real_command(later, monkeypatch)
 def test_an_example_output_does_not_mask_a_real_command_on_one_action(later, monkeypatch):
     actions = [{"tool_name": "Bash", "outgoing_data": AWS_ID, "command": later}]
     dev = _secret_in(_develop(monkeypatch, actions))
-    assert dev == {"secret_in_output": ["critical"]}
+    # The real one in the command has a finding of its own (#356).
+    assert dev == {"secret_in_output": ["critical"], "secret_in_command": ["high"]}
     assert _secret_in(_scan(actions)) == dev
 
 
@@ -363,10 +370,13 @@ EXPECTED = json.loads(
 
 
 def _qa_scan(actions: list[dict]) -> dict[str, list[str]]:
-    """Every security finding, fingerprint removed (it is per machine)."""
+    """Every security finding, fingerprint removed (it is per machine). Of a
+    signal with one finding per match (#356) the worst: what develop showed."""
     out: dict[str, list[str]] = {}
     for w in {(warning_dedup_key(w), w.severity.value) for w in _warnings(actions)}:
         out.setdefault(_FP.sub("", w[0]), []).append(w[1])
+    for signal in PER_COMMAND_SIGNALS & out.keys():
+        out[signal] = [max(out[signal], key=_RANK.__getitem__)]
     return {k: sorted(v) for k, v in out.items()}
 
 

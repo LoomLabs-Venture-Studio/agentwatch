@@ -17,6 +17,8 @@ A finding's id is the first 12 hex chars of the sha256 of its
 (``ID_DETAIL_KEYS``: the command, host, ...). The key can hold paths, so only
 the hash is shown or stored. Paths and secret fingerprints are local to a
 machine and checkout: so are ids; ``signal`` entries are the portable ones.
+Where that leaves only the signal name (``prompt_injection``), the session's
+first finding has the id of the name and each further match an id of its own.
 
 Only security findings are ever suppressed; a suppressed finding is kept in
 the output, marked, and left out of the score. ``resolve`` decides how far a
@@ -142,9 +144,11 @@ def _id_parts(warning: Any) -> list[str]:
     )
 
     details = warning.details if isinstance(warning.details, dict) else {}
+    fingerprint = None
     if warning.signal in PER_COMMAND_SIGNALS:
         # The id is of the command shown, as before #269: ids already in an
         # ignore.toml keep working, and are the same on every machine.
+        fingerprint = details.get("fingerprint")
         details = {k: v for k, v in details.items() if k != "fingerprint"}
         warning = replace(warning, details=details)
     parts = [warning_dedup_key(warning)]
@@ -157,6 +161,11 @@ def _id_parts(warning: Any) -> list[str]:
         if key not in _IDENTITY_DETAIL_KEYS and isinstance(value, int) \
                 and not isinstance(value, bool):
             parts.append(f"{key}={value}")
+    if fingerprint and warning.later and parts == [warning.signal]:
+        # No command in the id: the first finding of the session keeps the id it
+        # always had, a later one has its own, so that suppressing the first
+        # never hides another match (#356).
+        parts.append(f"match={fingerprint}")
     return parts
 
 

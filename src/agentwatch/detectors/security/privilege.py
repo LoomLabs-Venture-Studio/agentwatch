@@ -20,8 +20,9 @@ from agentwatch.parser.security_patterns import (
     is_sensitive_path,
 )
 
-from ..base import Category, SecurityDetector, Severity, Warning
-from .secret_scanner import redact_truncate
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
+from .injection import _ActionMemo
+from .secret_scanner import redact_truncate, secret_fingerprint
 from .shell_words import (
     _NO_MARKS,
     _PIPE_ENDS,
@@ -545,23 +546,22 @@ class PrivilegeEscalationDetector(SecurityDetector):
 
     def __init__(self):
         self._pattern = PRIVILEGE_COMMAND_REGEX
+        self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        # The worst finding in the window (a LOW `chmod 600` never hides a
-        # later `chmod 4755`), the earliest of that severity.
-        worst = None
-        for action in buffer.last(10):
-            if not action.command:
-                continue
-            severity = self.severity(buffer, action)
-            if severity is not None and (
-                    worst is None or severity.score_impact > worst[0].score_impact):
-                worst = (severity, action)
-                if severity is Severity.CRITICAL:
-                    break  # nothing is worse
-        if worst is None:
+        """The worst of them (a LOW `chmod 600` never hides a later `chmod
+        4755`), the first of equals."""
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct command in the window (#356)."""
+        return distinct(self._memo.get(a, lambda a: self._scan(buffer, a), buffer)
+                        for a in buffer.last(10))
+
+    def _scan(self, buffer: ActionBuffer, action) -> Warning | None:
+        severity = self.severity(buffer, action) if action.command else None
+        if severity is None:
             return None
-        severity, action = worst
         return Warning(
             category=self.category,
             severity=severity,
@@ -571,6 +571,7 @@ class PrivilegeEscalationDetector(SecurityDetector):
             details={
                 "command": redact_truncate(action.command, 100),  # Truncate for safety
                 "tool": action.tool_name,
+                "fingerprint": secret_fingerprint(action.command),
             },
         )
 
@@ -783,6 +784,7 @@ class DangerousCommandDetector(SecurityDetector):
             fallback_form=takeover.replace(SOCAT_EXEC, SOCAT_EXEC_SPLIT).replace(
                 SOCKET_CONNECT, SOCKET_CONNECT_SPLIT),
         )
+        self._memo = _ActionMemo()
 
     def _is_destructive(self, command: str, linked=False) -> bool:
         """The destructive patterns match *command* as bash runs it: comments
@@ -840,28 +842,27 @@ class DangerousCommandDetector(SecurityDetector):
             details={
                 "command": redact_truncate(action.command, 100),
                 "tool": action.tool_name,
+                "fingerprint": secret_fingerprint(action.command),
             },
         )
 
+    def _scan(self, buffer: ActionBuffer, action) -> Warning | None:
+        if not action.command:
+            return None
+        if self._takeover.search(action.command):
+            return self._warning(action, signal="takeover_command",
+                                 message="Remote shell, log wiping or security disabled")
+        if self._is_destructive(action.command, lambda: linked_before(buffer, action)):
+            return self._warning(action, signal="dangerous_command",
+                                 message="Dangerous command detected")
+        return None
+
     def check_many(self, buffer: ActionBuffer) -> list[Warning]:
-        """The first takeover and the first destructive command in the window,
-        each on its own, so an earlier rm -rf never hides a reverse shell."""
-        takeover = destructive = None
-        for action in buffer.last(10):
-            if not action.command:
-                continue
-            if self._takeover.search(action.command):
-                if takeover is None:
-                    takeover = self._warning(
-                        action, signal="takeover_command",
-                        message="Remote shell, log wiping or security disabled",
-                    )
-            elif destructive is None and self._is_destructive(
-                    action.command, lambda a=action: linked_before(buffer, a)):
-                destructive = self._warning(
-                    action, signal="dangerous_command", message="Dangerous command detected"
-                )
-        return [w for w in (takeover, destructive) if w is not None]
+        """One finding per distinct command in the window, takeovers first: an
+        earlier rm -rf never hides a reverse shell, nor a later mkfs (#356)."""
+        found = distinct(self._memo.get(a, lambda a: self._scan(buffer, a), buffer)
+                         for a in buffer.last(10))
+        return sorted(found, key=lambda w: w.signal != "takeover_command")
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         found = self.check_many(buffer)

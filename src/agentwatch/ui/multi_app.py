@@ -26,7 +26,7 @@ from agentwatch.agents import DISPLAY_NAMES, adapter_for, display_name
 from agentwatch.alerts import BASELINE_S, _label, _usd, tui_warn, who
 from agentwatch.coach import state_path
 from agentwatch.detectors import create_registry
-from agentwatch.detectors.base import Severity, format_usd, warning_dedup_key
+from agentwatch.detectors.base import Severity, cut_list, format_usd, warning_dedup_key
 from agentwatch.detectors.registry import SessionScan
 from agentwatch.detectors.security.network import _flaggable
 from agentwatch.discovery import (
@@ -189,7 +189,7 @@ def _context_style(pct: int | None) -> str:
 
 
 def _top_warnings(warnings: list["Warning"], n: int) -> list["Warning"]:
-    return sorted(warnings, key=lambda w: _SEVERITY_RANK[w.severity])[:n]
+    return cut_list(sorted(warnings, key=lambda w: _SEVERITY_RANK[w.severity]), n)
 
 
 def _signal(warnings: list["Warning"]) -> tuple[str, str]:

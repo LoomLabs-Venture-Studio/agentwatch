@@ -10,8 +10,9 @@ from typing import NamedTuple
 from agentwatch._regex import TINY_BOUND, compile_linear
 from agentwatch.parser.models import ActionBuffer
 
-from ..base import Category, SecurityDetector, Severity, Warning
-from .secret_scanner import redact_truncate
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
+from .injection import _ActionMemo
+from .secret_scanner import redact_truncate, secret_fingerprint
 from .shell_words import bounded, code_view, strip_heredoc_bodies
 
 
@@ -671,24 +672,17 @@ class RemoteScriptDetector(SecurityDetector):
 
     def __init__(self, window: int = 10):
         self.window = window
-        # id(action) -> (action, verdict): each command is checked once.
-        self._seen: dict[int, tuple[object, bool]] = {}
+        self._memo = _ActionMemo()  # each command is checked once
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        recent = buffer.last(self.window)
-        seen: dict[int, tuple[object, bool]] = {}
-        hit = None
-        for action in recent:
-            kept = self._seen.get(id(action))
-            if kept is not None and kept[0] is action:
-                verdict = kept[1]
-            else:
-                verdict = runs_remote_script(action.command)
-            seen[id(action)] = (action, verdict)
-            if verdict and hit is None:
-                hit = action
-        self._seen = seen
-        if hit is None:
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct command in the window (#356)."""
+        return distinct(self._memo.get(a, self._scan) for a in buffer.last(self.window))
+
+    def _scan(self, action) -> Warning | None:
+        if not runs_remote_script(action.command):
             return None
         return Warning(
             category=self.category,
@@ -696,7 +690,8 @@ class RemoteScriptDetector(SecurityDetector):
             signal="remote_script",
             message="Command runs a downloaded or decoded script without review",
             details={
-                "command": redact_truncate(hit.command, 100),
-                "tool": hit.tool_name,
+                "command": redact_truncate(action.command, 100),
+                "tool": action.tool_name,
+                "fingerprint": secret_fingerprint(action.command),
             },
         )

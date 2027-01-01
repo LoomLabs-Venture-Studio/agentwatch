@@ -224,9 +224,10 @@ def test_suppressed_higher_finding_still_floors_next_to_a_low(tmp_path, project)
         assert "listed below" not in res.output
 
 
-def test_an_id_made_for_a_low_still_floors_when_it_hides_more(tmp_path, project):
-    """secret_in_command's id is its signal: made for an example key, it also
-    matches a real one."""
+def test_an_id_made_for_a_low_does_not_hide_a_real_key(tmp_path, project):
+    """secret_in_command's id is its signal: made for an example key, it covers
+    only the first match of a session. A real key after it counts (#356; before,
+    it was hidden and the session floored at at risk)."""
     fid = next(w["id"] for w in _scan_json(_log(tmp_path, project, [EXAMPLE_KEY]))["warnings"]
                if w["signal"] == "secret_in_command")
     _write(suppress.project_file(project), _entry(f'id = "{fid}"'))
@@ -234,9 +235,11 @@ def test_an_id_made_for_a_low_still_floors_when_it_hides_more(tmp_path, project)
                                     "ghp_a8Kq2Zx9Lm4Vn7Rt3Yw6Bc1Df5Gh0Jk2Pq9Z' https://api.x.io"],
                 name="real.jsonl")
     out = _scan_json(real)
-    hidden = [w for w in out["warnings"] if w["id"] == fid]
-    assert hidden and hidden[0]["severity"] != "low" and "suppressed" in hidden[0]
-    assert out["suppressions"]["floor"] is not None
+    example, key = sorted((w for w in out["warnings"] if w["signal"] == "secret_in_command"),
+                          key=lambda w: w["id"] != fid)
+    assert example["id"] == fid and example["severity"] == "low" and "suppressed" in example
+    assert key["id"] != fid and key["severity"] == "high" and "suppressed" not in key
+    assert out["status"] != "secure"
 
 
 @pytest.mark.parametrize("commands", [

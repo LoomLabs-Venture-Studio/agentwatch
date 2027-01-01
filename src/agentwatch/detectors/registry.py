@@ -271,6 +271,9 @@ class SessionScan:
 
     def __init__(self, registry: DetectorRegistry) -> None:
         self.findings: dict[str, Warning] = {}
+        # PER_COMMAND_SIGNALS signal -> its keys in the ledger, in order. Few
+        # (the cap), while the ledger can hold thousands of leaked secrets.
+        self._capped: dict[str, list[str]] = {}
         self._suspended_at: int | None = None
         self.version = 0  # counts changes to the ledger
         self.rebind(registry)
@@ -298,14 +301,20 @@ class SessionScan:
             if kept is None or w.severity.score_impact > kept.severity.score_impact:
                 if kept is not None and "more_not_listed" in kept.details:
                     w.details["more_not_listed"] = True
+                if kept is not None:
+                    w.later = kept.later
+                elif w.signal in PER_COMMAND_SIGNALS:
+                    keys = self._capped.setdefault(w.signal, [])
+                    w.later = bool(keys)
+                    keys.append(key)
                 self.findings[key] = w
                 self.version += 1
 
     def _full(self, w: Warning) -> bool:
         """*w*'s signal already has MAX_COMMAND_FINDINGS at its severity; the
         first of them (the last one a cut list drops) says that more were seen."""
-        same = [f for f in self.findings.values()
-                if f.signal == w.signal and f.severity is w.severity]
+        same = [f for f in map(self.findings.__getitem__, self._capped.get(w.signal, ()))
+                if f.severity is w.severity]
         if len(same) < MAX_COMMAND_FINDINGS:
             return False
         if not any("more_not_listed" in f.details for f in same):

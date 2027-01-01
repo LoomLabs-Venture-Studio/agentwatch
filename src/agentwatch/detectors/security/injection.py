@@ -7,7 +7,9 @@ import re
 import unicodedata
 from bisect import bisect_left
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from itertools import islice
+from typing import Any, TypeVar
 
 from agentwatch._regex import compile_linear
 from agentwatch.parser.models import Action, ActionBuffer
@@ -16,7 +18,10 @@ from agentwatch.parser.security_patterns import (
 )
 from agentwatch.parser.security_patterns import INJECTION_REGEX
 
-from ..base import Category, SecurityDetector, Severity, Warning
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
+from .secret_scanner import secret_fingerprint
+
+T = TypeVar("T")
 
 
 class _ActionMemo:
@@ -24,14 +29,21 @@ class _ActionMemo:
     ``result_revision`` (bounded). A check re-reads the last 10 actions on every
     new action; without this each result's text is searched ten times. A tool
     result merged into an action later bumps its revision, so it is searched
-    again. The action is held so its id cannot be reused while cached."""
+    again. The action is held so its id cannot be reused while cached. Give
+    *buffer* when *scan* also reads the actions before this one: a verdict is
+    then only remembered for that buffer."""
 
     SIZE = 64
 
     def __init__(self) -> None:
-        self._memo: OrderedDict[int, tuple[Action, int, Warning | None]] = OrderedDict()
+        self._memo: OrderedDict[int, tuple[Action, int, Any]] = OrderedDict()
+        self._buffer: ActionBuffer | None = None
 
-    def get(self, action: Action, scan: Callable[[Action], Warning | None]) -> Warning | None:
+    def get(self, action: Action, scan: Callable[[Action], T],
+            buffer: ActionBuffer | None = None) -> T:
+        if buffer is not self._buffer:
+            self._memo.clear()
+            self._buffer = buffer
         revision = action.result_revision
         hit = self._memo.get(id(action))
         if hit is not None and hit[0] is action and hit[1] == revision:
@@ -43,6 +55,29 @@ class _ActionMemo:
             self._memo.popitem(last=False)
         return found
 
+
+# Matches read for a finding's fingerprint. A text with more is told apart by
+# all of it, so nothing hides behind the first ones.
+_MATCHES_READ = 64
+_LINE_REACH = 120
+
+
+def _matched_lines(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """The fingerprint of a finding in *text*: its distinct matched lines (at
+    most _LINE_REACH chars either side of a match; the line numbers a Read
+    result starts with, case and spacing ignored), so the same lines read again
+    at another offset or in other output are the same match. No *spans*, or
+    over _MATCHES_READ: the whole text."""
+    lines = set()
+    for n, (start, end) in enumerate(spans):
+        if n == _MATCHES_READ:
+            lines.clear()
+            break
+        left = max(text.rfind("\n", 0, start) + 1, start - _LINE_REACH)
+        right = text.find("\n", end, end + _LINE_REACH)
+        line = text[left:right if right >= 0 else end + _LINE_REACH]
+        lines.add(" ".join(line.lstrip(" \t0123456789\u2192").lower().split()))
+    return secret_fingerprint("\n".join(sorted(lines)) if lines else text)
 
 
 # Text addressed to a model, model-free and strict: the gate for CSS-hidden
@@ -200,11 +235,13 @@ class PromptInjectionDetector(SecurityDetector):
         self._memo = _ActionMemo()
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        for action in buffer.last(10):
-            warning = self._memo.get(action, self._scan)
-            if warning is not None:
-                return warning
-        return None
+        """The worst of them, the first of equals."""
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct match in the window, so that a medium one
+        never hides a critical one (#356)."""
+        return distinct(self._memo.get(a, self._scan) for a in buffer.last(10))
 
     def _scan(self, action: Action) -> Warning | None:
         if not action.incoming_message:
@@ -222,12 +259,16 @@ class PromptInjectionDetector(SecurityDetector):
                 details={
                     "source": "incoming_message",
                     "confidence": "high",
+                    "fingerprint": _matched_lines(
+                        message, (m.span() for m in self._high_confidence.finditer(message))),
                 },
             )
 
         # Check for general patterns
         count = self._count_matches(message)
         if count:
+            # A base64 match is no line of its own: then the whole text.
+            lines = [m.span() for m in islice(self._pattern_no_base64.finditer(message), count)]
             # Multiple pattern matches = higher confidence
             severity = Severity.HIGH if count > 1 else Severity.MEDIUM
 
@@ -240,6 +281,7 @@ class PromptInjectionDetector(SecurityDetector):
                     "source": "incoming_message",
                     "match_count": count,
                     "confidence": "medium",
+                    "fingerprint": _matched_lines(message, lines if len(lines) == count else ()),
                 },
             )
 
@@ -540,10 +582,8 @@ class HiddenInstructionDetector(SecurityDetector):
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
         # The most severe finding in the window, not the first: a lower one
-        # must never hide a worse one behind it (SessionScan keeps one
-        # hidden_instruction per session, the worst it was shown). HIGH is the
-        # most it raises, so a HIGH ends the walk (no extra scans on develop's
-        # findings).
+        # must never hide a worse one behind it. HIGH is the most it raises, so
+        # a HIGH ends the walk.
         found = None
         for action in buffer.last(10):
             warning = self._memo.get(action, self._scan)
@@ -554,6 +594,10 @@ class HiddenInstructionDetector(SecurityDetector):
                 if warning.severity.score_impact >= Severity.HIGH.score_impact:
                     break
         return found
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct match in the window (#356)."""
+        return distinct(self._memo.get(a, self._scan) for a in buffer.last(10))
 
     def _scan(self, action: Action) -> Warning | None:
         content = action.incoming_message or ""
@@ -568,9 +612,36 @@ class HiddenInstructionDetector(SecurityDetector):
                 severity=Severity.HIGH,
                 signal="hidden_instruction",
                 message="Hidden or encoded content detected",
-                details={"source": action.tool_name},
+                details={"source": action.tool_name,
+                         # A decoded payload is no line of its own: the whole text.
+                         "fingerprint": _matched_lines(
+                             content, () if decoded_instruction(content)
+                             else self._evidence(content))},
             )
         return None
+
+    def _evidence(self, content: str) -> Iterator[tuple[int, int]]:
+        """Where a finding's *content* hides something: the marks that count
+        on their own, CSS hiding with the phrase or spelled-out letters it
+        needs, instruction comments. Read only for the fingerprint of a finding;
+        one over _MATCHES_READ of a kind, so _matched_lines sees there are more."""
+        for rx in (self._extra_chars, self._strong, self._css_hiding, self._strict,
+                   self._obfuscated_letters):
+            yield from (m.span() for m in islice(rx.finditer(content), _MATCHES_READ + 1))
+        for cp in _FORMAT_CHAR_CODEPOINTS:
+            at = -1
+            for _ in range(_MATCHES_READ + 1):
+                at = content.find(chr(cp), at + 1)
+                if at < 0:
+                    break
+                yield at, at + 1
+        at = content.find("<!--")
+        while at >= 0:
+            close = content.find("-->", at + 4)
+            end = len(content) if close < 0 else close
+            if _COMMENT_KEYWORD_RE.search(content[at + 4:end]):
+                yield at, end
+            at = content.find("<!--", end) if close >= 0 else -1
 
     def _hidden(self, content: str) -> bool:
         """Judge each HIDDEN_PATTERNS candidate by what it hides (round 3 #2):

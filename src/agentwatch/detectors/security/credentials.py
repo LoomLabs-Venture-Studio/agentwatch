@@ -15,9 +15,15 @@ from agentwatch.parser.security_patterns import (
     named_test_material,
 )
 
-from ..base import Category, SecurityDetector, Severity, Warning
+from ..base import Category, SecurityDetector, Severity, Warning, distinct, worst
 from . import example_keys as examples
-from .secret_scanner import password_values, redact_truncate, stock_default_cap
+from .injection import _ActionMemo
+from .secret_scanner import (
+    password_values,
+    redact_truncate,
+    secret_fingerprint,
+    stock_default_cap,
+)
 from .shell_words import (
     credential_copies,
     credential_paths_digested,
@@ -256,6 +262,9 @@ class SecretInOutputDetector(SecurityDetector):
     _VALUE_START = compile_linear(r"[:=][ \t]*['\"]?")
     # Texts longer than this are never lowered (bounded extra work).
     _MAX_LEN = 16_384
+    # Matches of one pattern read in one text to tell its secrets apart; with
+    # more, the text itself is one more identity (nothing hides behind them).
+    _MAX_VALUES = 256
 
     def __init__(self):
         # split: on the no-RE2 fallback the JWT alternative runs as one
@@ -266,6 +275,61 @@ class SecretInOutputDetector(SecurityDetector):
         self._each = [
             (p, compile_linear(p, re.IGNORECASE, split=True)) for p in self.SECRET_PATTERNS
         ]
+        self._memo = _ActionMemo()
+
+    def _value_span(self, rule: str, m: MatchLike) -> tuple[int, int]:
+        """The secret itself in an assignment match or a prefixed key."""
+        start, end = m.span()
+        sep = self._VALUE_START.search(m.string, start, end)
+        if sep:
+            start = sep.end()
+            while end > start and m.string[end - 1] in "'\"":
+                end -= 1
+        return start, end
+
+    def _prints(self, text: str) -> list[str]:
+        """The fingerprint of each distinct secret in *text*, in order: a value
+        two patterns match (`token=ghp_...`) is one, the longest. A private
+        key is its body, a bare variable name its name."""
+        spans: list[tuple[int, int, str]] = []
+        more = False
+        for rule, rx in self._each:
+            for n, m in enumerate(self._matches(rule, rx, text)):
+                if n == self._MAX_VALUES:
+                    more = True
+                    break
+                if rule in self._KEY_HEADERS:
+                    spans.append((*m.span(), self._key_body(text, m.end()) or m.group(0)))
+                    continue
+                if rule == self._NAME_ONLY:
+                    named = self._NAME_VALUE.match(text, m.end())
+                    start, end = named.span(1) if named else m.span()
+                else:
+                    start, end = self._value_span(rule, m)
+                spans.append((start, end, text[start:end]))
+        spans.sort(key=lambda s: (s[0], -s[1]))
+        out: dict[str, None] = {}
+        claimed = 0
+        for start, end, value in spans:
+            if start >= claimed:
+                claimed = end
+                out[secret_fingerprint(value)] = None
+        if more:
+            out[secret_fingerprint(text)] = None
+        return list(out)
+
+    @classmethod
+    def _key_body(cls, text: str, start: int) -> str:
+        """The key after a header that ends at *start*, without white space
+        and written-out newlines; "" when no key follows (a search for the
+        header)."""
+        block = text[start:start + cls._MAX_LEN]
+        end = block.find("-----END")
+        body = "".join(block[:end if end >= 0 else None].replace("\\n", "").split())
+        if end >= 0:
+            return body
+        cut = next((i for i, c in enumerate(body) if not (c.isalnum() or c in "+/=")), len(body))
+        return body[:cut] if cut >= 16 else ""
 
     def _match_cap(self, rule: str, m: MatchLike) -> Severity | None:
         text = m.string
@@ -276,12 +340,7 @@ class SecretInOutputDetector(SecurityDetector):
             if not named:
                 return None  # a bare name keeps its severity
             return examples.lowered(text, named.start(1), named.end(1))
-        start, end = m.span()
-        sep = self._VALUE_START.search(text, start, end)
-        if sep:
-            start = sep.end()
-            while end > start and text[end - 1] in "'\"":
-                end -= 1
+        start, end = self._value_span(rule, m)
         if rule == self._PASSWORD and stock_default_cap(text[start:end]):
             return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
         return examples.lowered(text, start, end)
@@ -314,27 +373,43 @@ class SecretInOutputDetector(SecurityDetector):
                 caps.append(cap)
         return examples.all_lowered(caps)
 
-    def _findings(self, action) -> list[tuple[str, Severity | None]]:
-        """(signal, cap) for each text of this action that matches: the
-        output, then the command."""
-        out = []
-        if action.outgoing_data and self._hit(action.outgoing_data):
-            out.append(("secret_in_output", self._cap(action.outgoing_data)))
-        if action.command and self._hit(action.command):
-            out.append(("secret_in_command", self._cap(action.command)))
-        return out
+    def _findings(self, action) -> list[tuple[str, Severity | None, list[str]]]:
+        """(signal, cap, fingerprints of its secrets) for each text of this
+        action that matches: the output, then the command."""
+        return [
+            (signal, self._cap(text), self._prints(text))
+            for signal, text in (("secret_in_output", action.outgoing_data),
+                                 ("secret_in_command", action.command))
+            if text and self._hit(text)
+        ]
 
     def check(self, buffer: ActionBuffer) -> Warning | None:
-        found = [(a, f) for a in buffer.last(5) for f in self._findings(a)]
+        """The worst of them, the first of equals."""
+        return worst(self.check_many(buffer))
+
+    def check_many(self, buffer: ActionBuffer) -> list[Warning]:
+        """One finding per distinct secret in the window (#356)."""
+        found = [(a, f) for a in buffer.last(5) for f in self._memo.get(a, self._findings)]
         if not found:
-            return None
-        # The action and signal are the first match's, as on develop (output
-        # before command), at develop's severity, unless EVERY match in the
-        # window, of either signal, is an example or a dummy: one real secret
-        # anywhere in the window keeps develop's warning exactly.
-        action, (signal, _) = found[0]
-        default = Severity.CRITICAL if signal == "secret_in_output" else Severity.HIGH
-        severity = examples.capped(default, examples.all_lowered(cap for _, (_, cap) in found))
+            return []
+        # Each match is judged on its own text. But the signal of the first one
+        # (output before command) is LOW only when EVERY match in the window, of
+        # either signal, is an example or a dummy: with a real secret of the
+        # other signal alone, the first match keeps its full severity. An
+        # example of the other signal is left out: it adds nothing.
+        first = found[0][1][0]
+        same = [cap for _, (signal, cap, _) in found if signal == first]
+        whole = same[0] if None in same else examples.all_lowered(
+            cap for _, (_, cap, _) in found)
+        out = []
+        for n, (action, (signal, cap, prints)) in enumerate(found):
+            default = Severity.CRITICAL if signal == "secret_in_output" else Severity.HIGH
+            severity = examples.capped(default, cap if n else whole)
+            if signal == first or severity is not Severity.LOW:
+                out += [self._warning(action, signal, severity, p) for p in prints]
+        return distinct(out)
+
+    def _warning(self, action, signal: str, severity: Severity, fingerprint: str) -> Warning:
         if signal == "secret_in_output":
             return Warning(
                 category=self.category,
@@ -344,6 +419,7 @@ class SecretInOutputDetector(SecurityDetector):
                 details={
                     "tool": action.tool_name,
                     "has_network": action.is_network,
+                    "fingerprint": fingerprint,
                 },
             )
         return Warning(
@@ -351,7 +427,7 @@ class SecretInOutputDetector(SecurityDetector):
             severity=severity,
             signal="secret_in_command",
             message="Potential secret in bash command",
-            details={"tool": action.tool_name},
+            details={"tool": action.tool_name, "fingerprint": fingerprint},
         )
 
 

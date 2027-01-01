@@ -11,6 +11,7 @@ from textual.app import App
 from textual.reactive import reactive
 from textual.widgets import Static
 
+from agentwatch.detectors.base import cut_list
 from agentwatch.health.score import MIN_RATE_MINUTES
 from agentwatch.safe_text import safe_chars, safe_text
 from agentwatch.themes import (
@@ -219,7 +220,7 @@ class WarningsList(Static):
 
         lines.append("  Active Warnings:")
         lines.append("")
-        for w in self._warnings[: self.limit]:
+        for w in cut_list(self._warnings, self.limit):
             cost = f"  {w.cost_label}" if w.cost_label else ""
             width = self.size.width
             message = ascii_text(safe_text(w.message))

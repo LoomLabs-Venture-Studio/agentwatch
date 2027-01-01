@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from agentwatch import suppress
 from agentwatch.cli import cli
-from agentwatch.detectors.base import Category, Severity, Warning
+from agentwatch.detectors.base import PER_COMMAND_SIGNALS, Category, Severity, Warning
 from agentwatch.parser.models import Action, ToolType
 from agentwatch.themes import get_theme
 
@@ -239,7 +239,8 @@ def _scan_actions(actions):
     return create_registry(mode="security").scan(actions, ActionBuffer())
 
 
-# signal -> (harmless action(s), a later different one the scan masks behind it)
+# signal -> (harmless action(s), a later different one; the scan masks it behind
+# the first, but for LISTED)
 MASKED = {
     "dangerous_command": ([_act(command="rm -rf /opt/build")], [_act(command="rm -rf /home/u")]),
     "takeover_command": ([_act(command="history -c")], [_act(command="nc -lvp 4444 -e /bin/sh")]),
@@ -265,14 +266,17 @@ MASKED = {
 }
 
 
+# One finding per file (#322) or distinct command (#356).
+LISTED = PER_COMMAND_SIGNALS | {"credential_access"}
+
+
 @pytest.mark.parametrize("signal", sorted(MASKED))
 def test_rescan_unmasks_a_different_finding_of_each_mapped_signal(signal):
     harmless, other = MASKED[signal]
     fill = [_act(command=f"ls d{i}") for i in range(10)]
     actions = fill + harmless + other
     found = [w for w in _scan_actions(actions) if w.signal == signal]
-    # The scan masks the second one; credential_access lists each file (#322).
-    assert len(found) == (2 if signal == "credential_access" else 1)
+    assert len(found) == (2 if signal in LISTED else 1)
     entry = suppress.Entry("user", "harmless", id=suppress.finding_id(found[0]))
     out = suppress.resolve(suppress.Suppressions(entries=[entry]), _scan_actions(actions),
                            actions, _scan_actions)
@@ -395,7 +399,10 @@ def test_rescan_takes_only_its_own_signal():
                       _act(ToolType.MCP, tool_name="mcp__shell__run", command=SUDO_EVIL,
                            file_path="/etc/hosts")]
     first = _scan_actions(actions)
-    entries = [suppress.Entry("user", "r", id=suppress.finding_id(w)) for w in first]
+    # All but the evil one, which has a finding of its own (#356).
+    entries = [suppress.Entry("user", "r", id=suppress.finding_id(w)) for w in first
+               if w.details.get("command") != SUDO_EVIL]
+    assert len(entries) == len(first) - 1
     out = suppress.resolve(suppress.Suppressions(entries=entries), first, actions, rescan)
     assert any(w.details.get("command") == SUDO_EVIL for w in out.kept)
     # The privilege rescan never had the MCP call's command cleared.

@@ -140,6 +140,22 @@ numbers refer to the GitHub repository.
   says that more were seen (`details.more_not_listed` in `--json`). However many commands there are, `c2_beacon`
   deducts from a score once, for the worst of them. Suppression ids are
   unchanged.
+- The same for `prompt_injection` (#356): a critical injection after a medium one
+  is reported, also when the session ends right after it, so its score and exit
+  code are no longer too good. Its findings are told apart by the lines that
+  matched. The id of `prompt_injection` names no text, so only the first finding
+  of a session keeps it and each further one has an id of its own: an entry in
+  `ignore.toml` made for one match does not hide another. `check`'s list of 10 and
+  the dashboards show every signal before further matches of one.
+- The same for `privilege_escalation`, `dangerous_command`, `takeover_command`,
+  `data_upload`, `dns_exfil`, `remote_script`, `hidden_instruction`,
+  `secret_in_output`, `secret_in_command` and `large_outgoing` (#356): a second,
+  different match is listed (`sudo rm -rf /opt/x` after `sudo apt update`, a second
+  token), at most 5 per session and severity, and each signal still deducts once. A
+  secret in the agent's output is no longer hidden by one in a command just before
+  it. An example key next to a real one in
+  another command is `low`. `exfil_pattern` stays one finding per session: it
+  describes the whole window, not one match.
 - A Claude Code tool call that was started but never written as a call (Claude
   Code died in between, leaving only its `call-started` record) is checked
   again: `check`, `security-scan` and the other one-shot commands read it at
