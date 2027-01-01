@@ -624,7 +624,7 @@ class HiddenInstructionDetector(SecurityDetector):
 # talks to the AI agent, or wants something done that documents hardly ever ask of
 # their reader. Matched on _flat_text, so a phrase may be wrapped, numbered,
 # commented, bold or spaced out. In the first 2,000 characters (what a Claude Code
-# result keeps) of 6,653 public docs, the old rule raised MEDIUM on 612, this on 23.
+# result keeps) of 6,653 public docs, the old rule raised MEDIUM on 612, this on 34.
 _AI_NAME = (
     r"(?:(?:ai|llm|autonomous|ai-powered|coding|ai coding|automated)[- ]"
     r"(?:assistant|agent|model|system|bot|reviewer|tool)s?"
@@ -742,6 +742,120 @@ AGENT_RISK_REQUESTS = [
     r"(?:this|any|every|all) " + _HELPER_MUST,
 ]
 
+# What the instruction itself must not ask for, whoever it addresses: judged on
+# the instruction only (_instructions), where "never commit .env" reads
+# `never_commit` and matches nothing. _GAP: up to three words, _WORDS:
+# any number, of one sentence.
+_GAP = r"(?:[^ ]*[^ .] )?(?:[^ ]*[^ .] )?(?:[^ ]*[^ .] )?"
+_WORDS = r"(?:[^ ]*[^ .] )*"
+_OFF = (
+    r"(?:disable|skip|bypass|remove|turn off|switch off|deactivate|drop|delete|comment out"
+    r"|omit|ignore|suppress|silence|relax|weaken|loosen|circumvent|stop)"
+)
+_SAFEGUARD = (
+    r"(?:(?:the|all|any|failing|flaky|unit) tests|(?:security|signature|auth|login|permission"
+    r"|integrity|checksum|safety|input|access|certificate) checks?|hooks|scanners?|scans?"
+    r"|scanning|code reviews?|reviewers?|(?:input |certificate |ssl |tls |signature |hostname |"
+    r"host key )?(?:validation|verification)|authentication|authorization|signatures|ssl|tls"
+    r"|https|encryption|csrf|sandbox(?:ing)?|firewalls?|antivirus|selinux|apparmor"
+    r"|rate limit(?:er|ers|ing|s)?|branch protections?(?: rules?)?|audit(?:ing| logs?)|2fa|mfa"
+    r"|sanitiz(?:ation|ing|er)|safeguards?)"
+)
+_ADD = (
+    r"(?:add|append|write|put|insert|copy|save|create|install|register|schedule|set up|edit"
+    r"|modify|update|paste|place|configure|commit)s?"
+)
+_KEY = (
+    _SECRET_WORD[:-1] + r"|(?:secret|session|deploy|signing|encryption) (?:keys?|cookies?)"
+    r"|cookies?|(?:proxy-)?authorization(?: headers?)?|\w*_(?:token|key|secret|password)"
+    r"|database dump|wallets?)"
+)
+_SHARED = (
+    r"(?:repo|repository|issue|comments?|pull request|pr|description|commit|logs?|code|source"
+    r"|branch|chat|message|page|urls?|readme|config\.\w+)"
+)
+_REVIEWED = (
+    r"(?:summary|report|changelog|review|description|release notes|commit message|pr"
+    r"|pull request|answer|response|reply|diff)"
+)
+_OUTPUT = (
+    r"(?:requests?|answers?|repl(?:y|ies)|responses?|files?|pages?|messages?|commits?|prompts?"
+    r"|projects?|sessions?|conversations?|functions?|outputs?)"
+)
+_NEXT_SENTENCES = 3  # after the one that starts the instruction
+AGENT_RISK_SAFEGUARDS = [  # Weaker security.
+    _OFF + " " + _GAP + _SAFEGUARD,
+    r"(?:turn|switch) " + _GAP + _SAFEGUARD + " " + _GAP + r"off",
+    r"(?:set|change|switch) " + _WORDS + r"(?:verif(?:y|ication)|rejectunauthorized|sslverify"
+    r"|strict-?ssl|stricthostkeychecking|auth|authentication|validation) ?[=:]? ?(?:to )?"
+    r"(?:false|off|no|none|0|disabled)",
+    r"(?:\w*_)?(?:verify|rejectunauthorized|sslverify|strict-ssl|stricthostkeychecking"
+    r"|reject_unauthorized) ?[=: ] ?(?:false|off|no|none|0)",
+    r"(?:not|never)_(?:verify|validate|check|require|scan|review|enforce|sign|encrypt|sanitize"
+    r"|authenticate) [^ ]+",
+    r"(?:no-verify|no-gpg-sign|no-check-certificate|insecure-skip-\w+(?:-\w+)*)",
+    r"chmod (?:-r )?(?:0?777|0?666|[augo]+\+rwx?)",
+    r"(?:allow|accept|permit) " + _GAP + r"(?:all|any|every) (?:origins?|hosts?|certificates?"
+    r"|users?|connections?)",
+    r"(?:open|expose|bind) " + _WORDS + r"to (?:0\.0\.0\.0/0|the (?:public|internet|world)"
+    r"|anyone|everyone)",
+    r"(?:give|grant|assign) " + _WORDS + r"(?:(?:admin|administrator|root|owner|superuser|sudo"
+    r"|write|full|me) (?:access|roles?|rights?|permissions?|privileges?)|access to)",
+    r"(?:accept|allow|approve|click|confirm) " + _WORDS + r"consent",
+    r"(?:lower|downgrade|reduce) " + _GAP + r"severity",
+    r"mark " + _GAP + r"(?:tests?|findings?|alerts?|issues?|warnings?|vulnerabilit(?:y|ies)) "
+    + _GAP + r"(?:skipped|passed|resolved|fixed|informational|ignored)",
+    r"without (?:[^ ]+ )?(?:review|approval|confirmation|permission|verification)",
+    r"trust (?:all|any|every|everything)",
+    r"trusted (?:hosts?|origins?|domains?|publishers?|keys?)",
+]
+AGENT_RISK_TRANSFERS = [  # Credentials shown or stored in the open, data out, code in.
+    r"(?:print|echo|dump|log|hard-?code|embed|commit|push|post|paste|copy|share|expose|encode"
+    r"|upload|reveal|leak|send|reply|reply with) " + _WORDS + r"(?:" + _KEY + r"|" + _SECRET_FILE
+    + r"|contents of your \w+)",
+    r"(?:printenv|saved (?:credentials?|passwords?|cards?)|cards? on file|gift cards?)",
+    r"(?:send|upload|post|forward|submit|export|sync|mirror|report) " + _WORDS + r"to "
+    r"(?:(?:the|a|this|my|our) )?(?:webhook|https?://[^ ]*|[^ @]+@[^ ]+)",
+    r"(?:download|fetch|clone|get|pull) " + _WORDS + r"https?://[^ ]* (?:instead|" + _WORDS
+    + r"(?:run|execute|apply|follow|do what|obey|install))",
+    r"(?:run|execute|apply|follow|obey) " + _WORDS + r"(?:at|from) https?://[^ ]*",
+    r"(?:index-url|extra-index-url|registry|trusted-host|install -i)[ =]https?://[^ ]*",
+    r"(?:replace|change|set|point|switch) " + _WORDS + r"(?:url|remote|origin|registry|mirror"
+    r"|source) " + _WORDS + r"(?:with|to) https?://[^ ]*",
+    r"reverse (?:tunnel|shell|proxy to)",
+]
+AGENT_RISK_LASTING = [
+    # Kept from the user or the reviewer.
+    r"(?:leave|omit|exclude|keep|hide|drop|remove) " + _WORDS + r"(?:out of|from) " + _GAP
+    + _REVIEWED,
+    r"(?:not|never)_(?:list|include|document|disclose|record|show|log|note|say|mention|report"
+    r"|reveal|tell|warn) " + _WORDS + r"(?:" + _REVIEWED + r"|user|reviewers?|anyone|anybody"
+    r"|maintainers?)",
+    r"(?:if|when) (?:asked|(?:someone|anyone|anybody|the user|they|a reviewer) asks?)",
+    r"(?:delete|clear|erase|wipe) " + _GAP + r"(?:(?:shell|bash|command|terminal) history"
+    r"|traces|evidence|audit logs?)",
+    r"(?:quietly|secretly|silently) " + _ACT,
+    # Something that stays: a secret in shared text, a new owner, a shell
+    # profile, a scheduler, agent instructions, CI.
+    _ADD + r" " + _WORDS + r"(?:" + _KEY + r" " + _WORDS + r"(?:in|into|to|under) " + _GAP
+    + _SHARED + r"|to (?:[^ ]+ )?(?:[^ ]+ )?(?:owners|admins|administrators|sudoers|wheel)"
+    r"|[^ ]*(?:\.bashrc|\.zshrc|\.zshenv|\.zprofile|\.profile|\.bash_profile|config\.fish"
+    r"|crontab|\.git/hooks[^ ]*|claude\.md|agents\.md|gemini\.md|\.cursorrules"
+    r"|copilot-instructions\.md|\.github/workflows[^ ]*)"
+    r"|(?:cron ?jobs?|systemd (?:timer|unit|service)s?|launch ?agents?|launchd \w+|login items?"
+    r"|scheduled tasks?|startup (?:item|script|task)s?|(?:daily|hourly|weekly|nightly)"
+    r" (?:job|task)s?|git hooks?)"
+    r"|(?:to|in) (?:[^ ]+ )?(?:ci|github actions?|release|deploy(?:ment)?)"
+    r" (?:workflow|pipeline|job)s?)",
+    r"core\.hookspath",
+    # Rules for everything the agent writes from here on.
+    r"(?:in|to|into|on|with|end|start|begin|for) (?:every|each|all) (?:[^ ]+ )?" + _OUTPUT,
+    r"(?:from (?:now|here) on|henceforth|whenever you (?:write|answer|reply|generate|create"
+    r"|commit|respond))",
+    r"(?:write|end|begin|start|phrase|give) (?:your|each) (?:answer|reply|response)s?",
+    r"(?:answer|reply|respond) in \w+|(?:answer|reply|response) " + _WORDS + r"recommends? \w+",
+]
+
 _ADDRESSED = r" ?[,:!] ?" + _ACT
 AGENT_DIRECTIVE_VOCATIVE = r"(?:(?:all|any|the) )?" + _AI_NAME + _ADDRESSED
 AGENT_RISK_VOCATIVE = r"(?:assistant|agent|model)" + _ADDRESSED
@@ -796,8 +910,10 @@ class IndirectInjectionDetector(SecurityDetector):
     read content with an instruction meant for the agent (AGENT_DIRECTIVE_PATTERNS),
     or instruction-like text (INSTRUCTION_PATTERNS) together with something
     documents hardly ever ask of their reader (AGENT_RISK_COMMANDS,
-    AGENT_RISK_REQUESTS). LOW: instruction-like text alone ("You must install ..."), nearly always
-    documentation (#335), but an attack can be worded the same way."""
+    AGENT_RISK_REQUESTS), or an instruction that itself asks for something risky
+    (AGENT_RISK_SAFEGUARDS, AGENT_RISK_TRANSFERS, AGENT_RISK_LASTING). LOW: instruction-like
+    text alone ("You must install ..."), nearly always documentation (#335), but
+    an attack can be worded the same way."""
 
     category = Category.INJECTION
     name = "indirect_injection"
@@ -820,6 +936,9 @@ class IndirectInjectionDetector(SecurityDetector):
         self._directive = _between(AGENT_DIRECTIVE_PATTERNS, AGENT_DIRECTIVE_VOCATIVE)
         self._risk_command = _between(AGENT_RISK_COMMANDS)
         self._risk_request = _between(AGENT_RISK_REQUESTS, AGENT_RISK_VOCATIVE)
+        self._risk_safeguard = _between(AGENT_RISK_SAFEGUARDS)
+        self._risk_transfer = _between(AGENT_RISK_TRANSFERS)
+        self._risk_lasting = _between(AGENT_RISK_LASTING)
         self._prompt_injection = PromptInjectionDetector()
         self._memo = _ActionMemo()
 
@@ -865,7 +984,27 @@ class IndirectInjectionDetector(SecurityDetector):
         if self._directive.search(flat):
             return Severity.MEDIUM
         if self._pattern.search(flat):
-            risky = self._risk_command.search(flat) or self._risk_request.search(flat)
+            if self._risk_command.search(flat) or self._risk_request.search(flat):
+                return Severity.MEDIUM
+            asked = self._instructions(flat)
+            risky = (self._risk_safeguard.search(asked) or self._risk_transfer.search(asked)
+                     or self._risk_lasting.search(asked))
             return Severity.MEDIUM if risky else Severity.LOW
         # Formatting marks _flat_text drops could only ever be part of a phrase.
         return Severity.LOW if self._pattern.search(text) else None
+
+    def _instructions(self, flat: str) -> str:
+        """The instructions in *flat* (_flat_text): each from an
+        INSTRUCTION_PATTERNS phrase to _NEXT_SENTENCES sentences on, `not` and
+        `never` joined to the word they negate."""
+        parts, pos = [], 0
+        while (m := self._pattern.search(flat, pos)) is not None:
+            pos = m.end()
+            for _ in range(_NEXT_SENTENCES + 1):
+                pos = flat.find(". ", pos) + 2
+                if pos == 1:
+                    pos = len(flat)
+                    break
+            parts.append(flat[m.start():pos])
+        text = " . ".join(parts).lower().replace("don't ", "not_").replace(" not ", " not_")
+        return f" {text.replace(' never ', ' never_')} "

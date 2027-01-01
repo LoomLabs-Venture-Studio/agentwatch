@@ -137,10 +137,14 @@ numbers refer to the GitHub repository.
   now low, which alone leaves a session secure. It stays medium for text that
   talks to the AI agent, overrides its instructions, hides something from the
   user, or asks for something documents hardly ever ask (run a downloaded script,
-  send secrets or conversations, switch off a guard, ...), also when wrapped,
+  send secrets or conversations, switch off a guard, ...), and for an instruction
+  to anyone that itself asks to weaken security, expose credentials, send data out,
+  run something fetched from an address, hide a change, install something lasting
+  (shell profile, scheduler, agent instructions, CI) or follow a rule in every
+  answer, file or commit. Also when wrapped,
   numbered, commented, bold, full-width or padded with invisible characters. Known
   cost: an attack that neither addresses the agent nor asks for one of those
-  things ("You need to run npx some-package", "You must set verify=False") was
+  things ("You need to run npx some-package") reads like any install guide: it was
   medium and is now low in agents whose results were already read. Of a successful Claude
   Code result only the first 2,000 characters are kept, so only those are read.
   Text `prompt_injection` already reports in such a result is not reported twice.
