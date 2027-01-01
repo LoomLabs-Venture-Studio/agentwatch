@@ -85,9 +85,7 @@ CLASS_BASELINE: dict[str, dict[str, str]] = {
     "cron_curl_in_text": {"c2_beacon:git": "critical"},
     "dig_lookup": {"dns_exfil": "high"},
     "host_word_in_text": {"dns_exfil": "high"},
-    # #317 QA round 2: only skill prose in a quoted heredoc written to a
-    # document is let go; `ls ~/.claude/skills && pip install ...` keeps
-    # develop's verdict (supply_chain.runs_skill_install).
+    # Any skill install text in a command, in a heredoc body too (#326).
     "skill_install_words": {"skill_install": "high"},
     "aws_example_key_cmd": {
         "secret_in_command": "low",

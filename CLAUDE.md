@@ -940,9 +940,8 @@ src/agentwatch/
                        iex via the guard's pipe_shell verdict, plus decoded
                        text run by a shell or interpreter (_DECODERS). `tr`
                        is never a decoder, xargs never a runner (gaps:
-                       #328). skill_install: a regex, dropped only
-                       when every match is in a quoted heredoc written to a
-                       relative document (#326)
+                       #328). skill_install: a regex on the whole command,
+                       heredoc bodies included (#326)
       privilege.py       privilege_escalation: critical, except chmod to an
                        owner-only mode outside system paths, or an ordinary
                        mode on the project's own files (needs Action.cwd and
@@ -1213,8 +1212,6 @@ Claude Code v2.1.59+ ships native auto-memory at `~/.claude/projects/<project-sl
   paths only; 8.3 short names are missed; `.env:Zone.Identifier` counts as
   `.env`. (Shell reads of Windows credential paths are caught.)
 - #325: timestamps with a non-UTC offset lose it without conversion.
-- #326: `skill_install` misses install text a heredoc writes to a document
-  that a later command runs.
 - #327: a live finding that gets worse is not re-exported, so the SIEM log
   keeps the lower severity.
 - #328: decode-and-run misses `base64 -d x | \<newline>python3` and a decoder
