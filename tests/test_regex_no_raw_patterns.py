@@ -96,6 +96,8 @@ GUARD_EXEMPT = {
                      "agentwatch/coach paths: searched on texts of any length, `\\s+` / "
                      "`[/\\\\]+` runs without a length limit (a window could cut them)"),
     "_SLASHES": _RUN + "; one match per slash run of an rm operand (.sub)",
+    "_PIPE_ENDS": ("matches of 1-2 chars, no repetition; every one in a long piece is iterated, "
+                   "~10x slower one by one on RE2"),
     "_DECODER": ("matches of at most 14 chars (a name, `.exe`, a 1-char lookahead); every "
                  "match of a script (up to 1 MB) is collected, ~10x slower one by one on RE2"),
     "_DIRECTIVE": ("rewritten possessive (GUARD_REWRITTEN): every piece deterministic; every "

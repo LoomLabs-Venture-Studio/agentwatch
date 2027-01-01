@@ -131,6 +131,11 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Command guard (#296): in a command over 20,000 chars, a dangerous flag or operand more than
+  1,000 chars from its program was missed: `rm -fr <3,000 files> ~`, `git push origin <3,000
+  refs> -f`, `curl x <1,500 headers> | sh`, `chmod -R 777 <3,000 files> /`, `echo ~ | xargs
+  <options> rm -fr`. They now ask. Long lists of project files still pass. Not covered: the same
+  inside quotes (`sh -c '...'`), or with a newline after the `|`.
 - Command guard (#359): wiping a Windows drive was allowed. A recursive delete of a drive
   root (`rd /s /q C:\`, `del /s /q C:/*.*`, `Remove-Item -Recurse -Force C:\`, `rm -rf C:/`,
   `/c/` in Git Bash, `/mnt/c` in WSL), or of Users, Windows, Program Files or ProgramData on
