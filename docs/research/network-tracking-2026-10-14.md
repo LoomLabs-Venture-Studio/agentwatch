@@ -5,8 +5,9 @@ behind every agentic call it tracks, per agent?
 
 Short answer: partly. Recording *which endpoints* each call talked to is
 feasible today, unprivileged, on every OS. Recording *how many bytes* went
-in and out needs admin/root on Windows and Linux, and per-call byte counts
-are often not attributable even then.
+in and out needs admin/root on Windows, and per-call byte counts are often
+not attributable even then. On Linux, per-connection byte counts of one's own
+processes need no root (corrected 2027-01-02, see the table below).
 
 This is a spike. No product code was written.
 
@@ -61,7 +62,8 @@ Limits: connections shorter than the poll interval are missed; no bytes.
 | OS | Mechanism | Privilege |
 |---|---|---|
 | Windows | ETW `Microsoft-Windows-Kernel-Network`, or `GetPerTcpConnectionEStats` | admin (EStats collection must be enabled by admin) |
-| Linux | eBPF, or pcap (as nethogs does) | root or `CAP_BPF` / `CAP_NET_RAW` |
+| Linux | per-socket TCP counters through `ss -ti` (iproute2, `sock_diag`): `bytes_sent`, `bytes_acked`, `bytes_received` | none for one's own processes; verified 2027-01-02 on Linux 6.12. Connections that open and close between two polls are still missed |
+| Linux | eBPF, or pcap (as nethogs does): also short connections and UDP | root or `CAP_BPF` / `CAP_NET_RAW` |
 | macOS | `nettop -P -x` per-process bytes in/out | possibly unprivileged; **unverified** |
 
 ### 3. Log-only estimate (no new collection)
