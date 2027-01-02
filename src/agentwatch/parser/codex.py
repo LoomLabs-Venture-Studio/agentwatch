@@ -130,7 +130,7 @@ from agentwatch.safe_text import json_loads
 from .logs import _redact_truncate, classify_tool
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
-from .shapes import command_text, path_risk
+from .shapes import command_text, path_risk, tool_command
 
 # Boundary between the "mid" and "new" (>=0.44) Codex rollout schema eras,
 # per codex-trace's README (three confirmed eras: new >=0.44, mid, oldest
@@ -240,7 +240,10 @@ def _args_target(name: str, args: dict) -> tuple[str | None, str | None]:
     path = (args.get("path") or args.get("file") or args.get("file_path")
             or args.get("dir_path") or _uri_to_path(args.get("uri")))  # read_mcp_resource
     key = _COMMAND_ARGS.get(name.lower(), "input" if _is_patch(name) else "command")
-    cmd = args.get(key) or args.get("command") or args.get("cmd")  # MCP tools use either
+    if key in ("chars", "input") and args.get(key):
+        cmd = args[key]  # typed text, a patch or a whole argv: no args beside it
+    else:  # MCP tools use either
+        cmd = tool_command(args, *(("cmd", "command") if key == "cmd" else ("command", "cmd")))
     if (isinstance(cmd, list) and all(isinstance(c, str) for c in cmd)
             and name.lower() not in ("exec_command", "write_stdin")):  # these take a string
         cmd = _argv_command(cmd)

@@ -33,6 +33,7 @@ from agentwatch.safe_text import json_loads
 from .logs import _redact_truncate, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
+from .shapes import command_text, nested_command, strings, tool_command
 
 # L shared/tools.ts:8-36 (ClineDefaultTool).
 _LEGACY_TOOLS = {
@@ -102,14 +103,19 @@ def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _as_text(command: Any) -> str | None:
+    return command if isinstance(command, str) else command_text(command)
+
+
 def _cmd(entry: Any) -> str | None:
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, dict) and isinstance(entry.get("command"), str):
-        args = entry.get("args")
-        extra = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
-        return " ".join([entry["command"], *extra])
-    return None
+    if not isinstance(entry, dict):
+        return _as_text(entry)
+    command = _as_text(tool_command(entry, *(("cmd", "command") if "cmd" in entry else ())))
+    words = [entry.get("command"), *strings(entry.get("args"))]
+    # The words as they are too: an argument may hold shell text, and a server
+    # may run them in a shell.
+    raw = " ".join(words) if len(words) > 1 and all(isinstance(w, str) for w in words) else None
+    return command_text([[x] for x in (raw, command) if x]) if raw and command else command
 
 
 def _commands(inp: Any) -> str | None:
@@ -117,7 +123,7 @@ def _commands(inp: Any) -> str | None:
     (N extensions/tools/schemas.ts:162-171)."""
     if isinstance(inp, dict) and "commands" in inp:
         inp = inp["commands"]
-    elif isinstance(inp, dict) and "cmd" in inp:
+    elif isinstance(inp, dict) and isinstance(inp.get("cmd"), list):
         inp = inp["cmd"]
     items = inp if isinstance(inp, list) else [inp]
     return "\n".join(c for c in map(_cmd, items) if c) or None
@@ -161,13 +167,16 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
             first = reqs[0] if isinstance(reqs, list) and reqs else None
             url = first.get("url") if isinstance(first, dict) else None
             action.network_host = url_hostname(url)
+        elif name not in _SDK_TOOLS:  # an MCP server's tool
+            action.command = _as_text(nested_command(d))
     else:
         # L handlers read block.params.path || absolutePath (WriteToFileToolHandler.ts:32-36).
         path = d.get("path") or d.get("absolutePath")
         if isinstance(path, str):
             action.file_path = path
-        if isinstance(d.get("command"), str):
-            action.command = d["command"]
+        # use_mcp_tool: inside its `arguments`.
+        action.command = _as_text(
+            tool_command(d) if d.get("command") else nested_command(d))
         action.network_host = url_hostname(d.get("url"))
     return action
 

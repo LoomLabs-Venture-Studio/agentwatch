@@ -36,6 +36,7 @@ from agentwatch.safe_text import json_loads
 
 from .logs import LogUnreadableError, _redact_truncate, classify_tool, url_hostname
 from .models import Action, ToolType
+from .shapes import tool_command
 
 # Tool names from packages/opencode/src/tool/*.ts (v1.18.34). Only read,
 # write and bash were seen live. classify_tool() already gets the others
@@ -119,7 +120,7 @@ def _tool_action(part: dict, session_id: str, interrupted: bool = False) -> Acti
         tool_type=_TOOL_TYPES.get(name) or classify_tool(name),
         success=state["status"] == "completed",
         file_path=args.get("filePath") or args.get("path"),
-        command=args.get("command"),
+        command=tool_command(args),
         network_host=url_hostname(args.get("url")),
         session_id=session_id,
         raw=raw,

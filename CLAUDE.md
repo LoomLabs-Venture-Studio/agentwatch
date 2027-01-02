@@ -786,7 +786,10 @@ src/agentwatch/
     shapes.py            A path or command of any JSON shape as the one text
                        detectors read: command_text() (argv quoting kept, one
                        line per command), path_risk() (of several paths the
-                       riskiest stands for them)
+                       riskiest stands for them), tool_command() (every
+                       parser's Action.command: the program joined with the
+                       args/arguments/argv beside it, by key and never by
+                       tool name; the rule is in its docstring, #340)
     logs.py              JSONL parsers per agent log format (Claude Code,
                        Moltbot, Codex, Copilot, agy, Gemini), sensitive-path pattern matching,
                        parse_file() extension-based dispatch (.md -> aider,

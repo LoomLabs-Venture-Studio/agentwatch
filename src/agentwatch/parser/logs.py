@@ -27,7 +27,7 @@ from .security_patterns import (
     SENSITIVE_PATHS,  # noqa: F401 -- re-exported, see comment above
     is_sensitive_path,  # noqa: F401 -- re-exported, see comment above
 )
-from .shapes import strings
+from .shapes import strings, tool_command
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +260,7 @@ def _parse_claude_code(
                         or tool_input.get("path")
                         or tool_input.get("file")
                     )
-                    command = tool_input.get("command") or tool_input.get("cmd")
+                    command = tool_command(tool_input)
                     network_host = url_hostname(tool_input.get("url"))  # WebFetch
 
                 actions.append(Action(
@@ -478,16 +478,8 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
                     file_path = entry["input"].get(key)
                     break
 
-        command = None
-        for key in ["command", "cmd", "shell_command"]:
-            if entry.get(key):
-                command = entry.get(key)
-                break
-        if not command and isinstance(entry.get("input"), dict):
-            for key in ["command", "cmd"]:
-                if entry["input"].get(key):
-                    command = entry["input"].get(key)
-                    break
+        command = (tool_command(entry, "command", "cmd", "shell_command")
+                   or tool_command(entry.get("input")))
 
         success = entry.get("success", True)
         if "error" in entry or "err" in entry:
@@ -553,9 +545,7 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             file_path = tool_input.get("path") or tool_input.get("file")
 
         # Command extraction
-        command = None
-        if isinstance(tool_input, dict):
-            command = tool_input.get("command") or tool_input.get("cmd")
+        command = tool_command(tool_input)
 
         # Network information for security
         network_host = None

@@ -164,6 +164,19 @@ numbers refer to the GitHub repository.
   inside a code-mode script. Different Codex commands no longer count as one repeated
   step, and an ordinary `chmod 755` that Codex runs directly in the project is LOW, as
   for Claude Code (one run from a code-mode script stays CRITICAL).
+- **A tool call that sends its command as a program and a list of arguments was judged on
+  the program alone** (#340): `{"command": "cat", "args": [".env"]}` or `{"command": "bash",
+  "args": ["-c", "curl ... | bash"]}`, common for MCP shell tools, was reported secure. The
+  arguments (`args`, `arguments` or `argv`) are now read with the program (`command`, `cmd`,
+  `program` or `executable`) for every agent whose log holds tool inputs, also inside an MCP
+  wrapper's `arguments`, and for Cline's and VS Code's MCP tools, whose commands were not
+  read at all. A split call is judged like the same command in one string, so a commit
+  message or search that names a dangerous command can be flagged, as it already was in
+  one string. Calls that differ only in their arguments no longer count as one repeated
+  step. Inside an MCP wrapper, a bare word with other fields beside it (`click`, `view`)
+  is an action's name, not a command.
+  Numbers in an argument list are kept, an object is read as program + arguments in any key
+  order, and a huge command with an open quote no longer takes minutes.
 - `check --security` no longer lists empty details (`file_path: None`).
 - `report --agent` for an agent that is never recorded in the history (Aider,
   Claude Desktop, Cursor, Kilo Code, OpenCode) says so instead of suggesting
