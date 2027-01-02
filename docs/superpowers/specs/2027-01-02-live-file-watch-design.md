@@ -131,9 +131,9 @@ Event fields (schema 1, fields only added):
 | `path` | shown path: relative to the project, else home as `~`; null if none |
 | `project` | folder name |
 | `agent`, `session` | null unless matched |
-| `match` | `pending`, `tool`, `command`, `none`, `log` (the log itself is the evidence) |
+| `match` | `pending`, `tool`, `command`, `none`, `log` (the log itself is the evidence), `process` (the connection belongs to the agent's process tree; `traffic` only, never `changed`) |
 | `tone` | `ok`, `warn`, `bad`, `neutral` |
 | `count` | rows folded in (noise folders, gaps), else 1 |
-| `detail` | flat dict of short strings/ints: `tool`, `command`, `range`, `size_before`, `size_after`, `host`, `bytes_sent`, `evidence`, ... |
+| `detail` | flat dict of short strings/ints: `tool`, `command`, `range`, `size_before`, `size_after`, `host`, `bytes_sent`, `evidence`, ... A null value means unknown (e.g. bytes on macOS) and is kept; a key that does not apply is left out |
 
 Rules: every string goes through `secret_scanner.one_line`. File contents are never opened or stored by the collectors. `agent` stays null while `match` is `none`. Guard and ledger calls run on the hub's one worker thread. Collector threads never die on an exception: they emit a `gap`.
