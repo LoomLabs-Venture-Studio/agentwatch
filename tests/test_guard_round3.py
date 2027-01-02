@@ -296,12 +296,12 @@ def test_distinct_glob_operands_are_capped():
 
 def _launch_raw_cpu(command: str, budget: float) -> float:
     def run():
-        guard._top, guard._top_aw = command, None
-        guard._deadline = time.monotonic() + 600
+        guard._st.top, guard._st.top_aw = command, None
+        guard._st.deadline = time.monotonic() + 600
         try:
             guard._launch_raw(command)
         finally:
-            guard._deadline, guard._top, guard._top_aw = None, None, None
+            guard._st.deadline, guard._st.top, guard._st.top_aw = None, None, None
     return best_cpu(run, budget)
 
 

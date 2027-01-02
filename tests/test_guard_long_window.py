@@ -149,18 +149,21 @@ def test_out_of_clock_asks(engine, monkeypatch):
     def readings(*args):
         calls[0] += 1
         if calls[0] > 3:  # the windows: run out of time on the second one
-            guard._deadline = time.monotonic() - 1  # check_command resets it
+            guard._st.deadline = time.monotonic() - 1  # check_command resets it
         return real(*args)
 
     monkeypatch.setattr(guard, "_readings", readings)
     assert guard.check_command(cmd) == TOO_LONG
 
 
-def test_token_dense_piece_past_the_clock_asks(engine):
-    """With the real 1 s clock, a token-dense benign piece large enough asks
-    too_long (the budget cliff: ~0.3-1 MB, see CHANGELOG)."""
-    cmd = _benign(2_000_000)["heredoc prose"]
-    assert guard.check_command(cmd) == TOO_LONG
+def test_token_dense_piece_past_the_clock_asks(engine, no_clock):
+    """Running out of the real clock asks too_long: a token-dense benign piece
+    allowed when time never decides, given 10 ms (it takes 0.3 s or more CPU, so
+    no machine finishes it). With the 1 s budget such a piece asks from about
+    0.5 MB (JSON) to 1 MB or more (base64, prose), see CHANGELOG."""
+    cmd = _benign(400_000)["heredoc prose"]
+    assert guard.check_command(cmd) is None
+    assert guard.check_command(cmd, budget_s=0.01) == TOO_LONG
 
 
 def test_uncuttable_window_asks(engine, no_clock):
@@ -204,7 +207,7 @@ def test_windows_never_ask_where_the_piece_does_not(no_clock, monkeypatch, conte
     false_asks, misses = [], []
     for piece in pieces:
         full = guard.check_command(piece)
-        monkeypatch.setattr(guard, "_deadline", time.monotonic() + 600)
+        monkeypatch.setattr(guard._st, "deadline", time.monotonic() + 600)
         try:
             asked = None
             for window in guard._Windows(piece):
@@ -212,8 +215,7 @@ def test_windows_never_ask_where_the_piece_does_not(no_clock, monkeypatch, conte
                 if asked := guard._readings(window, 0, False):
                     break
         finally:
-            monkeypatch.setattr(guard, "_deadline", None)
-            guard._long, guard._pieces, guard._continued, guard._windowed = {}, {}, {}, {}
+            guard._st.reset()
         if asked and not full:
             false_asks.append(piece)
         if full and not asked:
@@ -311,12 +313,12 @@ def test_window_parts_linear(engine, monkeypatch):
     monkeypatch.setattr(guard, "_BUDGET_S", 600.0)
 
     def run(text):
-        monkeypatch.setattr(guard, "_deadline", time.monotonic() + 600)
+        monkeypatch.setattr(guard._st, "deadline", time.monotonic() + 600)
         try:
             for _ in guard._Windows(text):
                 pass
         finally:
-            monkeypatch.setattr(guard, "_deadline", None)
+            monkeypatch.setattr(guard._st, "deadline", None)
 
     slow = []
     for name in _adversarial(64):
@@ -350,10 +352,10 @@ def test_clock_read_between_window_passes(monkeypatch):
         for name, text in _adversarial(n).items():
             gaps.clear()
             last[0] = time.thread_time()
-            monkeypatch.setattr(guard, "_deadline", time.monotonic() + 600)
+            monkeypatch.setattr(guard._st, "deadline", time.monotonic() + 600)
             for _ in guard._Windows(text):
                 pass
-            monkeypatch.setattr(guard, "_deadline", None)
+            monkeypatch.setattr(guard._st, "deadline", None)
             assert max(gaps + [time.thread_time() - last[0]]) < 0.5, name
     finally:
         _regex._reset()

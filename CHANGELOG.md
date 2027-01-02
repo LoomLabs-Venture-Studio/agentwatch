@@ -131,6 +131,14 @@ numbers refer to the GitHub repository.
 
 ### Fixed
 
+- Command guard (#287): the state of one check is now per thread, so checks running at the
+  same time (`agentwatch visual` serves `/api/check` from several threads) no longer mix
+  their clocks and piece lists; a ledger or blast-radius count could differ. The hook runs
+  one check per process and was not affected.
+- Command guard (#290): a benign heredoc of about 150-300 KB whose lines mention rm or git
+  (worse with a `\` at each line's end) no longer asks "too long to check". Lines without
+  quotes or other special characters are split on blanks directly instead of by the full
+  parser, with the same answers: about 3x less time (316 KB: 0.5 s, before 1.5 s).
 - Opus 5.6, Sonnet 5.6, Fable 5.2 and Mythos 5.2 have a price. Their cost showed as `n/a`
   in `check`, `stats`, `report`, `watch-all` and `statusline`, and `budget` caps never
   counted them. The next `history sync` or `report` re-reads the stored sessions that
@@ -746,8 +754,8 @@ numbers refer to the GitHub repository.
   A window asks only when its own check asks; a risky word alone never does. Only adds
   asks; commands up to 20,000 chars are answered as before. Windows that cannot all be
   checked within the guard's 1 s budget ask ("too long to check"): a benign single
-  line dense with such words asks from about 0.3 MB (prose) up to 0.5-1 MB (base64)
-  without the `re2` extra, 1-2 MB with it.
+  line dense with such words asks from about 0.5 MB (JSON) to 1 MB or more (base64,
+  prose), depending on the machine, with or without the `re2` extra.
 - Command guard (#295): in a Bash command over 20,000 chars, the split on `;`, `&&`, `||`
   and newlines ignored quotes, so `<long prefix>; bash -c 'cd /tmp; rm -fr ~'` (also with
   `&&`, `||` or a newline inside `'...'` or `"..."`, `sh -c`, `eval`, and `rm -rf $HOME`,
