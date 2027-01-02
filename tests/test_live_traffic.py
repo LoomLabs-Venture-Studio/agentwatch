@@ -218,6 +218,48 @@ def test_connection_opened_later_counts_in_full_and_keeps_its_total():
     assert rig.c._socks == {}
 
 
+@pytest.mark.parametrize("ident, conns", [("sk:1", 1), (None, 1)])
+def test_socket_missing_for_long_goes_on_where_it_was(ident, conns):
+    rig = Rig(agent())
+    rig.poll()
+    rig.sockets[10] = [sock()]
+    rig.poll(stat(700, 70, ident))
+    rig.sockets[10] = []
+    for _ in range(5):
+        rig.poll({})
+    assert sent(rig) == (700, 70, 1, 0)
+    rig.sockets[10] = [sock()]
+    rig.poll(stat(900, 90, ident))
+    assert sent(rig) == (900, 90, conns, 1)
+
+
+def test_new_connection_on_the_ports_of_an_ended_one_counts_in_full():
+    rig = Rig(agent())
+    rig.poll()
+    rig.sockets[10] = [sock()]
+    rig.poll(stat(700, 70, "sk:1"))
+    rig.sockets[10] = []
+    for _ in range(5):
+        rig.poll({})
+    rig.sockets[10] = [sock()]
+    rig.poll(stat(900, 90, "sk:2"))
+    assert sent(rig) == (1600, 160, 2, 1)
+
+
+def test_ended_sockets_are_not_remembered_without_bound(monkeypatch):
+    monkeypatch.setattr(tr, "MAX_ROWS", 3)
+    rig = Rig(agent())
+    rig.poll()
+    for port in range(20):
+        local = (LOCAL[0], 50_000 + port)
+        rig.sockets[10] = [sock(laddr=local)]
+        rig.poll(stat(5, laddr=local))
+    rig.sockets[10] = []
+    for _ in range(5):
+        rig.poll({})
+    assert len(rig.c._ended) <= 3
+
+
 def test_closing_socket_is_followed_to_its_last_bytes():
     rig = Rig(agent())
     rig.poll({})
@@ -329,7 +371,11 @@ def test_one_incomplete_dump_does_not_recount():
     assert sent(rig) == (510, 0, 1, 1)
 
 
-def test_ss_outage_keeps_totals_and_never_recounts():
+@pytest.mark.parametrize("ident, total", [
+    ("sk:1", 950),  # the same connection: it carried 950 in all
+    ("sk:2", 550),  # another one: what it carried before this sample is unknown
+])
+def test_ss_outage_keeps_totals_and_never_recounts(ident, total):
     rig = Rig(agent())
     rig.poll({})
     rig.sockets[10] = [sock()]
@@ -343,9 +389,9 @@ def test_ss_outage_keeps_totals_and_never_recounts():
     rig.c._ss_due = 0
     rig.reason = None
     rig.sockets[10] = [sock()]
-    rig.poll(stat(900))
-    rig.poll(stat(950))
-    assert sent(rig)[0] == 550
+    rig.poll(stat(900, ident=ident))
+    rig.poll(stat(950, ident=ident))
+    assert sent(rig)[0] == total
     assert rig.c.coverage()["bytes"] == "available"
 
 

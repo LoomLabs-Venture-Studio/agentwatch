@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -464,6 +464,8 @@ class TrafficCollector:
         self._unread: dict[int, TrafficTarget] = {}  # sockets not readable
         self._rows: dict[tuple, _Row] = {}
         self._socks: dict[tuple, _Sock] = {}
+        # Ended ones, by address: `ss` can miss a live one for a while.
+        self._ended: OrderedDict[tuple, _Sock] = OrderedDict()
         self._base: dict[tuple, SsRow] | None = None  # first ss sample: where totals start
         self._bytes_reason: str | None = "not sampled yet"
         self._ss_due = 0.0
@@ -663,10 +665,14 @@ class TrafficCollector:
                 # found later, nested in that one, does.
                 if new or sock.row.target.pid in polled - holders[key]:
                     row = self._row(t, s, proxy, now)
-                    row.connections += 1
                     row.open += 1  # recounted below; an open row is never dropped
+                    back = self._ended.pop(key, None) if sock is None else None
+                    if back and not self._goes_on(back, stat):
+                        back = None
+                    if back is None or back.row is not row:
+                        row.connections += 1
                     if new:
-                        sock = self._socks[key] = _Sock(row)
+                        sock = self._socks[key] = back or _Sock(row)
                     sock.row = row
                 seen.add(key)
                 sock.row.last_seen = now
@@ -680,7 +686,10 @@ class TrafficCollector:
             elif key not in seen:
                 sock.misses += 1
                 if sock.misses >= MISSES:
-                    del self._socks[key]
+                    self._ended[key] = self._socks.pop(key)
+                    self._ended.move_to_end(key)
+                    while len(self._ended) > MAX_ROWS:
+                        self._ended.popitem(last=False)
                 continue
             sock.misses = 0
         return self._changed(now, dropped)
@@ -688,6 +697,15 @@ class TrafficCollector:
     @staticmethod
     def _stat(stats: dict[tuple, SsRow] | None, key: tuple) -> SsRow | None:
         return stats.get(key[1:]) if stats and key[0] == "tcp" else None
+
+    @staticmethod
+    def _goes_on(old: _Sock, stat: SsRow | None) -> bool:
+        """Is a socket found at the address of *old* that same one?"""
+        if stat is None:
+            return True  # if not, its id will tell at the next sample
+        if old.ident and stat.ident:
+            return old.ident == stat.ident
+        return not _less(stat, old.sent, old.received)
 
     def _count(self, key: tuple, sock: _Sock, stat: SsRow) -> None:
         """Add what *sock* carried since its last counters to its row."""
