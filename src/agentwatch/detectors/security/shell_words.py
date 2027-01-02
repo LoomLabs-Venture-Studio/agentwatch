@@ -1351,13 +1351,14 @@ class SpanHeredoc:
 
 class SpanStatement:
     """One simple command (a pipeline element): its words (redirections
-    and their targets left out) and heredocs."""
+    and their targets left out), heredocs and the files it reads with `<`."""
 
-    __slots__ = ("words", "heredocs")
+    __slots__ = ("words", "heredocs", "inputs")
 
     def __init__(self) -> None:
         self.words: list[SpanWord] = []
         self.heredocs: list[SpanHeredoc] = []
+        self.inputs: list[SpanWord] = []
 
     def program(self) -> tuple[int, str] | None:
         """(index, basename) of the program (program_index; `{`, `}`, `(`
@@ -1584,25 +1585,27 @@ def _lex(text: str) -> list[SpanStatement]:
     word: SpanWord | None = None
     parts: list[str] = []
     redir = False  # the next word is a redirection's target
+    source = False  # ... of a `<`: a file the statement reads
     pending: list[SpanHeredoc] = []
     budget = [2 * text.count("\n") + 16]  # lines _quoted_cat_heredoc may read
 
     def end_word() -> None:
-        nonlocal word, redir
+        nonlocal word, redir, source
         if word is None:
             return
         word.text = "".join(parts)
         parts.clear()
-        if redir:
-            redir = False
-        else:
+        if source:
+            cur.inputs.append(word)
+        elif not redir:
             cur.words.append(word)
+        redir = source = False
         word = None
 
     def end_statement() -> None:
-        nonlocal cur, redir
+        nonlocal cur, redir, source
         end_word()
-        redir = False
+        redir = source = False
         if cur.words or cur.heredocs:
             out.append(cur)
         cur = SpanStatement()
@@ -1702,6 +1705,7 @@ def _lex(text: str) -> list[SpanStatement]:
                 i += 2
             else:
                 redir = True
+                source = c == "<" and not text.startswith("<>", i)
                 i += 2 if text.startswith(">|", i) or text.startswith("<>", i) else 1
             continue
         if c in "()":

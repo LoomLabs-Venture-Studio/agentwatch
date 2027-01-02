@@ -116,7 +116,7 @@ Package `src/agentwatch/live/` (new; imported lazily, never by `_entry.py`'s hoo
 - `events.py`: `Event` dataclass and `to_dict()`. Collectors call `emit(event)`; the hub (PR 3) assigns `id`. An update re-emits the same `key`.
 - `files.py`: `FileCollector(roots, emit, clock=time.time)` with `start()`, `stop()`, `set_roots(roots)`, `on_actions(agent, actions)`, `coverage()`.
 - `traffic.py`: `TrafficCollector(emit, ...)` with `start()`, `stop()`, `set_targets(targets)`, `snapshot()`, `coverage()`.
-- `sent.py` (PR 2): `SentCollector`, agent actions in, `read` / `sent` events out.
+- `sent.py` (PR 2): `SentCollector(emit, clock=time.time)` with `on_actions(agent, actions, cwd=None)` and `coverage()` (tool calls seen and read in full, per session); `read` / `sent` events out. No threads: call it from the hub's worker. It reports every call it is given, old ones too, with the log's own time. A `read` row appears only once the result is in the log. `sent` detail has `status`: `succeeded`, `failed`, `running`, `unclear` or `nothing to send` (only the first is `uploaded` / `pushed`), and `what` when no file is named. Tone `bad`: a credential-type file in any send, also an attempt.
 - `hub.py` (PR 3): one per server; owns the collectors, agent discovery, log tails, the bounded buffer and subscribers.
 
 Event fields (schema 1, fields only added):
