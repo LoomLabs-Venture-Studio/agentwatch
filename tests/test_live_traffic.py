@@ -86,7 +86,9 @@ class Rig:
         return [e for e in self.events if e.kind == "traffic"]
 
     def rows(self):
-        return [e.detail for e in self.c.snapshot()]
+        # An unknown count is null, or left out by an Event that drops nulls.
+        unknown = {"bytes_sent": None, "bytes_received": None}
+        return [{**unknown, **e.detail} for e in self.c.snapshot()]
 
 
 def agent(pid=10, **kw):
