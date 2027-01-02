@@ -1313,10 +1313,11 @@ class FileCollector:
             for c in (old, call):
                 if c is not None:
                     since, until = min(since, c.start), max(until, c.last)
-            if old is not None and old.end is not None and call.end is not None:
+            if old is not None and old.end is not None and (
+                    call.end is not None and old.end <= call.end):
                 # Logs without an end time get the time of delivery, and that
                 # moves with every re-delivery: the first one is the closest.
-                call = replace(call, end=min(old.end, call.end))
+                call = replace(call, start=old.start, end=old.end)
             self._calls[call.key] = call
         while len(self._calls) > MAX_CALLS:
             del self._calls[next(iter(self._calls))]

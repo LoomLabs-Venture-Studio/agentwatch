@@ -541,6 +541,35 @@ def test_write_by_someone_else_while_a_call_waits_for_permission(root, live, qui
     w.until(lambda: w.row("a.txt").match == "tool")
 
 
+@pytest.mark.parametrize("agent", ["codex", "gemini", "opencode"])
+def test_write_by_someone_else_before_an_approved_edit(root, live, quick, agent):
+    w = live(root)
+    w.collector._started_at -= 100  # the call was made while we were watching
+    (root / "a.txt").write_text("not the agent")
+    assert w.settled("a.txt").match == "none"
+    changed = w.collector._rows[w.row("a.txt").key].last
+    edit = call("apply_patch", ToolType.EDIT, path=root / "a.txt", cwd=root,
+                at=now() - timedelta(seconds=30),
+                duration_ms=60_000 if agent == "opencode" else 0)
+    # Approved and applied 30 s after that write.
+    w.collector.clock = lambda: changed + 30
+    w.collector.on_actions(agent, [edit])
+    time.sleep(0.5)
+    assert w.row("a.txt").agent is None
+
+
+def test_delivering_an_edit_again_keeps_its_match(root, live, quick):
+    w = live(root)
+    edit = call("apply_patch", ToolType.EDIT, path=root / "a.txt", cwd=root)
+    (root / "a.txt").write_text("x")
+    w.collector.on_actions("codex", [edit])
+    assert w.settled("a.txt").match == "tool"
+    w.collector.clock = lambda: time.time() + 60
+    w.collector.on_actions("codex", [edit])
+    time.sleep(0.5)
+    assert w.row("a.txt").match == "tool"
+
+
 def test_delivering_a_finished_call_again_does_not_stretch_it(root, live, quick):
     w = live(root)
     action = bash(cwd=root)

@@ -30,6 +30,8 @@ SLACK_S = 0.5
 # 10-55 ms above plus hooks that run first. The call itself can be minutes
 # older, waiting for the user's permission.
 WRITE_S = 5.0
+# When the end is only known as "delivered by now": LogWatcher's delay on top.
+DELIVERY_S = 3.0
 # Claude Code's longest foreground Bash timeout: a call with no result for
 # longer than this was killed, not running.
 OPEN_MAX_S = 600.0
@@ -147,10 +149,9 @@ def to_calls(agent: str, actions: Iterable[Action], now: float, since: float,
         if a.timestamp is None or not is_tool_call(a):
             continue
         start = logged = _epoch(a.timestamp)
+        lag = 0.0
         if a.completed_at is not None:
             end = _end_epoch(a.completed_at)
-            if a.tool_type is not ToolType.BASH:
-                start = max(start, end - WRITE_S)
         elif agent in _LOGS_START:
             end = None
         elif start < since:
@@ -161,6 +162,9 @@ def to_calls(agent: str, actions: Iterable[Action], now: float, since: float,
             # Finished by now, and before the session's next call.
             later = next((s for s in starts if s > start + PARALLEL_S), now)
             end = max(min(now, later), start)
+            lag = DELIVERY_S
+        if end is not None and a.tool_type is not ToolType.BASH:
+            start = max(start, end - WRITE_S - lag)
         cwd = a.cwd or cwds.get(who)
         is_command = (a.tool_type is ToolType.BASH and bool(a.command)
                       and agent not in _NO_COMMAND_TIMES)
