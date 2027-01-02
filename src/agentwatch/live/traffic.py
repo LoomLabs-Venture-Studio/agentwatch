@@ -1,9 +1,10 @@
 """Live traffic collector: which hosts each running agent and desktop app
 talks to, and how many bytes (Sprint 52).
 
-Sockets come from net.tree_sockets, names from net.Namer. Byte counts come
-from `ss` (iproute2, Linux, no root). It is joined on the connection's
-addresses, so `ss -p` (twice the cost) is not needed.
+Sockets come from net.tree_sockets, names from net.Namer. Byte counts are the
+kernel's own (Linux, no root), joined on the connection's addresses. On Linux
+both are read by linux_sockets.py in one pass, a tenth of the cost; `ss`
+(iproute2) is asked when that fails.
 
 What the numbers mean:
 - sent = bytes_sent - bytes_retrans: each byte once. bytes_acked is not used
@@ -29,6 +30,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -48,6 +50,7 @@ from agentwatch.claude_desktop_discovery import _APP_EXE_RE
 from agentwatch.detectors.security.network import KNOWN_AGENT_HOSTS, _flaggable
 from agentwatch.discovery import AgentProcess, match_process_adapter
 from agentwatch.live.events import Event
+from agentwatch.live.linux_sockets import Trees, tcp_counters
 from agentwatch.net import Namer, SocketInfo, Target, _accepted, _is_lan, tree_sockets
 from agentwatch.posture import _environ_value
 from agentwatch.proc_snapshot import snapshot
@@ -198,6 +201,18 @@ def read_ss(run=subprocess.run, which=shutil.which,
     if done.returncode:
         return None, f"ss failed (exit {done.returncode})"
     return parse_ss(done.stdout or ""), None
+
+
+def read_counters() -> tuple[dict[tuple, SsRow] | None, str | None]:
+    """read_ss()'s answer, without starting a process where that is possible."""
+    if sys.platform.startswith("linux"):
+        try:
+            return {(local, remote): SsRow(ident, *_bytes(state, {
+                name: str(n) for name, n in counters.items()}))
+                for local, remote, state, ident, counters in tcp_counters()}, None
+        except (OSError, struct.error):
+            logger.debug("sock_diag failed, trying ss", exc_info=True)
+    return read_ss()
 
 
 # --- targets ----------------------------------------------------------------
@@ -432,9 +447,11 @@ class TrafficCollector:
 
     def __init__(self, emit: Callable[[Event], None], *, interval: float = POLL_S,
                  clock=time.time, process=psutil.Process, sockets=tree_sockets,
-                 ss=read_ss, namer: Namer | None = None):
+                 ss=read_counters, namer: Namer | None = None):
         self._emit, self._interval, self._clock = emit, interval, clock
         self._process, self._sockets, self._ss = process, sockets, ss
+        self._trees = Trees() if (
+            sockets is tree_sockets and sys.platform.startswith("linux")) else None
         self._given_namer = namer
         self._namer: Namer | None = namer
         self._named = 0
@@ -481,6 +498,12 @@ class TrafficCollector:
             new[t.pid] = _Tracked(t, created, proxies)
         with self._lock:
             self._targets, self._unwatched = new, sorted(unwatched)
+            for key, row in self._rows.items():
+                # The session an agent names only later is also that of its first rows.
+                t = new.get(key[0])
+                if (t and t.created == key[1] and t.target.session
+                        and row.target.session is None and t.target.runtime == row.target.runtime):
+                    row.target = t.target
 
     def start(self) -> None:
         if self._threads:
@@ -544,8 +567,12 @@ class TrafficCollector:
         # by a nested agent) belongs to the one that opened it.
         tracked.sort(key=lambda t: t.created or 0.0)
         pids = {t.target.pid for t in tracked}
-        trees = [(t, self._sockets(t.target.pid, exclude=pids - {t.target.pid},
-                                   process=self._process)) for t in tracked]
+        if self._trees is not None:
+            found = self._trees.sockets(pids)
+            trees = [(t, found[t.target.pid]) for t in tracked]
+        else:
+            trees = [(t, self._sockets(t.target.pid, exclude=pids - {t.target.pid},
+                                       process=self._process)) for t in tracked]
         stats = self._read_bytes()
         now = self._clock()
         with self._lock:
