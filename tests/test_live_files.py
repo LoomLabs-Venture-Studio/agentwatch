@@ -248,6 +248,18 @@ def test_file_replaced_by_a_link(root, live, target):
 
 
 @posix_only
+def test_moved_root_makes_no_row_for_files_written_in_its_new_place(root, live, tmp_path):
+    (root / "a").write_text("x")
+    w = live(root)
+    root.rename(tmp_path / "moved")
+    (tmp_path / "moved" / "z").write_text("x")
+    (tmp_path / "moved" / "a").write_text("xy")
+    w.until(lambda: w.rows("gap"))
+    time.sleep(0.5)
+    assert ops(w) == []
+
+
+@posix_only
 def test_chmod_is_shown_as_such(root, live):
     (root / "run.sh").write_text("x")
     w = live(root)

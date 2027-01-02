@@ -345,6 +345,10 @@ class _Tree:
         try:
             for n, batch in enumerate(batches):
                 now = self.owner.clock()
+                if batch and self._ident_or_none() != ident:
+                    # Moved away: the system still reports what is written in
+                    # its new place. Only deletions can be from before.
+                    batch = {c for c in batch if c[0] == Change.deleted}
                 if batch:
                     self._batch(batch, now)
                 if n == 0:
