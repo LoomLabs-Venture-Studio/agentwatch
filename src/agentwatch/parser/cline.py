@@ -30,7 +30,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import _redact_truncate, url_hostname
+from .logs import _redact_truncate, add_paths, json_or_text, note_unreadable, url_hostname
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -154,6 +154,7 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
             # files / file_paths / paths forms: N extensions/tools/schemas.ts:88-105.
             files = next((d[k] for k in ("files", "file_paths", "paths") if k in d), inp)
             action.file_path = _first_path(files)
+            add_paths(action, {"paths": files})
         elif name == "editor" and isinstance(d.get("path"), str):
             action.file_path = d["path"]
         elif name == "fetch_web_content":
@@ -169,7 +170,8 @@ def _tool_action(block: dict, sdk: bool, ts: Any, sid: str | None) -> Action:
         if isinstance(d.get("command"), str):
             action.command = d["command"]
         action.network_host = url_hostname(d.get("url"))
-    return action
+    inner = json_or_text(d.get("arguments"))  # use_mcp_tool: the MCP tool's input, as JSON text
+    return add_paths(add_paths(action, d), inner)
 
 
 def _apply_result(action: Action, block: dict, sdk: bool) -> None:
@@ -211,7 +213,8 @@ def _usage_action(msg: dict, sdk: bool, ts: Any, sid: str | None) -> Action | No
         cache_read = cache_write = 0  # legacy only reports a combined "cached" count
         tokens_in, tokens_out = _int(tokens.get("prompt")), _int(tokens.get("completion"))
     cost = metrics.get("cost")
-    priced = isinstance(cost, (int, float)) and not isinstance(cost, bool)
+    priced = (isinstance(cost, (int, float)) and not isinstance(cost, bool)
+              and abs(cost) < 2**63)
     # SDK modelInfo {id, provider}; legacy {modelId, providerId, mode}.
     info = msg.get("modelInfo") if isinstance(msg.get("modelInfo"), dict) else {}
     model = info.get("id" if sdk else "modelId")
@@ -271,14 +274,21 @@ def actions(messages: list, sdk: bool, session_id: str | None = None) -> list[tu
                 usage.message_id = key
                 out.append((key, usage))
             for b in blocks:
-                if b.get("type") == "tool_use" and isinstance(b.get("id"), str):
+                if b.get("type") != "tool_use":
+                    continue
+                if not isinstance(b.get("id"), str):
+                    note_unreadable()  # no result can be matched to this call
+                else:
                     pending[b["id"]] = _tool_action(b, sdk, ts, session_id)
                     pending[b["id"]].message_id = key  # charged to this message's usage
         elif msg.get("role") == "user":
             for b in blocks:
                 if b.get("type") != "tool_result":
                     continue
-                action = pending.pop(b.get("tool_use_id"), None)
+                if not isinstance(b.get("tool_use_id"), str):
+                    note_unreadable()  # its call is never emitted
+                    continue
+                action = pending.pop(b["tool_use_id"], None)
                 if action is not None:
                     _apply_result(action, b, sdk)
                     out.append((b["tool_use_id"], action))

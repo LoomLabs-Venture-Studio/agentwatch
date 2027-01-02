@@ -23,7 +23,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import _redact_truncate, note_unreadable
+from .logs import _redact_truncate, add_paths, note_unreadable
 from .models import Action, ToolType
 from .opencode import _ms
 
@@ -188,7 +188,7 @@ def _tool_action(part: dict, request: dict, session_id: str | None) -> Action:
         action.success = False
         if isinstance(part.get("resultError"), str):
             action.error_message = _redact_truncate(part["resultError"], 500)
-    return action
+    return add_paths(action, tsd.get("rawInput"))  # an MCP tool's input
 
 
 def actions(state: dict, session_id: str | None = None) -> list[tuple[str, Action]]:

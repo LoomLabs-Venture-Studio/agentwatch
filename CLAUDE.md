@@ -594,7 +594,10 @@ src/agentwatch/
   proc_snapshot.py     snapshot(attrs): process_iter() + as_dict() per
                        process. Use it instead of process_iter(attrs=) /
                        proc.info, which psutil shares across threads (#231)
-  safe_text.py         safe_text(): one display line, each UNSAFE char (C0,
+  safe_text.py         json_loads(): the json.loads for every log line, store row
+                       and hook payload (#347): lone surrogate / bad byte ->
+                       U+FFFD, too deep -> ValueError. safe_text(): one
+                       display line, each UNSAFE char (C0,
                        DEL, C1, Bidi_Control incl. U+061C, U+2028/9, lone
                        surrogates; ZWJ/VS/tag chars kept) -> space,
                        whitespace collapsed, a leading `::` gets `·`
@@ -773,6 +776,9 @@ src/agentwatch/
                        request Complete, OpenCode finish=stop); Codex and
                        Copilot CLI emit a TURN_END record counted like a
                        usage record (is_usage_record)
+                       Action.risk_path: the riskiest of an MCP call's `paths`
+                       (worst_path); security checks read scan_paths (both),
+                       health checks file_path only (loop keys unchanged)
                        ActionBuffer merges a late tool result into its call
                        (`_sync_results`, `take_changed()`) and bumps
                        `revision` on any change (the dashboard's score cache

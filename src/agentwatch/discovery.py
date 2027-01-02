@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -767,7 +766,7 @@ def _claude_session_id(log_file: Path) -> str:
                 session_meta = index_data[session_id]
                 if isinstance(session_meta, dict) and "id" in session_meta:
                     session_id = session_meta["id"]
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass
     return session_id
 
@@ -960,7 +959,7 @@ def _read_codex_session_meta(path: Path, max_lines: int = 5) -> dict | None:
                     continue
                 try:
                     entry = json_loads(line)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
                 if entry.get("type") == "session_meta":
                     payload = entry.get("payload", entry)

@@ -2870,8 +2870,9 @@ def audit(
     Use --redact to replace found secrets with [REDACTED] in the log files.
 
     \b
-    Exit codes: 0 = no high or critical findings, 1 = at least one high,
-    2 = at least one critical, 3 = no session logs to scan. Medium, low
+    Exit codes: 0 = no high or critical findings, 1 = at least one high
+    or a file --redact could not rewrite, 2 = at least one critical, 3 = no
+    session logs to scan. Medium, low
     and --pii findings never fail.
     """
     from agentwatch.cc_stats import (
@@ -2902,6 +2903,7 @@ def audit(
             sys.exit(EXIT_NO_DATA)
 
     all_findings, sessions_scanned, project_names = _audit_scan(dirs, session_id, pat)
+    _unreadable_note()
 
     if sessions_scanned == 0:
         if all_projects:
@@ -3023,11 +3025,11 @@ def audit(
                 )
             click.echo()
 
-    # Exit code: 2 if critical, 1 if high, 0 if clean
+    # Exit code: 2 if critical, 1 if high or a file could not be redacted, 0 if clean
     severities = {f.severity for f in all_findings}
     if "critical" in severities:
         sys.exit(2)
-    elif "high" in severities:
+    elif "high" in severities or redact_errors:
         sys.exit(1)
     sys.exit(0)
 
@@ -3037,6 +3039,7 @@ def _audit_scan(dirs: list[Path], session_id: str | None, pat: dict) -> tuple[li
     from agentwatch.cc_stats import project_dir_to_name
     from agentwatch.detectors.security.secret_scanner import audit_log_file
 
+    UNREADABLE.set([])
     all_findings: list = []
     sessions_scanned = 0
     project_names: list[str] = []
@@ -3103,6 +3106,8 @@ def _audit_json(
         "skipped_active": sorted(set(skipped_active)) if skipped_active else [],
         "backups": [str(b) for b in backups],
         "redact_errors": list(redact_errors),
+        # Only when there are any: what was not scanned must not look clean.
+        **({"unreadable_lines": n} if (n := _unreadable_lines()) else {}),
         "findings": finding_dicts,
     }
 

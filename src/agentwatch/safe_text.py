@@ -68,10 +68,13 @@ _MAYBE_LONE = re.compile(
 
 def json_loads(text: str | bytes) -> Any:
     """json.loads for text agentwatch did not write: a lone surrogate or an
-    undecodable byte becomes U+FFFD. Raises what json.loads raises, RecursionError
-    for JSON nested too deeply included."""
+    undecodable byte becomes U+FFFD, and JSON nested too deeply is a ValueError
+    like any other bad JSON."""
     if isinstance(text, (bytes, bytearray)):
         text = text.decode(json.detect_encoding(text), "replace")
     if ("\\ud" in text or "\\uD" in text) and _MAYBE_LONE.search(text):
         text = _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc

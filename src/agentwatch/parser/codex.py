@@ -42,7 +42,7 @@ already provide ordering). ``ResponseItem`` (the ``response_item`` payload)
 is itself internally tagged (``#[serde(tag = "type")]``, no further
 nesting) with real ``FunctionCall`` fields matching this module's
 extraction exactly: ``id: Option``, ``name: String``,
-``arguments: String`` (JSON-encoded — confirms ``_coerce_json``'s
+``arguments: String`` (JSON-encoded — confirms ``json_or_text``'s
 string-or-already-parsed handling), ``call_id: String``.
 
 **Sprint 9 (2026-07-14) implemented the ExecCommandEnd/PatchApplyEnd
@@ -118,16 +118,13 @@ against a live Codex CLI install" note above).
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from agentwatch.safe_text import json_loads
-
-from .logs import _redact_truncate, classify_tool
+from .logs import _redact_truncate, add_paths, classify_tool, json_or_text
 from .logs import error_text as _error_text
 from .models import TURN_END, USAGE_RECORD, Action, ToolType
 from .shapes import command_text, path_risk
@@ -148,6 +145,7 @@ class _FunctionCall:
     file_path: str | None
     command: str | None
     workdir: Any = None  # as sent
+    args: Any = None
 
 
 @dataclass
@@ -423,19 +421,6 @@ def _detect_codex_era(entry: dict) -> str:
     return "oldest"
 
 
-def _coerce_json(value: Any) -> Any:
-    """Best-effort JSON-decode a value that may already be a dict/list, a
-    JSON-encoded string (Codex's ``arguments``/``output`` fields are
-    plausibly serialized JSON strings, matching OpenAI function-calling
-    conventions elsewhere), or something else entirely."""
-    if isinstance(value, str):
-        try:
-            return json_loads(value)
-        except (json.JSONDecodeError, TypeError):
-            return value
-    return value
-
-
 def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
     """Extract a ``function_call`` response_item's fields from *payload*.
 
@@ -462,7 +447,7 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
     call_id = payload.get("call_id") or payload.get("id")
     name = payload.get("name") or "unknown"
 
-    args = _coerce_json(payload.get("arguments"))
+    args = json_or_text(payload.get("arguments"))
     file_path = command = workdir = None
     if payload["type"] == "custom_tool_call":
         # Freeform tool: ``input`` is one raw string (models.rs
@@ -473,7 +458,7 @@ def _extract_function_call(payload: dict, era: str) -> _FunctionCall | None:
         workdir = args.get("workdir")
 
     return _FunctionCall(call_id=call_id, name=name, file_path=file_path, command=command,
-                         workdir=workdir)
+                         workdir=workdir, args=args)
 
 
 def _extract_function_call_output(payload: dict, era: str) -> _FunctionCallOutput | None:
@@ -673,8 +658,8 @@ def _extract_code_mode_nested(payload: dict, session_id: str | None, entry: dict
         path, command = _args_target(name, args) if isinstance(args, dict) else (None, None)
         failed = status == "failed"
         error = _redact_truncate(_error_text(item.get("error")) or "", 200) if failed else ""
-        return [action(classify_codex_tool(name), not failed, error or None, name,
-                       file_path=path, command=command)]
+        return [add_paths(action(classify_codex_tool(name), not failed, error or None, name,
+                                 file_path=path, command=command), args)]
     if kind == "ImageView":
         return [action(ToolType.READ, True, None, "view_image",
                        file_path=_uri_to_path(item.get("path")) or item.get("path"))]
@@ -865,6 +850,7 @@ class CodexParser:
                 cwd=_own_cwd(self._cwd, call.workdir),
                 raw=entry,
             )
+            add_paths(action, call.args)
             if not call.call_id:
                 # No call_id to correlate on -- surface immediately rather
                 # than buffering under a key that can never be matched.

@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .logs import _parse_timestamp, classify_tool, url_hostname
+from .logs import _parse_timestamp, add_paths, classify_tool, url_hostname
 from .models import Action, ToolType
 
 # CoreToolCallStatus (packages/core/src/scheduler/types.ts); the rest
@@ -177,7 +177,7 @@ class GeminiParser:
         if url is None and name == "web_fetch" and isinstance(args.get("prompt"), str):
             # web_fetch takes a prompt with the URLs in it (packages/core/src/tools/web-fetch.ts)
             url = next(iter(_URL.findall(args["prompt"])), None)
-        return Action(
+        action = Action(
             timestamp=_parse_timestamp(call) or msg_timestamp,
             tool_name=name,
             tool_type=classify_tool(name),
@@ -189,6 +189,7 @@ class GeminiParser:
             session_id=self.session_id,
             raw=raw,
         )
+        return add_paths(action, args)
 
     def flush(self) -> list[Action]:
         """Emit calls that never reached a final status. Batch reads only."""

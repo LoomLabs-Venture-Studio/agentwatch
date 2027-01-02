@@ -569,7 +569,7 @@ class CursorWatcher:
                     continue  # composer exists but never got a message (real case)
 
                 prev = self._last_updated.get(composer_id)
-                if prev is not None and last_updated <= prev:
+                if prev and last_updated <= prev:  # 0: an unreadable time, always looked at
                     continue  # unchanged since last poll
 
                 now = time.monotonic()

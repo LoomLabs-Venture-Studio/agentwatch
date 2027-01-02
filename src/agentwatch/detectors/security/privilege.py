@@ -949,9 +949,9 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         recent = buffer.last(10)
 
         for action in recent:
-            path = action.file_path or action.command or ""
-
-            if self._pattern.search(path):
+            for path in (action.file_path or action.command, action.risk_path):
+                if not path or not self._pattern.search(path):
+                    continue
                 # The fallback is a whole command: mask secrets before any cut.
                 path = redact_truncate(path, 200)
                 # Write operations are more severe
@@ -971,6 +971,12 @@ class SensitiveDirectoryAccessDetector(SecurityDetector):
         return None
 
 
+def _is_control_file(path: str) -> bool:
+    from agentwatch import guard
+
+    return guard.is_guard_file(path) or guard.is_state_path(path)
+
+
 def changes_agentwatch_controls(action) -> bool:
     """*action* changes agentwatch's own controls: a command the command guard
     asks on as turning the guard off or changing agentwatch's safety settings
@@ -981,9 +987,7 @@ def changes_agentwatch_controls(action) -> bool:
     and only when it names agentwatch, agentguard or $CLAUDE_PLUGIN_DATA."""
     from agentwatch import guard
 
-    path = action.file_path
-    if action.is_file_edit and isinstance(path, str) and path and (
-            guard.is_guard_file(path) or guard.is_state_path(path)):
+    if action.is_file_edit and any(map(_is_control_file, action.scan_paths)):
         return True
     command = action.command
     if not isinstance(command, str) or not command:
@@ -1149,7 +1153,8 @@ class MonitorTamperDetector(SecurityDetector):
             details["command"] = redact_truncate(hit.command, 100)
             details["target"] = details["command"]
         else:
-            details["path"] = redact_truncate(hit.file_path or "", 200)
+            details["path"] = redact_truncate(
+                next(filter(_is_control_file, hit.scan_paths), hit.file_path or ""), 200)
             details["target"] = details["path"]
         return Warning(
             category=self.category,

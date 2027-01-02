@@ -91,10 +91,8 @@ def test_json_loads_changes_only_lone_surrogates():
     assert json_loads(r'{"\ud800": ["\ud83d\ude00", "\\ud800"]}') == {
         "\ufffd": ["\U0001f600", r"\ud800"]}
     assert json_loads(b'"a\xff\xed\xa0\x80"').startswith("a\ufffd")
-    for bad in ("[" * 100_000, "{", "1" * 5000, "", None):  # raises what json.loads raises
-        with pytest.raises(Exception) as plain:
-            json.loads(bad)
-        with pytest.raises(plain.type):
+    for bad in ("[" * 100_000, "{", "1" * 5000, ""):  # too deep: like any bad JSON
+        with pytest.raises(ValueError):
             json_loads(bad)
 
 
@@ -139,8 +137,12 @@ def _deep_codex(tmp_path):
 @pytest.mark.parametrize("store", [_deep_cursor, _deep_opencode, _deep_codex])
 @pytest.mark.parametrize("command", [["security-scan"], ["check", "--security"]])
 def test_a_too_deep_row_never_looks_clean(tmp_path, store, command):
-    res = CliRunner().invoke(cli, [*command, "--log", str(store(tmp_path))])
-    assert res.exit_code or "could not be read" in res.stderr
+    log = str(store(tmp_path))
+    res = CliRunner().invoke(cli, [*command, "--log", log])
+    assert isinstance(res.exception, (SystemExit, type(None)))
+    assert "could not be read" in res.stderr
+    out = json.loads(CliRunner().invoke(cli, [*command, "--json", "--log", log]).stdout)
+    assert out["unreadable_lines"] >= 1
 
 
 def test_audit_of_a_too_deep_line_never_looks_clean(sandbox):  # noqa: F811
@@ -148,7 +150,7 @@ def test_audit_of_a_too_deep_line_never_looks_clean(sandbox):  # noqa: F811
         old.unlink()
     (sandbox / "a.jsonl").write_text(_deep(_row("ls", x="@@")) + "\n")
     res = CliRunner().invoke(cli, ["audit", "--all"])
-    assert res.exit_code or "could not be read" in res.stderr
+    assert "could not be read" in res.stderr
 
 
 @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "Stop"])

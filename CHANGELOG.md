@@ -147,6 +147,19 @@ numbers refer to the GitHub repository.
   plain text (of several paths or hosts in one field, the riskiest is the one reported). Lines that can't be read are skipped, and `check` and
   `security-scan` say how many on stderr and in `--json` (`unreadable_lines`). The
   verdict and exit code don't change.
+- Malformed logs and agent stores no longer stop a scan (part of #338). `stats --all`,
+  `stats --blocks` and `audit --all` skip a line nested too deeply or holding an absurd
+  number and count the rest. `scrub` and `audit --redact` hide the secrets in a too
+  deeply nested line and keep it valid JSON; one with a value they can't hide safely
+  leaves the file as it is, with an error and a non-zero exit (`audit --redact` now exits
+  1 whenever a file could not be redacted).
+  A Cline `tool_use_id`, Cursor token count or `checkpointId` of the wrong type, and an
+  undecodable row in a Cursor, OpenCode or Kilo Code database, no longer crash (a damaged database is a clear error); an OpenCode step with a bad token
+  count or cost keeps its tool calls. What could not be read is counted: `audit` now says
+  so on stderr too, and in `--json` as `unreadable_lines` when there is any.
+- Files that an MCP tool call lists under `paths` are checked like a `path` by the
+  security checks: the riskiest one is reported. Loops and the other health checks are
+  unchanged by it (part of #338).
 - `security-scan` and `check --security` no longer crash, without showing the finding, on a
   log with half of a surrogate pair in it (JSON `\ud800`, e.g. an emoji cut in two). It is
   now read as `�`, in every agent's logs and in the coach hook. The same character also

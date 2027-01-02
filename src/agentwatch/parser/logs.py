@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from agentwatch.safe_text import json_loads
 
-from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text
+from .models import CONTEXT_WINDOW_1M, Action, ToolType, host_text, worst_path
 
 # Sensitive path patterns for security detection -- moved to
 # `security_patterns.py` (Sprint 14) so `parser.models.ActionBuffer.add()`'s
@@ -40,6 +40,20 @@ def note_unreadable(line: str = "\n", exc: Exception | None = None) -> None:
     unfinished = isinstance(exc, json.JSONDecodeError) and not line.endswith("\n")
     if (lines := UNREADABLE.get()) is not None and not unfinished:
         lines.append(1)
+
+
+def json_or_text(value: Any) -> Any:
+    """The JSON in a string field of a call, else the string itself. Too deep or
+    too large a number to decode: counted as unreadable, for what it holds may
+    not be checked."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return json_loads(value)
+    except ValueError as exc:
+        if not isinstance(exc, json.JSONDecodeError):
+            note_unreadable()
+        return value
 
 
 def __getattr__(name: str):
@@ -279,6 +293,7 @@ def _parse_claude_code(
                     **billing,
                     **call,
                 ))
+                add_paths(actions[-1], tool_input)
                 state._remember_call(block.get("id"), actions[-1])
                 # Only the first tool_use in this entry gets the text and usage
                 outgoing_data = None
@@ -412,6 +427,18 @@ def url_hostname(url: Any) -> str | None:
         return None
 
 
+def add_paths(action: Action, args: Any) -> Action:
+    """*action*, with the riskiest of the ``paths`` in its *args* (an MCP tool
+    that takes several) as risk_path."""
+    more = args.get("paths") if isinstance(args, dict) else None
+    if isinstance(more, str) and more.lstrip()[:1] == "[":  # a list sent as JSON text
+        more = json_or_text(more)
+    if more:
+        action.risk_path = worst_path(
+            action.risk_path or action.file_path, more, action.is_file_edit) or action.risk_path
+    return action
+
+
 def _parse_timestamp(entry: dict) -> datetime | None:
     """Extract timestamp from a log entry.
 
@@ -505,7 +532,7 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
 
         session_id = entry.get("sessionId")
 
-        return Action(
+        action = Action(
             timestamp=timestamp,
             tool_name=tool_name,
             tool_type=classify_tool(tool_name),
@@ -521,6 +548,7 @@ def _parse_claude_code_flat(entry: dict) -> Action | None:
             session_id=session_id,
             raw=entry,
         )
+        return add_paths(add_paths(action, entry), entry.get("input"))
     except Exception:
         note_unreadable()
         return None
@@ -589,7 +617,7 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
 
         session_id = entry.get("session_id") or entry.get("sessionId")
 
-        return Action(
+        action = Action(
             timestamp=timestamp,
             tool_name=tool_name,
             tool_type=classify_tool(tool_name),
@@ -605,6 +633,7 @@ def parse_moltbot_entry(entry: dict) -> Action | None:
             session_id=session_id,
             raw=entry,
         )
+        return add_paths(action, tool_input)
     except Exception:
         note_unreadable()
         return None

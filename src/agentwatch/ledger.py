@@ -442,7 +442,7 @@ def _host(a: Action) -> str:
 
 
 def _file_kind(a: Action) -> str | None:
-    if a.file_path and _DELETE_TOOL.search(a.tool_name):
+    if a.scan_paths and _DELETE_TOOL.search(a.tool_name):
         return "delete"
     if a.tool_type == ToolType.WRITE:
         return "write"
@@ -487,8 +487,8 @@ def build(actions: list[Action], agent: str, project: str | None) -> list[dict[s
                 out = outside(path, project, base) if absolute or not after_cd else None
                 row(a, "delete", _show_path(path, home_re), out, own or reason or "rm", True)
         elif (kind := _file_kind(a)) is not None:
-            path = str(a.file_path or "")
-            reason = "guard: guard_off" if path and guard.is_guard_file(path) else None
+            path = str(a.risk_path or a.file_path or "")
+            reason = "guard: guard_off" if any(map(guard.is_guard_file, a.scan_paths)) else None
             if kind == "delete":
                 reason = reason or "delete tool"
             row(a, kind, _show_path(path, home_re), outside(path, project, base), reason)

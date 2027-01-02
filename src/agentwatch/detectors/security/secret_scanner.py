@@ -1167,6 +1167,8 @@ def _claude_user_entries(
     a JSONL log: prompt text is ``user_message``, a ``tool_result`` block is
     ``tool_result`` (the live scanner's label for the same text). Unparseable
     lines and other shapes are skipped."""
+    from agentwatch.parser.logs import note_unreadable
+
     with log_path.open("rb") as fh:
         for raw_line in fh:
             # Cheap pre-filter: most lines are assistant entries.
@@ -1180,7 +1182,10 @@ def _claude_user_entries(
             if not isinstance(message, dict) or message.get("role") != "user":
                 continue
             items: list[tuple[str, str, str | None]] = []
-            _user_content_items(message.get("content"), "user_message", items)
+            try:
+                _user_content_items(message.get("content"), "user_message", items)
+            except RecursionError:  # what comes before the deep block is kept
+                note_unreadable()
             if items:
                 ts = entry.get("timestamp")
                 yield (ts if isinstance(ts, str) else None), items
@@ -1632,10 +1637,19 @@ def _redact_json_strings(
 _NOT_JSON = object()
 
 
+def _blank_value(m: MatchLike) -> str:
+    """A valid string value as ``""``; a key, or a broken string, as it is."""
+    try:
+        return m.group(0) if m.group(1) or not json.loads(m.group(0)) else '""'
+    except ValueError:
+        return m.group(0)
+
+
 def _json_skeleton(text: str) -> Any:
     """Parse *text* and blank out string values, keeping keys and structure.
 
-    Returns ``_NOT_JSON`` if *text* is not valid JSON.
+    Returns ``_NOT_JSON`` if *text* is not valid JSON, and for JSON nested too
+    deeply to parse, the text itself with its string values blanked (a ``str``).
     """
     def _shape(obj: Any) -> Any:
         if isinstance(obj, str):
@@ -1650,6 +1664,8 @@ def _json_skeleton(text: str) -> Any:
         return _shape(json.loads(text))
     except ValueError:
         return _NOT_JSON
+    except RecursionError:
+        return _JSON_STRING_RE.sub(_blank_value, text)
 
 
 def _redact_line(
@@ -1672,6 +1688,9 @@ def _redact_line(
     before = _json_skeleton(line)
     if before is not _NOT_JSON:
         if count and _json_skeleton(new_line) != before:
+            if isinstance(before, str):  # too deep to check what is left
+                raise ValueError("a line nested too deeply holds a value that can't be "
+                                 "hidden safely; not written")
             new_line, count, raw_found = line, 0, []
         new_line, extra = _redact_json_strings(new_line, patterns, raw_found)
         count += extra
