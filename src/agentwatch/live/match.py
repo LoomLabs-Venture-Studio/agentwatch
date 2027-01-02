@@ -49,7 +49,8 @@ _NO_COMMAND_TIMES = frozenset({"copilot-vscode"})
 
 # A failed Claude Code command that ran says so first. Anything else is a
 # refusal: the user's, the permission system's, or a hook's reason in its own
-# words (checked 2027-01-02 on 60 real logs).
+# words. Checked 2027-01-02 on 438 failed commands in real logs: the 42
+# without one of these had all been refused, blocked or skipped.
 _RAN = compile_linear(
     r"Exit code |Command timed out|\[Request interrupted|<error>Command|Command was aborted")
 _REFUSED = compile_linear(

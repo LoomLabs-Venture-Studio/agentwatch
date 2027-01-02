@@ -77,6 +77,11 @@ def test_passwords_by_their_place(command, want):
     f"psql 'host=h password={P}'", f"psql postgres://u:{P}@h.test/db", f"scp u:{P}@h.test:/a b",
     f"xfreerdp /u:me /p:{P} /v:h", f"lftp -u me,{P} h.test", f"smbclient -U me%{P} //h/s",
     f"tool --password --token {P}", f"tool --password \\\n {P}", f"htpasswd -b f me {P}",
+    f"python deploy.py -u me -p {P}", f"ssh h.test tool -p {P}", f"ssh -p 22 h.test tool -p{P}",
+    f"docker exec app tool -p {P}", f"npx tool -p {P}", f"uv run tool -p '{P}'",
+    f"T=( a {P} )", f"T=(\n{P}\n)", f"T=$(x){P} y", f"expect -c 'send \"{P}\"'",
+    f"python3 -c \"import x; x.login('me', '{P}')\"", f"perl -pe 's/a/{P}/' f",
+    f"node --eval='f(\"{P}\")'", f"node -e'f({P})'",
     f"vault kv put secret/x k={P}", f"mysqladmin password {P}", f"ngrok authtoken {P}",
     f"curl me:{P}@h.test", f"sqlplus u/{P}@h", f"(echo {P}; cat f) | docker login",
     f"ConvertTo-SecureString '{P}' -AsPlainText", f"mysql --password {P}", f"tool -H 'X: {P}'",
@@ -100,6 +105,8 @@ def test_hidden_however_it_is_wrapped():
 
 
 @pytest.mark.parametrize("command", [
+    "ssh -p $PORT h.test ls", "docker run -p 127.0.0.1:53:53/udp -p 80:80 img",
+    "python -m pytest -p no:cacheprovider", "ls $(pwd)/src", "python run.py -v",
     "mkdir -p src/a/b", "docker run -p 8080:80 -v a:/b img", "ssh -p 2222 h.test ls -la",
     "pytest -p no:cacheprovider tests/test_auth.py", "cargo test -p core", "git log -p src/key.py",
     "git commit -m 'fix the parser'", "python -m pytest tests -q -x", "npm run build -- --prod",

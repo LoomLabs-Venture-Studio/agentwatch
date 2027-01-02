@@ -50,14 +50,22 @@ _BEFORE = _WRAPPERS | {"{", "}", "!", "if", "then", "else", "elif", "while", "un
 _DECLARE = frozenset({"export", "declare", "typeset", "local", "readonly", "set", "setx", "setenv"})
 # `-p` / `-P` of these is a port, a path, a project, "parents" or "preserve".
 _SAFE_P = frozenset({
-    "mkdir", "cp", "rsync", "ssh", "scp", "tar", "bsdtar", "install", "ls", "ps", "pgrep",
-    "pkill", "psql", "pg_dump", "pg_dumpall", "pg_restore", "pg_isready", "createdb", "dropdb",
-    "pytest", "py.test", "git", "cargo", "npx", "npm", "pnpm", "yarn", "tsc", "uv", "poetry",
-    "python", "python3", "node", "perl", "find", "nc", "ncat", "netstat", "ss", "lsof", "test",
-    "[", "read", "grep", "egrep", "fgrep", "patch", "docker", "podman", "nerdctl",
-    "docker-compose", "go", "make", "ninja", "mypy", "top", "strace", "gdb", "touch", "rmdir",
-    "df", "stat", "type", "du", "cut", "sed", "rg", "fd",
+    "[", "bsdtar", "cargo", "cp", "createdb", "cut", "df", "dropdb", "du", "egrep", "fd",
+    "fgrep", "find", "git", "grep", "install", "ls", "lsof", "make", "mkdir", "mypy", "nc",
+    "ncat", "netstat", "ninja", "patch", "pg_dump", "pg_dumpall", "pg_isready", "pg_restore",
+    "pgrep", "pkill", "ps", "psql", "py.test", "pytest", "read", "rg", "rmdir", "rsync", "scp",
+    "sed", "ss", "stat", "tar", "test", "top", "touch", "tsc", "type",
 })
+# These run other programs, whose `-p` may be a password: only what looks like
+# a port, a variable or pytest's `no:name` is shown.
+_RUNNERS = frozenset({
+    "ssh", "docker", "podman", "nerdctl", "docker-compose", "python", "python3", "node", "perl",
+    "npx", "npm", "pnpm", "yarn", "uv", "poetry", "go", "strace", "gdb",
+})
+_PORT_LIKE = re.compile(r"(?:[\d.:-]+(?:/(?:tcp|udp))?|no:[\w.]+|\$\{?\w+\}?)")
+# The program text of `python -c '...'` or `perl -pe '...'` is typed-in data.
+_INTERPRETER = re.compile(r"(?:python|ruby|perl|node|php|expect|osascript|lua)[\d.]*")
+_CODE = re.compile(r"(-[A-Za-z0-9]{0,3}[ceE]|--eval|--print)(=?)")
 _REGISTRY = frozenset({"docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "oras", "crane"})
 _MYSQL = ("mysql", "mariadb")
 _STRICT_P = frozenset({
@@ -84,7 +92,7 @@ _PS = frozenset({"invoke-webrequest", "invoke-restmethod", "iwr", "irm"})
 _PS_SHOWN = frozenset({"-uri", "-infile", "-method", "-outfile"})
 
 # How the value of an option is shown.
-_HIDE, _DATA, _FORM, _SHOW = "hide", "data", "form", "show"
+_HIDE, _DATA, _FORM, _SHOW, _PORT = "hide", "data", "form", "show", "port"
 _ENV, _USER, _HEADER = "env", "user", "header"
 _CURL = {
     **dict.fromkeys((
@@ -126,6 +134,7 @@ class _Word:
 class _Statement:
     words: list[_Word] = field(default_factory=list)
     given: set[int] = field(default_factory=set)  # words after `<<<`
+    array: bool = False  # the values in `NAME=(a b)`
 
 
 def hide_secrets(command: str) -> str:
@@ -160,7 +169,9 @@ def _statements(text: str) -> list[_Statement]:
             here_string = m.group() == "<<<"
             i = m.end()
         elif (m := _ENDS.match(text, i)) is not None:
-            now = _Statement()
+            array = (text.endswith("=", 0, i) and m.group() == "(") if c == "(" else (
+                now.array and c == "\n")
+            now = _Statement(array=array)
             found.append(now)
             here_string = False
             i = m.end()
@@ -168,7 +179,7 @@ def _statements(text: str) -> list[_Statement]:
             i += 1
         else:
             word = _word(text, i)
-            if here_string:
+            if here_string or i and text[i - 1] == ")" and word.text[:1] not in "/:.,=-":
                 now.given.add(len(now.words))
                 here_string = False
             now.words.append(word)
@@ -267,7 +278,7 @@ def _shown(st: _Statement, text: str, depth: int) -> list[str | None]:
         name = _program(word)
         mode, want = want, None
         first = False
-        if leading and mode is None and not word.startswith("-"):
+        if leading and mode is None and not word.startswith("-") and n not in st.given:
             if name in _BEFORE or word[:1].isdigit():
                 declares |= name in _WRAPPERS
             elif not _ASSIGN.match(word):
@@ -283,7 +294,7 @@ def _shown(st: _Statement, text: str, depth: int) -> list[str | None]:
             short.update(_SHORT.get(name, ""))
 
         shown: str | None = None
-        if n in st.given:
+        if n in st.given or st.array and word != "$":
             shown = MARK
         elif first or word == MARK:
             pass
@@ -332,7 +343,8 @@ def _generic(w: _Word, mode: str | None, *, program: str, declares: bool, strict
     if mode == _HIDE or mode == _DATA and not word.startswith("@") or (
             mode == _FORM and not _is_file_form(word)) or (
             mode == _USER and any(c in word for c in ":%,")) or (
-            mode == _HEADER and ":" in word) or typed:
+            mode == _HEADER and ":" in word) or typed or (
+            mode == _PORT and word[0:1] != "-" and not _PORT_LIKE.fullmatch(word)):
         shown = MARK
     elif mode == _ENV and (m := _ASSIGN.match(word)):
         shown = m.group() + MARK
@@ -389,6 +401,11 @@ def _option(word: str, program: str, strict: bool, curl: bool, wget: bool,
     if word.lower().startswith("/p:"):  # xfreerdp
         return word[:3] + MARK, None
     dashes = len(word) - len(word.lstrip("-"))
+    if _INTERPRETER.fullmatch(program):
+        if (m := _CODE.fullmatch(word)) is not None:
+            return None, _HIDE
+        if word.startswith(("-c", "-e", "--eval=", "--print=")):
+            return (word[:word.index("=") + 1] if dashes == 2 else word[:2]) + MARK, None
     if curl:
         if dashes == 2:
             # curl takes any unambiguous start of an option's name.
@@ -443,6 +460,10 @@ def _option(word: str, program: str, strict: bool, curl: bool, wget: bool,
     if at is not None:
         return (word[:at + 1] + MARK, None) if word[at + 1:] else (None, _HIDE)
     c, value = word[1], word[2:]
+    if c in "pP" and program in _RUNNERS:
+        if value and not _PORT_LIKE.fullmatch(value):
+            return word[:2] + MARK, None
+        return None, None if value else _PORT
     if c in "pP" and program not in _SAFE_P:
         return (word[:2] + MARK, None) if value else (None, _HIDE)
     if c == "H":
@@ -455,7 +476,7 @@ def _option(word: str, program: str, strict: bool, curl: bool, wget: bool,
         return (word[:2] + inner.group() + MARK, None) if inner else (
             None, None if value else _ENV)
     if len(word) <= 4 and word[-1] in "pP" and program not in _SAFE_P:
-        return None, _HIDE
+        return None, _PORT if program in _RUNNERS else _HIDE
     return None, None
 
 
