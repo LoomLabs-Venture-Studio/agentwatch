@@ -110,6 +110,8 @@ class Event:
     detail: dict[str, str | int | float | None] = field(default_factory=dict)
     id: int | None = None  # set by the hub
     location: str | None = None  # the file's full path, from show_location()
+    # A change: is it outside the project folder of the session that made it?
+    outside_project: bool | None = None  # None: not known, or not a change
 
     def __post_init__(self) -> None:
         try:  # a real time needs no redaction, half the cost of a row

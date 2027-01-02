@@ -28,11 +28,15 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import timezone
 from functools import lru_cache
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from agentwatch import ledger
 from agentwatch.agents import display_name
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.parser.models import is_tool_call
+from agentwatch.subagents import session_of
 
 from .events import Event, iso, show_location
 from .files import FileCollector
@@ -64,11 +68,19 @@ _LOGS_CWD = frozenset({"claude-code", "claude-desktop", "codex"})
 
 LIMITS = (
     "A file that a program reads or sends without the agent's log saying so is not seen.",
-    "Changes outside the folders listed here are not seen.",
+    "Outside the watched folders, a change is known only if an agent's log shows it: a file "
+    "tool's own file, or one that a command that succeeded names. Not seen there: what a "
+    "program writes by itself, names the shell works out, and what a failed command changed.",
     "Calls that had ended before watching began are checked, but not shown or counted.",
     "An agent that has just started is found within about ten seconds; what it changed "
     "before that is missed.",
 )
+
+
+def _remember(store: OrderedDict, key: Any, value: Any) -> None:
+    store[key] = value
+    while len(store) > MAX_KEYS:
+        store.popitem(last=False)
 
 
 @lru_cache(maxsize=4_096)
@@ -130,7 +142,14 @@ class Hub:
         self._sent = self._try("sent", lambda: sent(self._emit_sent, clock=clock))
         self._files = self._try("files", lambda: files([], self._emit, clock=clock))
         self._traffic = self._try("traffic", lambda: traffic(self._emit))
+        if self._sent is not None:
+            self._sent.on_change = self._changed
         self._parts: list = []  # to stop
+        # Each session's project folder. Scout and logs threads, under the lock.
+        self._folders_lock = threading.Lock()
+        self._log_folders: dict[Path, tuple[str | None, bool]] = {}  # and: from the log?
+        self._folders: OrderedDict[tuple, str | None] = OrderedDict()
+        self._told: tuple | None = None
         self._tails = Tails(self._deliver)
         self._threads = [
             threading.Thread(target=self._find, name="agentwatch-live-scout", daemon=True),
@@ -201,6 +220,7 @@ class Hub:
         "roots": "The watched folders cannot be changed",
         "targets": "The processes to measure traffic of cannot be looked up",
         "match": "Logged calls cannot be matched to file changes",
+        "projects": "Which changes are outside a project folder cannot be told",
     }
 
     def _broke(self, name: str, why: str) -> None:
@@ -242,6 +262,7 @@ class Hub:
         while not self.closed:
             scout = self._scout
             self._try("scout", scout.look)
+            self._find_folders()
             self._tails.follow(scout.logs)
             if self._files is not None and scout.roots != self._roots:
                 # Only when they differ: each call says again what is refused.
@@ -259,6 +280,40 @@ class Hub:
                 self.stop()
             self._stop.wait(QUICK_S)
 
+    def _find_folders(self) -> None:
+        """Scout thread: the project folder of each log's session: what the log
+        records (ledger.session_cwd), else the process's working folder."""
+        logs = self._scout.logs
+        for log, a in logs.items():
+            if self._log_folders.get(log, (None, False))[1]:
+                continue
+            asked = SimpleNamespace(session_id=a.session_id, raw=None)
+            found = ledger.session_cwd(session_of(log), [asked], a.agent_type)
+            own = str(a.working_directory) if a.working_directory else None
+            self._log_folders[log] = (found or own, found is not None)
+        for log in self._log_folders.keys() - logs.keys():
+            del self._log_folders[log]
+        self._tell_folders()
+
+    def _tell_folders(self) -> None:
+        """Pass on which session works where, when that changed."""
+        scout = self._scout
+        with self._folders_lock:
+            running: list[str | None] = [
+                str(a.working_directory) if a.working_directory else None
+                for a in scout.agents if a.log_file is None]
+            for log, a in scout.logs.items():
+                folder = self._log_folders.get(log, (None, False))[0]
+                running.append(folder)
+                if session := self._session_of(a):
+                    _remember(self._folders, (a.agent_type, session), folder)
+            told = (dict(self._folders), sorted(set(running), key=str))
+            if told == self._told:
+                return
+            self._told = told
+        if self._files is not None:
+            self._try("projects", self._files.set_projects, *told)
+
     def _session_of(self, proc: AgentProcess) -> str | None:
         """The id the events of *proc*'s log carry, else discovery's."""
         return self._tails.sessions.get(proc.log_file) or proc.session_id
@@ -270,6 +325,14 @@ class Hub:
         read/sent worker. The parser changes an Action when its result lands."""
         agent = proc.agent_type
         cwd = None if agent in _LOGS_CWD else proc.working_directory
+        new = {a.session_id for a in actions if a.session_id} - {
+            session for name, session in list(self._folders) if name == agent}
+        if new:  # before the calls: a change is judged by its session's folder
+            with self._folders_lock:
+                for session in new:
+                    _remember(self._folders, (agent, session),
+                              self._log_folders.get(proc.log_file, (None, False))[0])
+            self._tell_folders()
         calls, old = [], []
         for a in actions:
             if not is_tool_call(a):
@@ -297,6 +360,11 @@ class Hub:
                       and _ended(a) > self.started - OPEN_MAX_S]
         if calls and self._files is not None:
             self._try("match", self._files.on_actions, agent, calls, cwd)
+
+    def _changed(self, agent: str, action: Action, changes: list, sure: bool) -> None:
+        """Worker thread: a logged call that changed files."""
+        if not self._muted and self._files is not None:
+            self._try("match", self._files.on_logged, agent, action, changes, sure)
 
     def _work(self) -> None:
         if self._sent is None:
@@ -385,6 +453,9 @@ class Hub:
         return _clean({
             "complete": not problems, "problems": problems, "agents": len(scout.agents),
             "files": files, "traffic": traffic, "logs": logs,
+            "projects": [{"agent": agent, "session": session,
+                          "folder": show_location(os.path.realpath(folder)) if folder else None}
+                         for (agent, session), folder in list(self._folders.items())[-MAX_LOGS:]],
             "limits": list(dict.fromkeys(limits))})
 
     def _gap_problems(self, unwatched: set[str]) -> list[str]:

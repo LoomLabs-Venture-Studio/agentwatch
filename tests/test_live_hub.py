@@ -472,7 +472,7 @@ def test_the_contract_shape(world):
         "changed", "read", "sent", "unexplained", "alerts", "bytes_sent", "bytes_received",
         "by_session"}
     assert state["coverage"].keys() == {"complete", "problems", "agents", "files", "traffic",
-                                        "logs", "limits"}
+                                        "logs", "limits", "projects"}
     assert page.statuses[0][1].keys() == {"coverage", "totals"}
 
 

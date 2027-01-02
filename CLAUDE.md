@@ -585,7 +585,8 @@ src/agentwatch/
                        (Sprint 52; stdlib + watchfiles + psutil, nothing on
                        disk). Collectors: files.py + match.py, traffic.py
                        (linux_sockets.py: /proc + sock_diag in one pass),
-                       sent.py. hub.py (Hub) joins them: scout.py finds the
+                       sent.py + logged.py (changes a log names, for files
+                       outside the watched folders). hub.py (Hub) joins them: scout.py finds the
                        agents, tails.py reads their logs through the
                        watchers, rows.py holds bounded rows, ids and totals
                        (also per session). stream.py serves /api/live and

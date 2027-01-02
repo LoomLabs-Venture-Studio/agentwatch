@@ -165,11 +165,25 @@ Coverage = `{"complete":bool, "problems":[sentences], "agents":n, "files":FileCo
 
 | `detail` field | on | value |
 |---|---|---|
-| `old_location` | changed, renamed | full shown path before the move; the key is missing on every other row |
+| `old_location` | changed: `renamed`, or a move known from the log | full shown path before the move; the key is missing on every other row |
 | `size_before`, `size_after` | changed | bytes; missing when there was no file, `size_before` null when its size was not known |
 | `bytes_sent` | read, sent | always null: no log gives the size of what was handed over. Show "not known" |
 | `bytes_received` | read, sent | the key is never there |
 | `bytes_sent`, `bytes_received` | traffic | payload bytes so far of this agent and endpoint; null where the system gives none (not Linux, no permission) |
+
+**Outside the project folder.** Every `changed` row has `outside_project`:
+
+| value | meaning |
+|---|---|
+| true / false | the file is outside / inside the project folder of the session that made the change. With no session named: true only if it is in no running session's project |
+| null | that folder is not known; also on every row that is no change |
+
+- The project folder is the one the session's log records, else the process's working folder. Links and `..` are followed on both sides, and `/work/app2` is not in `/work/app`. `coverage.projects` lists them: `[{"agent","session","folder"}]`, home as `~`, `folder` null when not known.
+- `tone` is `warn` for a change outside that would be `ok`. Unexplained single files are `warn` or `bad` anywhere; a summed noise folder (caches, an agent's own logs) that nobody is named for stays `neutral` outside too. Temporary folders (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`) are outside too, without the warning.
+- **`match: "log"` on a `changed` row: known from the agent's log only, not seen on disk.** Its `ts` is the log's time, it has no sizes, `detail.evidence` says so, and a folder's `path` ends in `/`. These rows exist only for files in no watched folder: a file tool's own file, and what a command names (`rm`, `mv`, `cp`, `install`, `ln`, `rsync`, `scp`, `tee`, `touch`, `truncate`, `chmod`, `chown`, `shred`, `dd`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `git rm`, `>` and `>>`, and the Windows forms).
+- A call that failed or still runs gives no such row. Where a command line succeeded but the log does not prove that this part of it did (`a; b`), the file on disk must fit, and the evidence says it.
+- `op` is `edited` when the log does not say whether the file is new; `detail.note` says that too.
+- Such a file is then looked at once a second (the 200 newest, `coverage.files.outside`; not in temporary folders), so later changes of it are ordinary rows with sizes and a match. A change seen on disk and in the log is one row.
 
 `location` is null on traffic rows, on most gap rows, and on read/sent rows whose file the shell works out (`$FILE`), whose folder is not known, or that stand for no file (commits, "3 more files").
 
