@@ -35,9 +35,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from watchfiles import Change, watch
 
 from agentwatch._regex import compile_linear
+from agentwatch.detectors.security.secret_scanner import one_line
 
 from . import match as m
-from .events import Event, iso, show_location, show_path, under
+from .events import TEXT_LIMIT, Event, iso, show_location, show_path, under
 
 if TYPE_CHECKING:
     from agentwatch.parser.models import Action
@@ -937,10 +938,12 @@ class FileCollector:
             tree = next((t for r, t in trees.items() if under(root, r)), None)
             if tree is None or tree.state == "unwatched":
                 out["unwatched"].append({
-                    "path": show_path(root), "reason": tree.reason if tree else "not started"})
+                    "path": show_path(root),
+                    "reason": one_line(tree.reason, TEXT_LIMIT) if tree else "not started"})
             else:
                 out["roots"].append({
-                    "path": show_path(root), "project": os.path.basename(root),
+                    "path": show_path(root),
+                    "project": one_line(os.path.basename(root), TEXT_LIMIT),  # as in events
                     "state": tree.state, "complete": tree.complete,
                     "unreadable": len(tree.unreadable), "links_out": len(tree.links_out)})
         out["files"] = sum(t.files for t in trees.values())

@@ -1015,6 +1015,16 @@ def test_secrets_are_redacted_everywhere(root, live):
     assert secret not in text and secret[4:30] not in text and "deadbeef" not in text
 
 
+def test_coverage_is_redacted(root, live):
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    (root / token).mkdir()
+    w = live(root / token)
+    assert token not in json.dumps(w.collector.coverage())
+    w.collector._trees[os.path.realpath(root / token)]._unwatched("error", f"cannot {token}")
+    got = w.collector.coverage()
+    assert got["unwatched"] and token not in json.dumps(got)
+
+
 def test_event_shape():
     e = Event("k", "t", "changed", "created", path="a\x1b[31m\nb",
               detail={"n": 3, "unknown": None, "long": "x" * 999})
