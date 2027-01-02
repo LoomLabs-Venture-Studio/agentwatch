@@ -535,6 +535,92 @@ def test_change_during_a_command(root, live, quick):
     assert w.until(lambda: (r := w.row("a.txt")).match == "none" and r).agent is None
 
 
+REFUSED = ("The user doesn't want to proceed with this tool use. The tool use was rejected "
+           "(eg. if it was a file edit, the new_string was NOT written to the file).")
+
+
+def finish(w, action, ok=True, text="", agent="claude-code"):
+    action.completed_at, action.success, action.incoming_message = now(), ok, text
+    action.error_message = None if ok else text[:500]
+    w.collector.on_actions(agent, [action])
+
+
+@pytest.mark.parametrize("where", ["a.txt", "node_modules/a.js"])
+def test_refused_command_loses_its_credit(root, live, quick, where):
+    (root / "node_modules").mkdir()
+    w = live(root)
+    action = bash(cwd=root)
+    w.collector.on_actions("claude-code", [action])
+    (root / where).write_text("somebody else")
+    shown = where if where == "a.txt" else "node_modules/"
+    row = w.settled(shown)
+    # While it waits for approval the log looks the same as while it runs.
+    assert (row.match, row.agent, row.tone) == ("command", "claude-code", "neutral")
+    assert "waiting for approval" in row.detail["evidence"]
+    assert row.detail["status"] == "open"
+    finish(w, action, False, REFUSED)
+    row = w.until(lambda: (r := w.row(shown)).match == "none" and r)
+    assert (row.agent, row.session) == (None, None)
+    assert "command" not in row.detail and "status" not in row.detail
+    assert len(w.rows()) == 1
+
+
+@pytest.mark.parametrize("ok, text", [(True, "done"), (False, "Exit code 1\nboom")])
+def test_finished_command_is_a_sure_match(root, live, quick, ok, text):
+    w = live(root)
+    action = bash(cwd=root)
+    w.collector.on_actions("claude-code", [action])
+    (root / "a.txt").write_text("x")
+    w.settled("a.txt")
+    finish(w, action, ok, text)
+    row = w.until(lambda: (r := w.row("a.txt")).tone == "ok" and r)
+    assert row.agent == "claude-code" and "status" not in row.detail
+
+
+@pytest.mark.parametrize("agent, text, ran", [
+    ("claude-code", "Exit code 1\nThe user doesn't want to proceed", True),
+    ("claude-code", "[Request interrupted by user for tool use]", True),
+    ("claude-code", "", True),
+    ("claude-code", "Permission for this action was denied by the classifier.", False),
+    ("claude-code", "<tool_use_error>Blocked: sleep 30</tool_use_error>", False),
+    ("claude-code", "the reason a hook gave, in its own words", False),
+    ("codex", "exit 1: rejected by user", True),
+    ("codex", "exec_command failed: Rejected(\"rejected by user\")", False),
+    ("cline", "The user denied this operation.", False),
+    ("gemini", "cancelled", True),  # also a command stopped halfway
+])
+def test_which_failures_show_that_a_command_never_ran(agent, text, ran):
+    action = bash(ok=False, done=now())
+    action.error_message, action.incoming_message = text[:500] or "Tool error", text or None
+    [got] = _calls(agent, [action])
+    assert got.ran is ran
+
+
+def test_unfinished_edit_and_a_command_of_another_session(root, live, quick):
+    w = live(root)
+    edit = call(path=root / "a.txt", cwd=root, session="A")
+    w.collector.on_actions("claude-code", [edit, bash(cwd=root, session="B", call_id="c2")])
+    (root / "a.txt").write_text("x")
+    (root / "b.txt").write_text("x")
+    row = w.settled("a.txt")
+    assert (row.match, row.agent, row.session) == ("command", None, None)
+    assert "2 agent sessions" in row.detail["evidence"] and "command" not in row.detail
+    assert w.settled("b.txt").session == "B"  # A's edit has nothing to do with it
+    edit.completed_at = datetime.fromtimestamp(
+        w.collector._rows[row.key].last + 0.05, timezone.utc)
+    w.collector.on_actions("claude-code", [edit])
+    row = w.until(lambda: (r := w.row("a.txt")).match == "tool" and r)
+    assert (row.session, row.tone) == ("A", "ok")
+
+
+def test_unfinished_edit_and_command_of_one_session(tmp_path):
+    calls = _calls("claude-code", [
+        bash(cwd=tmp_path), call(path=tmp_path / "a", cwd=tmp_path, call_id="c2")])
+    path, t = m.norm(os.path.realpath(tmp_path / "a")), time.time()
+    got = m.explain([path], False, t, t, calls, lambda p: os.path.realpath(tmp_path))
+    assert (got.match, got.agent, got.tool, got.command) == ("command", "claude-code", None, None)
+
+
 def test_several_open_commands_name_none_of_them(root, live, quick):
     w = live(root)
     w.collector.on_actions("claude-code", [

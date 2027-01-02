@@ -47,6 +47,17 @@ _NO_TIMES = frozenset({"aider", "cursor"})
 # The time is the chat request's, not the command's: no window to trust.
 _NO_COMMAND_TIMES = frozenset({"copilot-vscode"})
 
+# A failed Claude Code command that ran says so first. Anything else is a
+# refusal: the user's, the permission system's, or a hook's reason in its own
+# words (checked 2027-01-02 on 60 real logs).
+_RAN = compile_linear(
+    r"Exit code |Command timed out|\[Request interrupted|<error>Command|Command was aborted")
+_REFUSED = compile_linear(
+    r"(?:rejected|denied|declined) (?:by (?:the )?user|this operation|permission)"
+    r"|user (?:has )?(?:rejected|denied|declined)|doesn't want to proceed"
+    r"|did not allow|(?:tool|call) (?:use |call )?(?:was )?(?:rejected|denied)", re.IGNORECASE)
+_EXITED = compile_linear(r"\s*exit(?: code| status)?[:\s]+-?\d", re.IGNORECASE)
+
 _DELETES = compile_linear(r"delete|remove", re.IGNORECASE)
 _PATCH_PATH = compile_linear(
     r"(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$")
@@ -68,13 +79,14 @@ class Call:
     paths: frozenset[str] = frozenset()  # files it writes
     deletes: frozenset[str] = frozenset()  # files it may delete
     command: str | None = None  # shown text; None: not a command
+    ran: bool = True  # False: refused, or stopped before it began
 
     @property
     def last(self) -> float:
         return (self.start + OPEN_MAX_S if self.end is None else self.end) + SLACK_S
 
     def covers(self, first: float, last: float) -> bool:
-        return self.start - LEAD_S <= first and last <= self.last
+        return self.ran and self.start - LEAD_S <= first and last <= self.last
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,8 @@ class Verdict:
     tool: str | None = None
     command: str | None = None
     evidence: str | None = None
+    # Only calls without a result explain it: one may be waiting for approval.
+    open: bool = False
 
 
 PENDING = Verdict("pending")
@@ -129,6 +143,16 @@ def shown_command(command: str) -> str:
     if len(home) > 1:
         first = first.replace(home + os.sep, "~" + os.sep)
     return first + (" …" if rest else "")
+
+
+def _ran(agent: str, a: Action) -> bool:
+    """Did this command run at all, as far as its result says?"""
+    text = (a.incoming_message or a.error_message or "")[:200]
+    if a.success or not text or text == "Tool error":
+        return True
+    if agent in _LOGS_START:
+        return _RAN.match(text.lstrip()) is not None
+    return _EXITED.match(text) is not None or _REFUSED.search(text) is None
 
 
 def to_calls(agent: str, actions: Iterable[Action], now: float, since: float,
@@ -190,6 +214,7 @@ def to_calls(agent: str, actions: Iterable[Action], now: float, since: float,
             paths=found if a.is_file_edit else frozenset(),
             deletes=found if may_delete else frozenset(),
             command=shown_command(a.command) if is_command else None,
+            ran=not is_command or _ran(agent, a),
         ))
     return calls
 
@@ -200,7 +225,8 @@ def explain(paths: Iterable[str], deleted: bool, first: float, last: float,
 
     A finished call that wrote exactly this path wins over a command that was
     running. One without a result proves nothing yet: it may still be waiting
-    for permission while somebody else writes the file.
+    for permission while somebody else writes the file. So it is never named,
+    but while it is open no command of another session is named either.
     Two sessions that could both explain it: no agent is named.
     """
     near = [c for c in calls if c.covers(first, last)]
@@ -222,26 +248,36 @@ def explain(paths: Iterable[str], deleted: bool, first: float, last: float,
         root = root_of(c.cwd) if c.command is not None and c.cwd else None
         if root and all(under(p, root) for p in paths):
             running.append(c)
-    return _verdict("command", running) if running else NONE
+    if not running:
+        return NONE
+    waiting = [c for c in near if c.end is None and c.command is None
+               and not (c.deletes if deleted else c.paths).isdisjoint(paths)]
+    return _verdict("command", running + waiting)
 
 
 def _verdict(match: str, calls: list[Call]) -> Verdict:
     who = {(c.agent, c.session) for c in calls}
+    unfinished = match == "command" and all(c.end is None for c in calls)
     if len(who) > 1:
-        what = "wrote this path" if match == "tool" else "were running commands here"
-        return Verdict(match, evidence=f"{len(who)} agent sessions {what} at that time; "
-                                       "which one made the change is unknown")
+        what = ("wrote this path" if match == "tool" else "were running commands here"
+                if all(c.command is not None for c in calls) else "had calls open that fit")
+        return Verdict(match, open=unfinished, evidence=(
+            f"{len(who)} agent sessions {what} at that time; "
+            "which one made the change is unknown"))
     call = max(calls, key=lambda c: c.start)
     if match == "tool":
         evidence = "the log has a call on this path at that time"
     elif len(calls) > 1:
         # Claude Code logs calls made together at once and runs them in turn.
-        return Verdict(match, call.agent, call.session, evidence=(
-            f"{len(calls)} commands of this agent were open in the log at that time; "
-            "which one made the change is unknown"))
-    elif call.end is None:
-        evidence = "changed while this command had no result in the log yet"
+        what = "commands" if all(c.command is not None for c in calls) else "calls"
+        return Verdict(match, call.agent, call.session, open=unfinished, evidence=(
+            f"{len(calls)} {what} of this agent were open in the log at that time; "
+            "which one made the change is unknown"
+            + ("; none has a result yet" if unfinished else "")))
+    elif unfinished:
+        evidence = ("this command has no result in the log yet: it may be running or still "
+                    "waiting for approval, so this is not certain")
     else:
         evidence = "changed while this command was running"
     tool = call.tool if len({c.tool for c in calls}) == 1 else None
-    return Verdict(match, call.agent, call.session, tool, call.command, evidence)
+    return Verdict(match, call.agent, call.session, tool, call.command, evidence, unfinished)

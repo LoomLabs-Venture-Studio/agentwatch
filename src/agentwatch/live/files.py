@@ -1245,12 +1245,13 @@ class FileCollector:
         elif v.match == "none":
             tone = "bad" if row.sensitive else "warn"
         else:
-            tone = "warn" if row.sensitive else "ok"
+            tone = "warn" if row.sensitive else "neutral" if v.open else "ok"
         evidence = v.evidence or (
             "no logged call explains this change" if v.match == "none" else None)
         detail: dict[str, Any] = {
             k: text for k, text in (("tool", v.tool), ("command", v.command),
-                                    ("evidence", evidence), ("note", row.note)) if text}
+                                    ("evidence", evidence), ("note", row.note),
+                                    ("status", "open" if v.open else None)) if text}
         if row.before is not None:  # None: it existed, size unknown
             detail["size_before"] = None if row.before == UNKNOWN else row.before.size
         if row.after is not None:
@@ -1298,7 +1299,7 @@ class FileCollector:
             calls = [c for c in calls if c.command is not None]
         v = m.explain(part.paths, False, part.first, part.last, calls, self._root_or_none)
         # Only who and how: one folder row sums up many calls.
-        return m.Verdict(v.match, v.agent, v.session)
+        return m.Verdict(v.match, v.agent, v.session, open=v.open)
 
     def _tick_folder(self, folder: _Folder, now: float) -> None:
         if folder.waiting:
@@ -1331,9 +1332,14 @@ class FileCollector:
             # All explained, but not by one session and one kind of evidence.
             who = {(v.agent, v.session) for v in verdicts}
             agent, session = who.pop() if len(who) == 1 else (None, None)
-            verdict = m.Verdict("command", agent, session)
+            verdict = m.Verdict("command", agent, session, open=any(v.open for v in verdicts))
             evidence = "every change fits a logged call" if agent else \
                 "more than one agent session could have made these changes"
+        if verdict.open:
+            evidence = ("no result in the log yet for a command that explains changes here: it "
+                        "may be running or still waiting for approval, so this is not certain")
+        detail = {k: v for k, v in (("evidence", evidence), (
+            "status", "open" if verdict.open else None)) if v}
         folder.shown = True
         folder.emitted = now
         self._emit(Event(
@@ -1341,8 +1347,9 @@ class FileCollector:
             path=show_path(folder.path, folder.root) + ("" if folder.is_file else "/"),
             location=show_location(folder.path) + ("" if folder.is_file else "/"),
             project=os.path.basename(folder.root), agent=verdict.agent, session=verdict.session,
-            match=verdict.match, tone="ok" if verdict.match in ("tool", "command") else "neutral",
-            count=folder.count, detail={"evidence": evidence} if evidence else {}))
+            match=verdict.match, count=folder.count, detail=detail,
+            tone="ok" if verdict.match in ("tool", "command") and not verdict.open
+            else "neutral"))
 
     # --- calls ---------------------------------------------------------------
 
