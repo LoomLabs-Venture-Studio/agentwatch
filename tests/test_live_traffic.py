@@ -420,6 +420,75 @@ def test_incoming_and_loopback_are_not_outgoing_traffic():
     assert rig.poll({}) == []
 
 
+class Locked(FakeProc):
+    """A process of another user: alive, but its sockets cannot be read."""
+
+    def net_connections(self, kind):
+        raise psutil.AccessDenied(self.pid)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_process_whose_sockets_cannot_be_read_is_unwatched(raises):
+    rig = Rig(agent(10, project="app"), agent(11))
+    locked = {10}
+    plain = rig.c._process
+    rig.c._process = lambda pid: Locked(pid) if pid in locked else plain(pid)
+    if raises:
+        def tree(pid, exclude, process):
+            if pid in locked:
+                raise psutil.AccessDenied(pid)
+            return rig._tree(pid, exclude, process)
+        rig.c._sockets = tree
+    rig.sockets[11] = [sock(11)]
+    assert len(rig.poll(stat(5))) == 1  # the other agent goes on
+    [gap] = [e for e in rig.events if e.kind == "gap"]
+    assert (gap.op, gap.tone, gap.project) == ("unwatched", "warn", "app")
+    assert "another user" in gap.detail["evidence"] and gap.detail["pid"] == 10
+    [left] = rig.c.coverage()["unwatched_processes"]
+    assert left == {"agent": "claude-code", "app": None, "pid": 10, "project": "app",
+                    "reason": left["reason"]}
+    assert "another user" in left["reason"]
+    assert rig.c.coverage()["unwatched"] == []  # agent types only, as before
+    rig.poll()
+    assert [e for e in rig.events if e.kind == "gap"] == []  # said once
+    locked.clear()
+    rig.poll()
+    [back] = [e for e in rig.events if e.kind == "gap"]
+    assert (back.key, back.tone) == (gap.key, "neutral")
+    assert rig.c.coverage()["unwatched_processes"] == []
+
+
+def test_unreadable_process_that_ends_is_no_longer_unwatched():
+    rig = Rig(agent())
+    rig.c._process = Locked
+    rig.poll()
+    assert rig.c.coverage()["unwatched_processes"]
+    rig.c.set_targets([])
+    rig.poll()
+    assert [e.tone for e in rig.events] == ["neutral"]
+    assert rig.c.coverage()["unwatched_processes"] == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or os.geteuid() == 0,
+                    reason="needs a process of another user")
+def test_real_process_of_another_user():
+    events = []
+    c = TrafficCollector(events.append, namer=FakeNamer())
+    c.set_targets([TrafficTarget(1, "agent:claude-code", "claude")])
+    c.poll()
+    assert [(e.op, e.detail["pid"]) for e in events if e.kind == "gap"] == [("unwatched", 1)]
+
+
+def test_target_that_already_ended_is_noted():
+    def gone(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    c = TrafficCollector(lambda e: None, process=gone, namer=FakeNamer())
+    c.set_targets([agent()])
+    [left] = c.coverage()["unwatched_processes"]
+    assert left["pid"] == 10 and "ended" in left["reason"]
+
+
 def test_reused_pid_is_not_sampled():
     rig = Rig(agent())
     rig.sockets[10] = [sock()]

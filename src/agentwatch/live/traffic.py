@@ -46,6 +46,7 @@ from agentwatch.agents.base import folder_name
 from agentwatch.ai_detect import _PROC_ERRORS
 from agentwatch.claude_desktop_discovery import _APP_EXE_RE
 from agentwatch.detectors.security.network import KNOWN_AGENT_HOSTS, _flaggable
+from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.discovery import AgentProcess, match_process_adapter
 from agentwatch.live.events import Event
 from agentwatch.net import Namer, SocketInfo, Target, _accepted, _is_lan, tree_sockets
@@ -67,7 +68,9 @@ JOIN_S = 3.0
 
 APP_NOTE = "app traffic, not tied to a session"
 SHARED_NOTE = "one process serves several sessions, not tied to one"
+TEXT_LIMIT = 200  # as in live/events.py
 PROXY_LABEL = "via local proxy, final destination not seen"
+UNREADABLE = "it runs as another user or is protected, so its connections cannot be read"
 AGENT_MATCH = "process"  # the socket belongs to the agent's process tree
 _BASE_URLS = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL")
 
@@ -425,6 +428,22 @@ def _less(now: SsRow, sent: int | None, received: int | None) -> bool:
                for c, p in ((now.sent, sent), (now.received, received)))
 
 
+def _left_out(t: TrafficTarget, reason: str) -> dict:
+    return {"agent": t.agent, "app": t.app, "pid": t.pid,
+            "project": t.project and one_line(t.project, TEXT_LIMIT), "reason": reason}
+
+
+def _unread_gap(t: TrafficTarget, now: float, over: bool = False) -> Event:
+    name = t.agent or t.app
+    return Event(
+        key=f"traffic:gap:unread:{t.pid}", ts=_iso(now), kind="gap", op="unwatched", path=None,
+        project=t.project, agent=None, session=None, match="none",
+        tone="neutral" if over else "warn", count=1,
+        detail={"pid": t.pid, "evidence": f"The traffic of {name} (process {t.pid}) was not measured"
+                if over else f"The traffic of {name} (process {t.pid}) is not measured: "
+                f"{UNREADABLE}"})
+
+
 class TrafficCollector:
     """Polls the targets' sockets on one daemon thread and names their IPs on
     another (DNS can block for seconds), and emits one `traffic` row per
@@ -441,6 +460,8 @@ class TrafficCollector:
         self._lock = threading.Lock()  # everything below
         self._targets: dict[int, _Tracked] = {}
         self._unwatched: list[str] = []
+        self._gone: list[dict] = []  # targets that ended before they were watched
+        self._unread: dict[int, TrafficTarget] = {}  # sockets not readable
         self._rows: dict[tuple, _Row] = {}
         self._socks: dict[tuple, _Sock] = {}
         self._base: dict[tuple, SsRow] | None = None  # first ss sample: where totals start
@@ -462,11 +483,13 @@ class TrafficCollector:
         with self._lock:
             old = dict(self._targets)
         new: dict[int, _Tracked] = {}
+        gone = []
         for t in targets:
             try:
                 proc = self._process(t.pid)
                 created = proc.create_time()
             except psutil.NoSuchProcess:
+                gone.append(_left_out(t, "the process had already ended"))
                 continue
             except _PROC_ERRORS:
                 proc, created = None, None
@@ -480,7 +503,7 @@ class TrafficCollector:
                 proxies = frozenset()
             new[t.pid] = _Tracked(t, created, proxies)
         with self._lock:
-            self._targets, self._unwatched = new, sorted(unwatched)
+            self._targets, self._unwatched, self._gone = new, sorted(unwatched), gone
 
     def start(self) -> None:
         if self._threads:
@@ -525,7 +548,9 @@ class TrafficCollector:
                 "endpoints": len(self._rows),
                 "bytes": "bytes not available" if reason else "available",
                 "bytes_reason": reason,
-                "unwatched": list(self._unwatched),
+                "unwatched": list(self._unwatched),  # agent types without a process
+                "unwatched_processes": [
+                    *(_left_out(t, UNREADABLE) for t in self._unread.values()), *self._gone],
                 "dropped": self._dropped,
                 "errors": self._errors,
                 "limits": list(LIMITS),
@@ -537,19 +562,34 @@ class TrafficCollector:
         """One sample of every target, then the events it caused."""
         with self._lock:
             tracked = [t for t in self._targets.values() if self._alive(t)]
-            idle = not tracked and not self._socks and self._base is not None
+            idle = not (tracked or self._socks or self._unread) and self._base is not None
         if idle:
             return
         # Oldest process first: a connection shared by two targets (inherited
         # by a nested agent) belongs to the one that opened it.
         tracked.sort(key=lambda t: t.created or 0.0)
         pids = {t.target.pid for t in tracked}
-        trees = [(t, self._sockets(t.target.pid, exclude=pids - {t.target.pid},
-                                   process=self._process)) for t in tracked]
+        trees, unread = [], {}
+        for t in tracked:
+            pid = t.target.pid
+            try:
+                sockets = self._sockets(pid, exclude=pids - {pid}, process=self._process)
+                denied = not any(s.pid == pid for s in sockets) and self._denied(pid)
+            except psutil.AccessDenied:
+                sockets, denied = [], True
+            except psutil.NoSuchProcess:
+                continue
+            trees.append((t, sockets))
+            if denied:
+                unread[pid] = t.target
         stats = self._read_bytes()
         now = self._clock()
         with self._lock:
             events = self._merge(trees, stats, now)
+            before, self._unread = self._unread, unread
+            events += [_unread_gap(t, now) for pid, t in unread.items() if pid not in before]
+            events += [_unread_gap(t, now, over=True) for pid, t in before.items()
+                       if pid not in unread]
         failed: Exception | None = None
         for event in events:
             try:
@@ -562,6 +602,19 @@ class TrafficCollector:
                             row.shown = ()
         if failed:
             raise failed
+
+    def _denied(self, pid: int) -> bool:
+        """tree_sockets() skips a process it may not read: is *pid* one?"""
+        try:
+            proc = self._process(pid)
+            read = getattr(proc, "net_connections", None) or getattr(proc, "connections", None)
+            if read:
+                read(kind="inet")
+        except psutil.AccessDenied:
+            return True
+        except _PROC_ERRORS:
+            pass
+        return False
 
     def _alive(self, t: _Tracked) -> bool:
         try:
