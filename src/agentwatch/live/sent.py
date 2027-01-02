@@ -15,7 +15,7 @@ not), or git's own report of the refs it updated. Anything else is
 Runs on the hub's one worker thread: no threads and no locks here.
 
 Limits: a program that reads or sends files by itself (`python up.py`, sftp,
-docker push, npm publish) is not seen, nor is text that search tools, `@file`
+`find -exec cat`, docker push, npm publish) is not seen, nor is text that search tools, `@file`
 mentions or edits put in front of the model. Commands that print a file inside
 a `$(...)` or function are not read rows. Repeated copies of one file in one
 command are one row.
@@ -52,6 +52,7 @@ MAX_PIPE = 16  # earlier steps of a pipeline whose files a sender may pass on
 _EDGE = 4_000  # chars of a result looked at, from each end
 
 SUCCEEDED, FAILED, RUNNING, UNCLEAR = "succeeded", "failed", "running", "unclear"
+PARTLY = "partly refused"  # a push of several branches
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +76,9 @@ class _Part:
     note: str | None = None
     own_exit: bool = False  # exit status 0 of the line proves this statement's
     alone: bool = False  # the line is only this statement
-    first: bool = False
+    ran: bool = False  # it ran even when the line as a whole failed
+    needs: tuple[str, ...] = ()  # ... unless one of these could not be read
+    unsure: str | None = None  # why it may not have left this computer at all
     extra: int = 1  # files this row stands for
     tool: bool = False  # a read tool's argument, not a word of a command
 
@@ -84,6 +87,7 @@ class _Part:
 class _Line:
     parts: list[_Part] = field(default_factory=list)
     readable: bool = True  # False: some of it could not be read
+    bodies: set[str] = field(default_factory=set)  # `$(...)` scripts already read
 
 
 # `2>&1`, `2>/dev/null`, `2> err.txt`: stderr only, stdout still goes on.
@@ -100,6 +104,7 @@ _SED_RANGE = compile_linear(r"(\d{1,9}),(\d{1,9}|\$)p")
 _UNRESOLVED = frozenset("$`")
 _GLOB = frozenset("*?[{")
 
+_HTTP = sw._HTTP_CLIENTS | sw._PS_CLIENTS | sw._HTTPIE
 _HTTP_FILE = frozenset({"-T", "--upload-file"})
 _HTTP_DATA = frozenset({"-d", "--data", "--data-ascii", "--data-binary", "--json"})
 _HTTP_ENCODE = frozenset({"--data-urlencode", "--url-query"})
@@ -129,21 +134,23 @@ _CLOUD_OPTIONS = ("", frozenset({
     "--profile", "--region", "--endpoint-url", "--acl", "--exclude", "--include",
     "--storage-class", "--sse", "--sse-kms-key-id", "--content-type", "--cache-control",
     "--metadata", "--expires", "--output", "--project", "--account"}))
+_LOCAL_VARS = ("$HOME", "${HOME}", "$PWD", "${PWD}", "$TMPDIR", "${TMPDIR}")
 _BUCKETS = ("s3://", "gs://")
 
 
 def read_line(command: str) -> _Line:
     """The files *command* prints to its output and sends to other hosts."""
     line = _Line()
-    _walk(command, line, (), ".", True, True)
+    _walk(command, line, (), ".", True, True, ())
     line.parts += _roughly(command, line)
     return line
 
 
 def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, shown: bool,
-          own: bool) -> None:
+          own: bool, needs: tuple[str, ...] | None) -> None:
     """Add *command*'s parts to *line*. *shown*: its output reaches the
-    model; *own*: its exit status is the whole line's."""
+    model; *own*: its exit status is the whole line's; *needs*: it ran unless
+    one of these files or folders was missing (None: it may not have run)."""
     if ledger._DRIVE.search(command):  # C:\x: the reader would eat the backslashes
         command = command.replace("\\", "\\\\")
     statements = sw.statement_spans(command)
@@ -161,11 +168,23 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
     proves = _proving(statements, gaps, joints)
     passes = _passing(statements, gaps, joints)
     head = 0  # the first statement of this pipeline
+    outer, chain = needs, needs
     for i, st in enumerate(statements):
         joint = joints[i]
         if i and joints[i - 1] != "pipe":
             head = i
         before = statements[max(head, i - MAX_PIPE):i]
+        if i and joints[i - 1] == "then":
+            chain = outer
+        elif i and joints[i - 1] == "or":
+            chain = None
+        if st.words[0].text in _CONDITIONS:
+            chain = None
+        ran = chain
+        words = [w.text for w in st.words]
+        if joint == "and" and chain is not None:  # the next one runs if this succeeds
+            sure = _program_of(st) in ledger._CD | (sw.READERS - _GREPS)
+            chain = (*chain, *words[1:]) if sure and len(chain) + len(words) < 64 else None
         found = st.program()
         if found is not None:
             k, prog = found
@@ -184,13 +203,15 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
                         and not _computed(target[0], command) else None)
             elif (script := ledger._wrapped(prog, [w.text for w in args])) is not None:
                 if len(at) < MAX_DEPTH:
-                    _walk(script, line, step, base, visible, mine)
+                    _walk(script, line, step, base, visible, mine, ran)
                 else:
                     line.readable = False
             else:
                 shared = _Part(
                     "file", None, step, base, program=prog, own_exit=mine,
-                    command=_show(command, st, k, prog), first=i == 0 and not at,
+                    command=_show(command, st, k, prog),
+                    ran=ran is not None and not (prog in _GREPS and (
+                        joint == "and" or i == len(statements) - 1)), needs=ran or (),
                     alone=len(statements) == 1 and own)
                 if visible:
                     line.parts += _reads(shared, prog, args, st, command,
@@ -200,9 +221,17 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
         if moved and ")" in gaps[i]:
             base = None  # a cd in a subshell ends with it
     if len(at) < MAX_DEPTH and ("$(" in command or "`" in command or "<(" in command):
-        _, bodies = ledger._simple_commands(command)
+        found, bodies = ledger._simple_commands(command)
+        line.readable &= bool(found or bodies)
         for n, body in enumerate(dict.fromkeys(bodies)):
-            _walk(body, line, (*at, -1 - n), None if moved else base, False, False)
+            if body not in line.bodies:  # seen from outside and inside `bash -c "..."`
+                line.bodies.add(body)
+                _walk(body, line, (*at, -1 - n), None if moved else base, False, False, None)
+
+
+def _program_of(st: sw.SpanStatement) -> str | None:
+    found = st.program()
+    return None if found is None else found[1]
 
 
 def _gaps(text: str, statements: list) -> list[str]:
@@ -274,11 +303,28 @@ def _narrowed(statements: list, gaps: list[str], i: int) -> str | None:
 
 
 def _computed(word: sw.SpanWord, text: str) -> bool:
-    """The shell works *word* out (a variable, `$(...)`, a glob)."""
+    """The shell works *word* out (a variable but a leading $HOME, `$(...)`,
+    an unquoted glob)."""
     raw = text[word.start:word.end]
-    return bool(_UNRESOLVED & set(raw)) and not raw.startswith("$HOME/") \
-        and not raw.startswith(("${HOME}/", '"$HOME/', '"${HOME}/')) or (
-        bool(_GLOB & set(raw)) and "'" not in raw and '"' not in raw)
+    for home in ('"$HOME"/', '"${HOME}"/', "$HOME/", "${HOME}/", '"$HOME/', '"${HOME}/'):
+        if raw.startswith(home):
+            raw = ('"' if home.count('"') == 1 else "") + raw[len(home):]
+            break
+    if _UNRESOLVED & set(raw):
+        return True
+    quote, skip = "", False
+    for c in raw:
+        if skip:
+            skip = False
+        elif c == "\\" and quote != "'":
+            skip = True
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in _GLOB:
+            return True
+    return False
 
 
 def _join(base: str | None, path: str) -> str | None:
@@ -449,8 +495,8 @@ def _sends(shared: _Part, prog: str, args: list, st: sw.SpanStatement, text: str
                     name = name[1:].split(";", 1)[0].strip('"') if name[:1] in "@<" else None
                 stdin |= name == "-"
                 files += [name] if name and name != "-" else []
-        targets = [sw._target_host(t) for t in targets
-                   if "://" in t or not any("://" in x for x in targets)]
+        urls = [t for t in targets if "://" in t]
+        targets = [sw._target_host(t) for t in urls or targets]
         note = None if fails else "curl was not told to fail on an HTTP error, so the " \
                                   "server may have refused it"
     elif prog == "wget":
@@ -484,9 +530,13 @@ def _sends(shared: _Part, prog: str, args: list, st: sw.SpanStatement, text: str
             if "--dry-run" in words or any(
                     w[:1] == "-" and w[1:2] != "-" and "n" in w.split("e")[0] for w in words):
                 return
-        remote = _remote(operands[-1]) if len(operands) > 1 else None
+        target = operands[-1] if len(operands) > 1 else ""
+        remote = _remote(target)
         if remote is None:
-            return  # a download or a copy on this computer
+            if not _UNRESOLVED & set(target) or target.startswith(_LOCAL_VARS):
+                return  # a download or a copy on this computer
+            shared = replace(shared, unsure="the shell works out where this goes; it may be a "
+                                            "folder on this computer")
         targets.append(remote)
         files = [f for f in operands[:-1] if _remote(f) is None]
     elif prog in sw._SOCKET_CLIENTS or prog == "ssh":
@@ -541,7 +591,7 @@ def _sends(shared: _Part, prog: str, args: list, st: sw.SpanStatement, text: str
         yield replace(shared, word=name, placed=placed)
     # Files whose text is put in the command: curl -d "$(cat f)".
     for r in (text[w.start:w.end] for w in args):
-        if "$(" in r or "`" in r:
+        if prog in _HTTP and ("$(" in r or "`" in r):
             inner = r[r.find("$(") + 2:r.rfind(")")] if "$(" in r else r.strip("\"'").strip("`")
             for f, placed in _printed_files(inner):
                 yield replace(shared, word=f, placed=placed)
@@ -671,7 +721,9 @@ def _arguments(agent: str, a: Action) -> dict:
     return {}
 
 
-def _call_id(a: Action) -> str | None:
+def _call_id(agent: str, a: Action) -> str | None:
+    if agent == "agy":
+        return None  # its steps hold several calls and give them no ids
     raw = _dict(a.raw)
     payload = _dict(raw.get("payload"))
     for found in (_dict(raw.get("data")).get("toolCallId"), payload.get("call_id"),
@@ -692,7 +744,54 @@ def _result(a: Action) -> str:
 _CODEX_EXIT = compile_linear(r"(?m)^(?:Process exited with code|Exit code:) (-?\d{1,10})\s*$")
 _COPILOT_EXIT = compile_linear(
     r"<(?:shellId: \S{1,40} completed|exited) with exit code (-?\d{1,10})>")
+_CLAUDE_EXIT = compile_linear(r"Exit code (\d{1,10})\b")
+_CLINE_EXIT = compile_linear(r"Command failed with exit code (\d{1,10})")
 _BACKGROUND = ("running in background with ID", "running in the background")
+
+
+def _exit_code(agent: str, a: Action, text: str) -> int | None:
+    """The exit status the log records for a command, None when it has none."""
+    raw = _dict(a.raw)
+    m: Any = None
+    if agent in ("claude-code", "claude-desktop"):
+        m = _CLAUDE_EXIT.match(text)  # only failures have one
+    elif agent == "codex":
+        item = _dict(_dict(raw.get("payload")).get("item"))
+        if item:
+            return _int(item.get("exit_code"))
+        if a.tool_name == "write_stdin":
+            return None  # typed into a shell: the status is not the line's
+        if text.startswith("{") and len(text) < 1 << 20:
+            from agentwatch.parser.codex import _coerce_json
+
+            return _int(_dict(_dict(_coerce_json(text)).get("metadata")).get("exit_code"))
+        # The header before the command's own output.
+        head, mark, _ = text[:_EDGE].partition("\nOutput:")
+        m = _CODEX_EXIT.search(head) if mark else None
+    elif agent == "copilot" and "content" in raw:
+        for m in _COPILOT_EXIT.finditer(text[-_EDGE:]):
+            pass  # the last one: the command's own output comes first
+    elif agent == "copilot-vscode":
+        from agentwatch.parser.copilot_vscode import _exit_code as recorded
+
+        return _int(recorded(raw))
+    elif agent == "agy" and "content" in raw:
+        from agentwatch.parser import agy
+
+        m = agy._EXIT_CODE.match(text)
+    elif agent == "gemini":
+        from agentwatch.parser import gemini
+
+        return next((int(c) for c in reversed(gemini._EXIT_CODE.findall(text[-_EDGE:]))), None)
+    elif agent in ("opencode", "kilo-code"):
+        return _int(_dict(_dict(raw.get("state")).get("metadata")).get("exit"))
+    elif agent == "cline":
+        m = _CLINE_EXIT.search(text[:_EDGE])
+    return None if m is None else int(m.group(1))
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _outcome(agent: str, a: Action) -> str:
@@ -709,77 +808,32 @@ def _outcome(agent: str, a: Action) -> str:
         background = _dict(raw.get("input")).get("run_in_background") is True or any(
             b in text[:_EDGE] for b in _BACKGROUND)
         return RUNNING if shell and background else SUCCEEDED
-    if agent == "codex":
-        return _codex_outcome(a, text, shell)
-    if agent == "copilot":
-        if "content" not in raw:
-            return UNCLEAR
-        m = None
-        for m in _COPILOT_EXIT.finditer(text[-_EDGE:]) if shell else ():
-            pass  # the last one: the command's own output comes first
-        return SUCCEEDED if not shell else _by_code(m)
-    if agent == "copilot-vscode":
-        from agentwatch.parser.copilot_vscode import _exit_code
-
-        return SUCCEEDED if not shell or _exit_code(raw) == 0 else UNCLEAR
-    if agent == "agy":
-        from agentwatch.parser.agy import _EXIT_CODE
-
-        if "content" not in raw:
-            return UNCLEAR
-        return SUCCEEDED if not shell else _by_code(_EXIT_CODE.match(text))
-    if agent == "gemini":
-        from agentwatch.parser import gemini
-
-        codes = gemini._EXIT_CODE.findall(text[-_EDGE:])
-        return (SUCCEEDED if raw.get("status") == "success"
-                and (not shell or codes and codes[-1] == "0") else UNCLEAR)
-    if agent in ("opencode", "kilo-code"):
-        state = _dict(raw.get("state"))
-        if state.get("status") != "completed":
-            return UNCLEAR
-        code = _dict(state.get("metadata")).get("exit")
-        return SUCCEEDED if not shell or code == 0 and code is not False else UNCLEAR
-    if agent == "cline":
-        if a.incoming_message is None:
-            return UNCLEAR
-        return (SUCCEEDED if a.tool_name != "execute_command"
-                or " Result:\nCommand executed." in text[:_EDGE] else UNCLEAR)
-    return SUCCEEDED if raw.get("success") is True else UNCLEAR
-
-
-def _by_code(m: Any) -> str:
-    return UNCLEAR if m is None else SUCCEEDED if int(m.group(1)) == 0 else FAILED
-
-
-def _codex_outcome(a: Action, text: str, shell: bool) -> str:
-    """Codex's results carry no success flag; the header before the command's
-    own output does."""
-    from agentwatch.parser.codex import _coerce_json
-
-    item = _dict(_dict(_dict(a.raw).get("payload")).get("item"))
-    if item:
-        code, status = item.get("exit_code"), item.get("status")
-        if status == "in_progress":
-            return RUNNING
-        if shell and isinstance(code, int):
+    if shell:
+        code = _exit_code(agent, a, text)
+        if code is not None:
             return SUCCEEDED if code == 0 else FAILED
-        return SUCCEEDED if status == "completed" or not shell else UNCLEAR
-    if not shell:
+    if agent == "codex":
+        item = _dict(_dict(raw.get("payload")).get("item"))
+        if item:
+            return {"in_progress": RUNNING, "completed": SUCCEEDED}.get(
+                str(item.get("status")), UNCLEAR if shell else SUCCEEDED)
+        if shell:
+            head = text[:_EDGE].partition("\nOutput:")[0]
+            return RUNNING if "Process running with session ID" in head else UNCLEAR
         # A picture's result has no text; a refusal has.
         refused = text[:40].lower().startswith(("unable", "failed", "error"))
         return FAILED if refused else SUCCEEDED if text or a.tool_name == "view_image" else UNCLEAR
-    if a.tool_name == "write_stdin":
-        return UNCLEAR  # typed into a shell: its exit status is not the line's
-    if text.startswith("{") and len(text) < 1 << 20:
-        code = _dict(_dict(_coerce_json(text)).get("metadata")).get("exit_code")
-        return UNCLEAR if not isinstance(code, int) else SUCCEEDED if code == 0 else FAILED
-    head, mark, _ = text[:_EDGE].partition("\nOutput:")
-    if not mark:
-        return UNCLEAR
-    if "Process running with session ID" in head:
-        return RUNNING
-    return _by_code(_CODEX_EXIT.search(head))
+    if agent == "cline":
+        done = a.incoming_message is not None and (
+            a.tool_name != "execute_command" or " Result:\nCommand executed." in text[:_EDGE])
+        return SUCCEEDED if done else UNCLEAR
+    if not shell:
+        done = {"copilot": "content" in raw, "agy": "content" in raw, "copilot-vscode": True,
+                "gemini": raw.get("status") == "success",
+                "opencode": _dict(raw.get("state")).get("status") == "completed"}
+        if done.get("opencode" if agent == "kilo-code" else agent):
+            return SUCCEEDED
+    return SUCCEEDED if raw.get("success") is True else UNCLEAR
 
 
 def _git_says(text: str) -> tuple[str | None, list[str], bool]:
@@ -805,6 +859,8 @@ def _git_says(text: str) -> tuple[str | None, list[str], bool]:
             return "nothing to send", hosts, local
         elif line.startswith("error: failed to push"):
             bad = True
+    if good and bad:
+        return PARTLY, list(dict.fromkeys(hosts)), local
     return FAILED if bad else SUCCEEDED if good else None, list(dict.fromkeys(hosts)), local
 
 
@@ -890,7 +946,7 @@ class SentCollector:
                 _keep(self._cwds, who, self._cwds.get(who, here), MAX_SESSIONS)
             if not is_tool_call(a):
                 continue
-            call = _key(agent, a.session_id, _call_id(a) or (
+            call = _key(agent, a.session_id, _call_id(agent, a) or (
                 str(a.timestamp), a.tool_name, a.file_path, a.command))
             try:
                 complete = self._scan(agent, a, call)
@@ -964,6 +1020,7 @@ class SentCollector:
         text = _result(a)
         pushes = sum(p.kind == "commits" for p in line.parts)
         lost = [x for x in text[:_EDGE].splitlines() if any(n in x for n in _NOT_READ)][:20]
+        ended = _exit_code(agent, a, text) is not None
         seen: set[tuple] = set()
         rows: dict[str, int] = {}
         for part in line.parts:
@@ -971,7 +1028,7 @@ class SentCollector:
             if same in seen:
                 continue
             seen.add(same)
-            if part.kind == "read" and not _was_read(part, status, text, lost):
+            if part.kind == "read" and not _was_read(part, status, ended, text, lost):
                 continue
             kind = "read" if part.kind == "read" else "sent"
             rows[kind] = rows.get(kind, 0) + 1
@@ -991,10 +1048,10 @@ class SentCollector:
         if part.word is not None and part.placed and part.base is not None:
             at = base if part.base == "." else _absolute(part.base, base, False)
             full = _absolute(part.word, at, part.tool)
-        secret = _is_secret(part.word, full)
         path = None
         if part.word is not None:
             path = show_path(_slashes(full or ledger.scrub_urls(part.word)), self._roots.get(who))
+        secret = _is_secret(part.word, full, path)
         detail: dict[str, Any] = {"tool": a.tool_name}
         if part.command:
             detail["command"] = part.command
@@ -1006,6 +1063,7 @@ class SentCollector:
             own = part.tool or part.own_exit and status == SUCCEEDED
             detail["evidence"] = (
                 "the call's result is in the log" if own else
+                "the result is in the log, though the command line failed" if status == FAILED else
                 "the result is in the log; its exit status is not this command's own")
             if part.range and part.tool:
                 detail["evidence"] += "; the range is the one the call asked for"
@@ -1043,7 +1101,10 @@ class SentCollector:
             status = said
             evidence = {SUCCEEDED: "git reported the branches or tags it updated",
                         FAILED: "git reported that the push was refused",
+                        PARTLY: "git updated some branches or tags and was refused others",
                         }.get(said, "git reported that everything was up to date")
+        elif part.unsure and status == SUCCEEDED:
+            status, evidence = UNCLEAR, part.unsure
         elif status == SUCCEEDED and not part.own_exit:
             status = UNCLEAR
             evidence = "the command line succeeded, but its exit status is not this command's own"
@@ -1109,13 +1170,13 @@ _NOT_READ = ("No such file", "Permission denied", "Is a directory", "cannot open
              "can't read", "cannot find")
 
 
-def _was_read(part: _Part, status: str, text: str, lost: list[str]) -> bool:
+def _was_read(part: _Part, status: str, ended: bool, text: str, lost: list[str]) -> bool:
     """A command's result holds the text it printed from this file. *lost*: its
-    lines about files that could not be read."""
+    lines about files that could not be read; *ended*: the log gives an exit status."""
     if not text.strip() or status == RUNNING:
         return False
-    if status == FAILED and not (
-            part.first and not part.alone and text.startswith("Exit code ")):
-        return False  # refused, or it failed before or while reading
+    if status == FAILED and not (ended and part.ran and not any(
+            n and n in line for n in part.needs for line in lost)):
+        return False  # refused, or it may not have got as far as this file
     name = part.word or ""
     return not any(name in line for line in lost)
