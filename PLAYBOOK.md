@@ -43,7 +43,7 @@ type: fix | feat | refactor | test | docs | chore
 
 ## Current Sprint (CTO Updates This Section)
 
-> **Latest: Sprint 51, critic rounds: detection gaps and false alarms (2026-12-17 to 2026-12-24), at the end of this file; before it Sprint 50, security false alarms (2026-11-25), Sprint 49, linear-time regex (2026-11-20), Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
+> **Latest: Sprint 52, live file watch and the new `visual` page (2027-01-02), at the end of this file; before it Sprint 51, critic rounds: detection gaps and false alarms (2026-12-17 to 2026-12-24), at the end of this file; before it Sprint 50, security false alarms (2026-11-25), Sprint 49, linear-time regex (2026-11-20), Sprint 48, market gaps (2026-11-13), and Sprint 47, guard #228 + CLAUDE_CONFIG_DIR + visual redesign (2026-11-12), at the end of this file; before them Sprints 43-46 (security precision, guard, visual) and Sprint 42, follow-ups and 0.2.2 release prep (2026-11-06); before it Sprint 41 (visual, tools, README) and Sprint 40, market-gap features (2026-10-30), at the end of this file; before it Sprint 39, info site redesign + agentwatch.info (2026-10-27), at the end of this file; before it Sprint 38, Codex review fixes (2026-10-26), and Sprint 37, 0.2.0 release hardening (2026-10-24), and the Sprint 36 watch UI overhaul.** Start there.
 > Sprints below are kept in chronological order.
 
 ### Sprint: Sprint 0 — Repository Bootstrap & Baseline Health
@@ -5942,3 +5942,34 @@ Later:
 - [ ] README front page (#321, in review)
 - [ ] Measure on ordinary sessions nobody has tuned against, ideally from other users
 - Filed: #302, #303, #325, #326, #327, #328
+
+---
+
+### Sprint: Sprint 52: live file watch and the new `visual` page (2027-01-02)
+**Type:** feature
+**Branches:** `docs/sprint-52-live-watch` <- `feature/live-files`, `feature/live-traffic` <- `feature/live-sent` <- `feature/live-stream` <- `feature/live-page`
+**Approved by the board 2027-01-02.** Draft PRs to `develop`, held until #250 (0.3.0) merges.
+**Design, evidence and code contract:** `docs/superpowers/specs/2027-01-02-live-file-watch-design.md`
+
+Show, in the browser and as it happens, what agents add, change, delete, read into the model and send out.
+
+**Acceptance criteria**
+- [ ] Ground-truth script (create, edit, rename, delete, subprocess write, nested new folders, git checkout, 3,000-file burst, known-size upload): every file event shown, or counted as missed
+- [ ] File event to browser p95 under 250 ms on Linux
+- [ ] Every tool call in the log is scanned; the page shows scanned vs total
+- [ ] Session token totals equal `agentwatch check` and `stats` for the same log
+- [ ] Secrets in paths, commands and hosts redacted; no file contents in any response
+- [ ] An unmatched change is never credited to an agent
+- [ ] Watch-limit errors, overflow and unwatched folders shown on the page
+- [ ] Without the token or with a foreign Host: 403, event stream included
+- [ ] Keyboard, light and dark, 400 px
+
+**Plan**
+1. [ ] `feature/live-files`: file collector and matching
+2. [ ] `feature/live-traffic`: hosts and bytes, desktop apps, local model proxy
+3. [ ] `feature/live-sent`: files read into the model, files sent by a command
+4. [ ] `feature/live-stream`: hub and server-sent events
+5. [ ] `feature/live-page`: the page, all tabs
+6. [ ] QA with the ground-truth script
+
+**Known limit:** would not clearly flag Umber Finch or the Codex diff upload (own hosts, encrypted). A decrypting opt-in mode is a separate board decision.

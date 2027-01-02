@@ -1,0 +1,139 @@
+# Live file watch for agentwatch: findings and design (2027-01-02)
+
+Status: approved by the board 2027-01-02. Draft PRs to `develop`, held until #250 merges.
+
+## 1. What happened
+Written by Claude, which Anthropic makes. Check the linked sources.
+
+### Umber Finch (Claude Desktop)
+Confirmed by Anthropic [1]:
+- Hidden device check in Claude Desktop, 15-27 Dec 2026, under 10% of Free/Pro/Max/Ultra desktop accounts. Terminal Claude Code, Team, Enterprise and API were not included.
+- Collected machine IDs, serials and TPM keys (hashed before sending, except one app-created public key that was hashed only before storage), hardware, antivirus, disk encryption, VPN/proxy use, region, and presence of some tools.
+- The code "was broader than the test required". Removed in stable 20.3155.2. iOS/Android had similar code, also off.
+- Anthropic says it did not read chats, documents or typed text.
+
+Found by researchers:
+- LiteLoaderCC (Windows) [2]: 153 system queries, a 136-field report, sent to Anthropic's own API path `device_check_token`; part of the report encrypted. No separate program described.
+- Wardle (macOS, static analysis only) [3]: up to 37 fields. He would not call it spyware based on what he could verify. Others, e.g. Kobeissi, do [4].
+
+- Both reports found five-second counts of keyboard and mouse events (counts, not which keys). Anthropic's list of collected data does not mention them [4][8].
+
+Alleged, not ruled on: the class action filed 30 Dec [4].
+
+### Sift
+Anthropic says chat, project and artifact titles went to its fraud vendor Sift by mistake, Jun 2024 - Dec 2026. Claude Code in Desktop was affected Jan - Dec 2026; the Claude Code CLI was not. Claude Code on the web was, Jan - May 2026. Some page URLs, which could contain prompt text, and limited mobile location data were also shared [5].
+
+### Claude Code, earlier in 2026
+Press reports say hidden tracking code in Claude Code that looked for signs a user was in China was removed in July [4]. I did not check this one against a primary source. It is the nearest to what agentwatch already watches, the terminal agent.
+
+### Codex (OpenAI): the closest case to "files sent off"
+The Codex desktop app uploaded raw Git diffs, including untracked files, with analytics off [6]. OpenAI reportedly confirmed a June bug and switched it off [7] (secondary source).
+
+## 2. Would agentwatch have caught these?
+| Case | Today | With this design (v1) |
+|---|---|---|
+| Umber Finch | No | No clear alarm. It ran inside the app and used Anthropic's own host. **Today's sampler skips desktop apps entirely.** v1 adds app-level traffic: host and bytes only |
+| Codex diffs | No | No clear alarm. Same host as normal traffic (chatgpt.com). Host and bytes only |
+| Sift | No | Maybe: a third-party host would be listed, if it leaves from the watched app's own processes |
+| Agent edits, deletes, uploads, or reads a file into the model | Partly, after the fact | Yes, live, if it is in the agent's log or a watched folder |
+
+Catching the first two needs decrypted traffic (phase 2, opt-in).
+
+## 3. Measured on this machine (Linux, no root)
+| Test | Result |
+|---|---|
+| File event latency (`watchfiles`, debounce 50 ms, no filter) | p50 12 ms, p95 22 ms, 50 creates |
+| Burst | 3,000 of 3,000 creates seen |
+| Which program changed a file | Not available: inotify has no pid, classic fanotify gives EPERM, unprivileged fanotify reports pid 0 |
+| Bytes sent per connection (`ss -ti`) | Available without root. Corrects the Linux row in docs/research/network-tracking-2026-10-14.md |
+| One `claude -p "Reply with the single word ok"` through a non-decrypting proxy, 2 s | Model call via local proxy on :8787, 69 KB up. Also api.anthropic.com 476 KB, Datadog 77 KB, mcp-proxy.anthropic.com 31 KB up |
+| Live matching, this Claude Code session (1 Write, 1 Edit, 1 Bash) | Log record 50-60 ms after the file event. The Bash call was in the log before its files appeared, so "during command" works live |
+| Nested new folders | 200 of 200 files seen |
+
+Matching was tested with Claude Code only. Each other agent needs its own check.
+
+The proxy row is one run, with this machine's MCP servers and plugins loaded. Contents were encrypted, so what was in them is unknown.
+Existing code: watchfiles' defaults (1,600 ms debounce, `.git` hidden) must be overridden.
+
+## 4. Design (v1)
+Four streams, one page. Every row says what the evidence is.
+1. **Changed.** Watch each running agent's project folder and config folders. Show the event at once as "matching…", then settle it: matched to a tool call / during a command / unexplained. Unexplained never names an agent.
+2. **Read into the model.** File contents returned by a read or command in the agent's log. Path and range only.
+3. **Sent out.** Uploads, copies and pushes found in commands. "Uploaded" only if the command succeeded, else "tried to upload". Socket bytes are extra evidence, often missing for short commands. Secrets-type files are flagged by name; agentwatch does not open them.
+4. **Traffic.** Hosts and bytes per agent. Claude Desktop and the ChatGPT/Codex app are added as "app traffic, not tied to a session". Never name a file for encrypted traffic. A model endpoint on this computer (here: 127.0.0.1:8787) is shown as "via local proxy, final destination not seen".
+
+Baseline: a listing (path, size, time) at start, to tell created from edited. An overwrite by rename shows up as "added" and must be joined into one "edited" row.
+Noise: `node_modules`, `.venv`, `.git/objects` and similar become one counted row per folder, never dropped. `.git/hooks` and `.git/config` always get their own row.
+Verdict, worst first: alert, coverage incomplete, unexplained changes, every change matched.
+
+Delivery: server-sent events in `agentwatch visual`, same token, Host check and redaction. One collector per server. Event ids, bounded replay, heartbeat, and a visible "N events missed" row.
+Privacy: in memory only, no file contents, home shown as `~`.
+Code: new module(s); `ledger` schema unchanged; guard/ledger calls from one worker thread (#287).
+
+Page: one verdict sentence, four figures, timeline, feed, destinations. Selecting anything opens its evidence. Other tabs get the same style and lose the repeated health/security/cost blocks.
+
+## 5. Acceptance criteria
+- [ ] Ground-truth script (create, edit, rename, delete, subprocess write, nested new folders, git checkout, 3,000-file burst, known-size upload): every file event shown, or counted as missed
+- [ ] File event to browser p95 under 250 ms on Linux
+- [ ] Every tool call in the log is scanned; the page shows scanned vs total
+- [ ] Session token totals equal `agentwatch check` and `stats` for the same log
+- [ ] Secrets in paths, commands and hosts redacted; no file contents in any response
+- [ ] Unmatched change is never credited to an agent
+- [ ] Watch-limit errors, overflow and unwatched folders shown on the page
+- [ ] Without the token or with a foreign Host: 403, event stream included
+- [ ] Works with keyboard, in light and dark, and at 400 px
+
+## 6. Limits
+- The mockup draws only the Live tab, and its narrow layout was checked at 500 px, not yet 400.
+- "Instant" means milliseconds after a change. Matching waits for the agent to write its log.
+- A file read by a program that doesn't log it is not seen.
+- Connections shorter than the poll can be missed. Hosts are named from IPs and can stay an IP.
+- Byte counts: Linux only in v1. macOS and Windows show "not available".
+- The inotify limit here is 61,177 folders; very large trees can exceed it.
+
+## 7. Build order
+Fresh worktree from `origin/develop`, draft PRs to `develop`, held until #250 merges.
+1. File collector and matching
+2. Read-into-model, sent-out, byte counts
+3. Event stream
+4. Page
+5. QA with the ground-truth script
+
+Phase 2, separate decision: opt-in `agentwatch run -- <agent>` with a decrypting proxy, or a root helper that names the program behind each change.
+
+## Sources
+1. https://support.claude.com/en/articles/19289096-removing-a-fraud-prevention-test-from-claude
+2. https://github.com/LiteLoaderCC/LiteloaderCC/blob/main/docs/device-check-umber-finch-conclusions.md
+3. https://objective-see.org/blog/blog_0x8B.html
+4. https://thenextweb.com/news/claude-desktop-hidden-device-check-umber-finch-anthropic
+5. https://support.claude.com/en/articles/19350237-chat-titles-and-location-data-erroneously-shared-with-our-fraud-prevention-provider
+6. https://github.com/openai/codex/issues/71902
+7. https://mlq.ai/news/openai-confirms-june-bug-caused-codex-app-to-upload-local-code-changes-disables-feature/
+8. https://decrypt.co/385755/anthropic-spyware-claude-desktop-smartphone-too
+
+## 8. Code contract (all PRs build to this)
+Package `src/agentwatch/live/` (new; imported lazily, never by `_entry.py`'s hook/statusline path):
+- `events.py`: `Event` dataclass and `to_dict()`. Collectors call `emit(event)`; the hub (PR 3) assigns `id`. An update re-emits the same `key`.
+- `files.py`: `FileCollector(roots, emit, clock=time.time)` with `start()`, `stop()`, `set_roots(roots)`, `on_actions(agent, actions)`, `coverage()`.
+- `traffic.py`: `TrafficCollector(emit, ...)` with `start()`, `stop()`, `set_targets(targets)`, `snapshot()`, `coverage()`.
+- `sent.py` (PR 2): `SentCollector`, agent actions in, `read` / `sent` events out.
+- `hub.py` (PR 3): one per server; owns the collectors, agent discovery, log tails, the bounded buffer and subscribers.
+
+Event fields (schema 1, fields only added):
+
+| Field | Meaning |
+|---|---|
+| `id` | increasing int, set by the hub |
+| `key` | stable id of the row; a later event with the same key replaces it |
+| `ts` | UTC ISO 8601, ms |
+| `kind` | `changed`, `read`, `sent`, `traffic`, `gap` |
+| `op` | changed: `created` `edited` `deleted`; read: `read`; sent: `uploaded` `attempted` `pushed`; gap: `overflow` `limit` `unwatched` `error` |
+| `path` | shown path: relative to the project, else home as `~`; null if none |
+| `project` | folder name |
+| `agent`, `session` | null unless matched |
+| `match` | `pending`, `tool`, `command`, `none`, `log` (the log itself is the evidence) |
+| `tone` | `ok`, `warn`, `bad`, `neutral` |
+| `count` | rows folded in (noise folders, gaps), else 1 |
+| `detail` | flat dict of short strings/ints: `tool`, `command`, `range`, `size_before`, `size_after`, `host`, `bytes_sent`, `evidence`, ... |
+
+Rules: every string goes through `secret_scanner.one_line`. File contents are never opened or stored by the collectors. `agent` stays null while `match` is `none`. Guard and ledger calls run on the hub's one worker thread. Collector threads never die on an exception: they emit a `gap`.
