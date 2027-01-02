@@ -16,6 +16,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -142,8 +143,34 @@ _p(r"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3[a-zA-Z0-9_\-\.]+", "supabase_j
 # every eyJ inside a long run the scan went to its end (quadratic, #32).
 _p(r"(?<![\w-])eyJ[a-zA-Z0-9_-]*+\.eyJ[a-zA-Z0-9_-]*+\.[a-zA-Z0-9_-]*", "jwt_token")
 
-# Generic password assignments
-_p(r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*['\"][^'\"]{8,}['\"]", "password_assignment")
+# Generic password assignments, for this scanner and SecretInOutputDetector.
+# The value runs to the quote that closes it (#357). What an inner quote means
+# depends on the format, so where formats disagree the longest reading wins:
+# hiding a little more is safe, ending early leaves part of the password.
+# 1. YAML '...': '' is a quote, and a backslash a plain char even before one
+#    (`'a\''b'`), unless that quote would then end it (`{password: 'a\'b'}`, JS).
+# 2. Shell '...' with '"'"' or '\'' in it: a backslash is a plain char.
+# 3, 4. "..." and '...' with backslash escapes; '' as in SQL.
+# 5, 6. The same, not closed when read like that: a backslash is a plain char.
+# 7. _PASSWORD_PLAIN, up to the first quote of any kind.
+# This is for a value in plain text. A match with a quote in its value is
+# checked against its line (_runs_on): inside another quoted string (code, raw
+# JSON text) it is read as _PASSWORD_PLAIN.
+_PASSWORD_NAME = r"(?:password|passwd|pwd)"
+_PASSWORD_SEP = r"['\"]?\s*[:=]\s*"
+_PASSWORD_PLAIN = rf"{_PASSWORD_NAME}{_PASSWORD_SEP}['\"][^'\"]{{8,}}['\"]"
+_SHELL_QUOTE = r"(?:'\"'\"'|'\\'')"
+PASSWORD_ASSIGNMENT = (
+    rf"{_PASSWORD_NAME}\s*:\s*'(?:[^'\\\r\n]|\\?''|\\[^\r\n]){{8,}}'"
+    rf"|{_PASSWORD_NAME}{_PASSWORD_SEP}(?:"
+    rf"'(?:[^'\r\n]|{_SHELL_QUOTE})*{_SHELL_QUOTE}(?:[^'\r\n]|{_SHELL_QUOTE})*'"
+    r"|\"(?:[^\"\\\r\n]|\\[^\r\n]){8,}\""
+    r"|'(?:[^'\\\r\n]|''|\\[^\r\n]){8,}'"
+    r"|\"[^\"\r\n]{8,}\""
+    r"|'(?:[^'\r\n]|''){8,}'"
+    r"|['\"][^'\"]{8,}['\"])"
+)
+_p(PASSWORD_ASSIGNMENT, "password_assignment")
 
 # Bearer / token assignments
 _p(r"(?:bearer|token)['\"]?\s*[:=]\s*['\"]?[a-zA-Z0-9_\-]{20,}", "bearer_token")
@@ -295,18 +322,36 @@ _p(r"\bbearer\s+['\"]?(?P<secret>[a-z0-9_\-.=~+/]{20,})", "bearer_header")
 #   or a path (PWD=/home/...).
 # Its masked form never shows a tail (_NO_TAIL_LABELS).
 _KV_VALUE_CHAR = r"[^\s'\"`]"
-_p(
+_KV_QUOTED_CHAR = r"(?:[^\s'\"`]|\\['\"])"
+
+
+def _kv_value_check(ch: str) -> str:
+    """The value rule above as look-aheads, *ch* being one value char. The
+    ones that scan the value are bounded: unbounded, every key in a long run
+    ("token:token:...") scanned to its end (quadratic)."""
+    return (
+        rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{ch}{{0,64}}?\*{{3}})"
+        rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{ch}))"
+        rf"(?={ch}{{8}})"
+        rf"(?={ch}{{0,64}}?[!@#^&*+=?~]"
+        rf"|(?={ch}{{0,64}}?\d)(?={ch}{{0,64}}?[a-z]))"
+    )
+
+
+_KV_NAME = (
     r"(?<![a-z0-9])(?:[a-z0-9]*[_-])?"
     r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey)(?:[_-]key)?"
-    r"['\"]?[^\S\n]*[:=][^\S\n]*['\"]?"
-    # The look-aheads that scan the value are bounded: unbounded, every key in
-    # a long run ("token:token:...") scanned to its end (quadratic).
-    rf"(?![*<{{%/]|changeme\b|[\w.]*[(\[]|{_KV_VALUE_CHAR}{{0,64}}?\*{{3}})"
-    rf"(?!(?-i:[a-z0-9]{{1,9}})(?!{_KV_VALUE_CHAR}))"
-    rf"(?={_KV_VALUE_CHAR}{{8}})"
-    rf"(?={_KV_VALUE_CHAR}{{0,64}}?[!@#^&*+=?~]"
-    rf"|(?={_KV_VALUE_CHAR}{{0,64}}?\d)(?={_KV_VALUE_CHAR}{{0,64}}?[a-z]))"
-    + _SECRET_VALUE,
+    r"['\"]?[^\S\n]*[:=][^\S\n]*"
+)
+_KV_PLAIN = rf"{_KV_NAME}['\"]?{_kv_value_check(_KV_VALUE_CHAR)}{_SECRET_VALUE}"
+_p(
+    _KV_NAME +
+    # In a "..." value an escaped quote is a value char too (#357). In a bare
+    # one it is the quote that closes the text around it (raw JSON).
+    r"(?:\"" + _kv_value_check(_KV_QUOTED_CHAR)
+    + r"|['\"]?" + _kv_value_check(_KV_VALUE_CHAR) + ")"
+    # Right after its opening quote escaped quotes start the value.
+    + _SECRET_VALUE.replace("(?P<secret>", r"(?P<secret>(?:(?<=\")(?:(?:\\\\)*+\\['\"])++)?"),
     "key_value_secret",
 )
 # Labels whose masked value never reveals its last chars, however long: a
@@ -1230,6 +1275,8 @@ def _value_span(m: MatchLike, label: str) -> tuple[int, int]:
     """
     if "secret" in m.re.groupindex:
         return m.span("secret")
+    if label == "password_assignment":
+        return password_span(m)
     start, end = m.span()
     text = m.group(0)
     if label in _ASSIGNMENT_LABELS:
@@ -1256,7 +1303,9 @@ def _is_redacted_value(m: MatchLike, label: str) -> bool:
     return _REDACTED in m.string[vstart:vend]
 
 
-def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[MatchLike]:
+def _iter_matches(
+    pattern: PatternLike, label: str, text: str, raw_json: bool = False
+) -> Iterator[MatchLike]:
     """Like ``pattern.finditer(text)``, but resume after a DB URL's password.
 
     A DB URL's host tail stops only at whitespace, so it can run over the
@@ -1267,24 +1316,59 @@ def _iter_matches(pattern: PatternLike, label: str, text: str) -> Iterator[Match
     (``read -p "Password: " PW; DB_PASSWORD="..."``) is still matched.
     """
     if label == "password_assignment":
-        yield from (m for m, _ in _password_scan(pattern, text))
+        yield from (m for m, _ in _password_scan(pattern, text, raw_json))
         return
-    pos = 0
-    while (m := pattern.search(text, pos)) is not None:
-        yield m
-        pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
-
-
-def _password_scan(pattern: PatternLike, text: str) -> Iterator[tuple[MatchLike, bool]]:
-    """(match, password_value(match)) for each password_assignment match,
-    as _iter_matches finds them; the quote state of a line is carried from
-    one match to the next (_QuoteReader), so a line is read once."""
     reader = _QuoteReader(text)
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
-        value = password_value(m, reader)
+        # As _password_scan: `'ab\\'cd'` in a string is `'ab\'cd'` when decoded.
+        if not raw_json or label != "key_value_secret" \
+                or reader.context(m.start("secret") - 1)[0] is None:
+            yield m
+        pos = _value_span(m, label)[1] if label in _URL_LABELS else m.end()
+
+
+def _password_scan(
+    pattern: PatternLike, text: str, raw_json: bool = False
+) -> Iterator[tuple[MatchLike, bool]]:
+    """(match, password_value(match)) for each password_assignment match,
+    as _iter_matches finds them; the quote state of a line is carried from
+    one match to the next (_QuoteReader), so a line is read once. With
+    *raw_json* (a JSON document as it is written) only the value of a key
+    counts: what is inside a string is judged once that is decoded."""
+    reader = _QuoteReader(text)
+    pos = 0
+    while (m := pattern.search(text, pos)) is not None:
+        quote = _password_quote(m)
+        if raw_json and reader.context(quote)[0] is not None:
+            pos = quote
+            continue
+        if not _runs_on(m, reader, quote):
+            m = _PASSWORD_PLAIN_RE.match(text, m.start())
+            if m is None:
+                pos = quote
+                continue
+        value = password_value(m, reader, quote)
         yield m, value
-        pos = m.end() if value else _password_quote(m)
+        pos = m.end() if value else quote
+
+
+_PASSWORD_PLAIN_RE = compile_linear(_PASSWORD_PLAIN, re.IGNORECASE)
+# A value in a quoted string of the text (raw JSON, `bash -c "..."`): the other
+# quote ends that string unless escaped, and \n ends the line.
+_NESTED_VALUE_RE = compile_linear(r"(?:[^'\"\\]|\\[^nr])*")
+
+
+def _runs_on(m: MatchLike, reader: _QuoteReader, quote: int) -> bool:
+    """The quotes inside a password_assignment match's value belong to it. Not
+    in code that builds one (`"password='" + pw + "'"`) nor after a prompt
+    (`'Password: ') + "'"`): there a string is open where the value starts."""
+    value = m.string[quote + 1 : m.end() - 1]
+    if "'" not in value and '"' not in value:
+        return True
+    inside, nested = reader.context(quote)
+    return inside is None or (inside != m.string[quote] and not nested
+                              and _NESTED_VALUE_RE.fullmatch(value) is not None)
 
 
 # How far back on its line a password value's quote is read (password_value).
@@ -1321,10 +1405,19 @@ _COMMAND_END_RE = compile_linear(r"[|;&\n]")
 
 def _password_quote(m: MatchLike) -> int:
     """Index of the quote that opens a password_assignment match's value:
-    the value holds no quote, so it is the last one before the closing
-    quote."""
-    text, start, end = m.string, m.start(), m.end() - 1
-    return max(text.rfind("'", start, end), text.rfind('"', start, end))
+    the one after the separator."""
+    text, i = m.string, m.start()
+    while text[i] not in ":=":
+        i += 1
+    i += 1
+    while text[i].isspace():
+        i += 1
+    return i
+
+
+def password_span(m: MatchLike) -> tuple[int, int]:
+    """(start, end) of a password_assignment match's value, between its quotes."""
+    return _password_quote(m) + 1, m.end() - 1
 
 
 def password_values(pattern: PatternLike, text: str) -> Iterator[MatchLike]:
@@ -1407,41 +1500,72 @@ def stock_default_cap(value: str) -> Severity | None:
     return Severity.LOW
 
 
+_STRING_PREFIX_RE = compile_linear(r"(?:^|\W)(?:[bfru]|[bf]r|r[bf])$", re.IGNORECASE)
+
+
+def _apostrophe(text: str, i: int) -> bool:
+    """The `'` at *i* is in a word (`it's`), not the quote of `b'abc'`."""
+    return i > 0 and text[i - 1].isalpha() and text[i + 1 : i + 2].isalpha() \
+        and not _STRING_PREFIX_RE.search(text[max(0, i - 3) : i])
+
+
 class _QuoteReader:
     """Which quote is open at a position of *text*, read left to right from
     the start of the line (quotes and backslash escapes) and carried from
     one call to the next on the same line, so each char is read once."""
 
-    __slots__ = ("text", "cr", "line", "pos", "inside")
+    __slots__ = ("text", "cr", "line", "pos", "inside", "nested", "escaped", "words")
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, words: bool = True):
         self.text = text
+        self.words = words  # an apostrophe in a word is a letter
         self.cr = "\r" in text
         self.line = -2
         self.pos = 0
         self.inside: str | None = None
+        # Open in that one: a string of the other quote, one of `\\"` (or `\\'`).
+        self.nested = self.escaped = False
+
+    def context(self, quote: int) -> tuple[str | None, bool]:
+        """(open_at, a string is open in that one) at *quote*, with its line read from the start
+        however long it is; only what is new since the last call is read."""
+        known = self.line != -2 and self.pos <= quote
+        lo = self.pos if known else 0
+        line = self.text.rfind("\n", lo, quote)
+        if self.cr:
+            line = max(line, self.text.rfind("\r", lo, quote))
+        inside = self.open_at(self.line if known and line < 0 else line, quote)
+        return inside, self.nested or self.escaped
 
     def open_at(self, line: int, quote: int) -> str | None:
         text = self.text
         if line != self.line or self.pos > quote:
-            self.line, self.pos, self.inside = line, line + 1, None
+            self.line, self.pos, self.inside, self.nested = line, line + 1, None, False
+            self.escaped = False
         i, inside = self.pos, self.inside
         while i < quote:
             c = text[i]
             if c == "\\":
+                if inside is not None and text[i + 1 : i + 2] == inside:
+                    self.escaped = not self.escaped
                 i += 2
                 continue
-            if inside is None:
-                if c == "'" or c == '"':
-                    inside = c
-            elif c == inside:
-                inside = None
+            if c == '"' or c == "'" and (
+                    inside == c or not (self.words and _apostrophe(text, i))):
+                if inside is None:
+                    inside, self.nested, self.escaped = c, False, False
+                elif c == inside:
+                    inside = None
+                else:
+                    self.nested = not self.nested
             i += 1
         self.pos, self.inside = i, inside
         return inside
 
 
-def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
+def password_value(
+    m: MatchLike, reader: _QuoteReader | None = None, quote: int | None = None
+) -> bool:
     """A password_assignment match holds an actual value: the quote after
     the label is not the end of a prompt string (the string the label is in,
     closed by that same quote char and followed by code: ``read -rsp
@@ -1453,9 +1577,10 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     of _AFTER_PROMPT, and holds no `<` (a redirection or here-string feeding
     the prompt), can be prompt text; any other is a value at once."""
     text = m.string
-    quote = _password_quote(m)
+    if quote is None:
+        quote = _password_quote(m)
     value = text[quote + 1 : m.end() - 1]
-    if "\n" in value or "\r" in value or _reference(value):
+    if len(value) < 8 or "\n" in value or "\r" in value or _reference(value):
         return False
     first = value[0]
     if not (first.isspace() or first in _AFTER_PROMPT) or "<" in value:
@@ -1472,6 +1597,9 @@ def password_value(m: MatchLike, reader: _QuoteReader | None = None) -> bool:
     # The quote closes the string the label is in: what follows is a prompt's
     # own code (a space, `)`, `,`, `+`, ...), not a value.
     return inside != text[quote]
+
+
+_BACKSLASH_PAIR_RE = compile_linear(r"\\(.)")
 
 
 def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> bool:
@@ -1494,7 +1622,13 @@ def _is_placeholder(m: MatchLike, label: str, file_path: str | None = None) -> b
         return True
     if label == "password_assignment" and not password_value(m):
         return True
-    return _is_false_positive(_match_value(m), file_path)
+    value = _match_value(m)
+    if label == "password_assignment":  # a shell's quotes are not the value's
+        value = value.replace("'\"'\"'", "'")
+        # nor are escapes, which make a random value longer and look repetitive
+        if not _is_false_positive(_BACKSLASH_PAIR_RE.sub(r"\1", value), file_path):
+            return False
+    return _is_false_positive(value, file_path)
 
 
 def _first_live_match(
@@ -1511,65 +1645,126 @@ def _first_live_match(
     return None
 
 
-def _find_spans(
-    text: str, patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS
-) -> list[tuple[int, int, str]]:
-    """Merged (start, end, label) value spans of every real match in *text*.
+# (start, end, label, value) of a secret found in some text.
+_Span = tuple[int, int, str, str]
+
+
+def _may_name_key(text: str) -> bool:
+    """False only if no password_assignment or key_value_secret name is in
+    *text*. A non-ASCII char can equal an ASCII one when case is ignored."""
+    if not text.isascii():
+        return True
+    text = text.lower()
+    return any(w in text for w in ("passw", "pwd", "secret", "token", "api"))
+
+
+def _spans(
+    text: str, patterns: list[tuple[PatternLike, str]], raw_json: bool = False
+) -> tuple[list[_Span], list[_Span]]:
+    """The value spans to hide in *text*: by today's rules, and by the ones
+    before #357, where a password ended at its first quote and raw JSON text
+    was matched like any other. Those hide some values by accident, such as a
+    weak password followed by ``\\n`` and more text in a log line. Redaction
+    hides both; findings use today's only.
+    """
+    new: list[_Span] = []
+    old: list[_Span] = []
+    keys = _may_name_key(text)
+    for pattern, label in patterns:
+        by_key = label in ("password_assignment", "key_value_secret")
+        if len(text) < getattr(pattern, "min_width", 0) or by_key and not keys:
+            continue
+        found = []
+        for m in _iter_matches(pattern, label, text, raw_json):
+            # Leave placeholders/test data alone; they are not real redactions.
+            if not _is_placeholder(m, label):
+                found.append((*_value_span(m, label), label))
+        before = found
+        if by_key:
+            plain = (_first_quote_values(text) if label == "password_assignment"
+                     else _KV_PLAIN_RE.finditer(text))
+            before = [(*_value_span(m, label), label) for m in plain
+                      if not _is_false_positive(_match_value(m))]
+        # Skip only values that are exactly the placeholder (idempotent
+        # re-runs). A value that merely contains it ("hunter-[REDACTED]!")
+        # still gets fully redacted so no fragment of it is left behind.
+        for spans, out in ((found, new), (before, old)):
+            out += [(s, e, name, text[s:e]) for s, e, name in spans
+                    if s < e and text[s:e] != _REDACTED]
+    return new, old
+
+
+def _first_quote_values(text: str) -> Iterator[MatchLike]:
+    """Password matches as they were read before #357: up to the first quote,
+    every apostrophe on the line a quote."""
+    reader = _QuoteReader(text, words=False)
+    pos = 0
+    while (m := _PASSWORD_PLAIN_RE.search(text, pos)) is not None:
+        quote = _password_quote(m)
+        if password_value(m, reader, quote):
+            yield m
+            pos = m.end()
+        else:
+            pos = quote
+
+
+_KV_PLAIN_RE = compile_linear(_KV_PLAIN, re.IGNORECASE, bound=_SECRET_BOUND)
+
+
+def _merge(spans: list[_Span]) -> list[_Span]:
+    """*spans* in order, those that touch as one with the leftmost's label.
 
     Every pattern is matched against the original text and overlapping value
     spans are merged before anything is replaced: replacing pattern by
     pattern let one replacement hide another value ("sk-proj-...api_key=V"
-    became "[REDACTED]_key=V", which no pattern matches). A merged span keeps
-    the label of its first (leftmost) span.
+    became "[REDACTED]_key=V", which no pattern matches).
     """
-    spans: list[tuple[int, int, str]] = []
-    for pattern, label in patterns:
-        for m in _iter_matches(pattern, label, text):
-            # Leave placeholders/test data alone; they are not real redactions.
-            if _is_placeholder(m, label):
-                continue
-            vstart, vend = _value_span(m, label)
-            # Skip only values that are exactly the placeholder (idempotent
-            # re-runs). A value that merely contains it ("hunter-[REDACTED]!")
-            # still gets fully redacted so no fragment of it is left behind.
-            if vstart < vend and text[vstart:vend] != _REDACTED:
-                spans.append((vstart, vend, label))
-    merged: list[list] = []
-    for start, end, label in sorted(spans, key=lambda s: (s[0], s[1])):
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
+    merged: list[_Span] = []
+    for span in sorted(spans, key=lambda s: s[:2]):
+        if merged and span[0] <= merged[-1][1]:
+            start, end, label, value = merged[-1]
+            merged[-1] = (start, max(end, span[1]), label, value)
         else:
-            merged.append([start, end, label])
-    return [(start, end, label) for start, end, label in merged]
+            merged.append(span)
+    return merged
+
+
+def _find_spans(
+    text: str, patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS
+) -> list[tuple[int, int, str]]:
+    """Merged (start, end, label) value spans of every real match in *text*."""
+    new, old = _spans(text, patterns)
+    return [s[:3] for s in _merge(new + old)]
+
+
+def _hide(text: str, spans: list[_Span], found: list[dict] | None = None) -> tuple[str, int]:
+    """*text* without the values at *spans*, and how many were hidden. A
+    masked finding of each is appended to *found*, on the line it starts on."""
+    merged = _merge(spans)
+    pieces: list[str] = []
+    pos = 0
+    lineno = 1  # line of *pos*, counted incrementally (spans are sorted)
+    for start, end, label, value in merged:
+        pieces += [text[pos:start], _REDACTED]
+        lineno += text.count("\n", pos, start)
+        if found is not None:
+            found.append({"type": label, "line": lineno, "preview": _mask_value(value, label)})
+        lineno += text.count("\n", start, end)
+        pos = end
+    return "".join(pieces) + text[pos:], len(merged)
 
 
 def _redact_text(
     text: str,
     patterns: list[tuple[PatternLike, str]] = _SECRET_PATTERNS,
     found: list[dict] | None = None,
-    line: int | None = None,
 ) -> tuple[str, int]:
     """Redact secret values in *text*. Returns (new_text, real_redaction_count).
 
-    If *found* is given, a masked finding per redaction is appended to it,
-    on *line* or else on the line of *text* the value starts on.
+    If *found* is given, a masked finding per redaction is appended to it.
     """
-    merged = _find_spans(text, patterns)
-    pieces: list[str] = []
-    pos = 0
-    lineno = 1  # line of *pos*, counted incrementally (spans are sorted)
-    for start, end, label in merged:
-        pieces += [text[pos:start], _REDACTED]
-        lineno += text.count("\n", pos, start)
-        if found is not None:
-            found.append({
-                "type": label,
-                "line": line if line is not None else lineno,
-                "preview": _mask_value(text[start:end], label),
-            })
-        lineno += text.count("\n", start, end)
-        pos = end
-    return "".join(pieces) + text[pos:], len(merged)
+    new, old = _spans(text, patterns)
+    return _hide(text, new + old, found)
 
 
 # A JSON string token; group 1 is set when it is an object key. An
@@ -1586,47 +1781,137 @@ _JSON_STRING_RE = compile_linear(
 )
 
 
-def _redact_json_strings(
-    text: str, patterns: list[tuple[PatternLike, str]], found: list[dict]
-) -> tuple[str, int]:
-    """Redact secrets in the decoded value of every string value of *text*,
-    a JSON document. Only strings that change are re-encoded, so every other
-    byte (layout, key order, escapes) is kept. Keys are left alone.
+# A line of an `.env` or YAML dump: only a name and its literal value, also as
+# `cat -n`, grep, diff and docker print it. Hidden however weak the value is:
+# key_value_secret, which findings use, skips `hunter22` and `letmeinplease`.
+_DUMP_LINE = (
+    r"(?:[^\s:=]{1,200}+:)?(?: *+\d++ *+[\u2192|:\t-])?+[\s+#-]*+(?:(?:export|set|env)\s+)?"
+    r"['\"]?(?:[\w.-]*[_.-])?(?:password|passwd|pwd|secret|token|api[_-]?key)(?:[_-]key)?['\"]?"
+    r"(?:=|\s*:\s+|(?P<spaced>\s*=\s*))"
+    r"(?:\"(?P<dq>(?:[^\"\\]|\\.)+)\"|'(?P<sq>(?:[^']|'')+)'|(?P<bare>[^\s'\"]\S*))"
+    r"(?:\s+#.*)?\s*"
+)
+_DUMP_LINE_RE = compile_linear(
+    _DUMP_LINE, re.IGNORECASE, bound=_SECRET_BOUND,
+    # Same value for RE2: what a possessive part gives back is a "-" the name
+    # may start with, or leaves a char the next part cannot match.
+    re2_form=re.sub(r"([*+?}])\+", r"\1", _DUMP_LINE),
+)
+# What such a line may hold instead of a literal: a reference ($X, <X>, {{ x }},
+# a call, a path), a type or a plain word like `true`, or code (`password=password,`).
+_DUMP_REFERENCE_RE = compile_linear(
+    r"[*<{%/$\u2026\[`\\]|[\w.]*[(\[]|[a-z_]+[,)]+\Z|\S*\*{3}"
+    r"|(?:self|this|os|process|config|settings|args|env|req|request|secrets|vars)\."
+    r"|(?:true|false|null|none|nil|undefined|yes|no|str|string|int|integer|number|bytes|bool"
+    r"|boolean|any|object)[\"']?[,;]?\s*\Z", re.IGNORECASE, bound=_SECRET_BOUND)
 
-    A decoded value that still holds escapes can be JSON text itself (a
-    tool_result of ``cat many.json``), whose ``\\"`` hide its secrets just as
-    they did one layer up: its string tokens are redacted the same way. That
-    text need not be valid JSON, so a token that does not decode is skipped.
+
+def _dump_spans(text: str) -> list[_Span]:
+    """The values of the _DUMP_LINE_RE lines in *text*."""
+    spans: list[_Span] = []
+    pos = 0
+    for line in text.split("\n") if _may_name_key(text) else ():
+        if len(line) <= 4096 and _may_name_key(line) and (m := _DUMP_LINE_RE.fullmatch(line)):
+            group = next(g for g in ("dq", "sq", "bare") if m.start(g) >= 0)
+            start, end = m.span(group)
+            value = line[start:end]
+            # A bare word after " = " is code: `token = token`
+            code = m.start("spaced") >= 0 and group == "bare" and not any(
+                c.isdigit() for c in value)
+            if not (code or value == _REDACTED or _is_placeholder_value(value)
+                    or _DUMP_REFERENCE_RE.match(line[start:])):
+                spans.append((pos + start, pos + end, "key_value_secret", value))
+        pos += len(line) + 1
+    return spans
+
+
+def _string_spans(text: str, patterns: list[tuple[PatternLike, str]]) -> list[_Span]:
+    """The secrets in the decoded value of every JSON string in *text*, keys
+    left out, as spans of *text* (whole escapes, so valid JSON stays valid).
+
+    A decoded value can hold JSON itself (a tool_result of ``cat many.json``),
+    whose ``\\"`` hide its secrets just as they did one layer up: its strings
+    are read the same way. A string that does not decode (only in nested
+    text, where a quote may be no string's) is skipped.
     """
-    count = 0
-    pos, lineno = 0, 1  # line of *pos*, counted incrementally (sub goes in order)
-
-    def _sub(m: MatchLike) -> str:
-        nonlocal count, pos, lineno
+    spans: list[_Span] = []
+    for m in _JSON_STRING_RE.finditer(text):
         if m.group(1):
-            return m.group(0)
+            continue
         try:
             value = json.loads(m.group(0))
-        except ValueError:  # only in nested text: quotes that are not a token
-            return m.group(0)
-        new_found: list[dict] = []
-        value, n = _redact_text(value, patterns, new_found, 0)
-        if "\\" in value:
-            # ponytail: one recursion per escape layer; each layer halves the
-            # backslashes, so depth stays logarithmic in the string length.
-            value, extra = _redact_json_strings(value, patterns, new_found)
-            n += extra
-        if not n:
-            return m.group(0)
-        count += n
-        lineno += text.count("\n", pos, m.start())
-        pos = m.start()
-        found.extend({**f, "line": lineno} for f in new_found)
-        # ensure_ascii=True keeps lone surrogates (e.g. a JS-truncated emoji
-        # "\ud83d") as \u escapes, so the text always encodes as valid UTF-8.
-        return json.dumps(value, ensure_ascii=True)
+        except ValueError:
+            continue
+        inner = _value_spans(value, patterns)
+        if inner:
+            at = _raw_positions(m.group(0), {p for s in inner for p in s[:2]})
+            spans += [(m.start() + at[s], m.start() + at[e], *rest) for s, e, *rest in inner]
+    return spans
 
-    return _JSON_STRING_RE.sub(_sub, text), count
+
+def _raw_positions(token: str, positions: set[int]) -> dict[int, int]:
+    """Where each index of the decoded string is in its JSON *token*."""
+    at: dict[int, int] = {}
+    raw, decoded = 1, 0
+    for p in sorted(positions):
+        while 0 <= (esc := token.find("\\", raw)) < raw + p - decoded:
+            decoded += esc - raw + 1
+            raw = esc + 2
+            if token[esc + 1] == "u":
+                raw = esc + 6
+                high, low = token[esc + 2 : esc + 4].lower(), token[raw : raw + 4].lower()
+                if high in ("d8", "d9", "da", "db") and low in (
+                    "\\udc", "\\udd", "\\ude", "\\udf"
+                ):
+                    raw += 6  # a surrogate pair is one char
+        raw += p - decoded
+        decoded = p
+        at[p] = raw
+    return at
+
+
+def _value_spans(text: str, patterns: list[tuple[PatternLike, str]]) -> list[_Span]:
+    """The secrets in *text*, a decoded JSON string: the lines of it that are
+    JSON (``cat a.jsonl``) as such, the text between them in one piece, since
+    some secrets (PEM blocks) span lines."""
+    spans: list[_Span] = []
+    if any(label == "key_value_secret" for _, label in patterns):
+        spans += _dump_spans(text)
+    pos = 0
+    for is_json, piece in _json_pieces(text):
+        new, old = _spans(piece, patterns, raw_json=is_json)
+        found = new + old
+        # ponytail: one recursion per escape layer; each layer halves the
+        # backslashes, so depth stays logarithmic in the string length.
+        if is_json or "\\" in piece:
+            found += _string_spans(piece, patterns)
+        spans += [(pos + s, pos + e, *rest) for s, e, *rest in found]
+        pos += len(piece) + 1
+    return spans
+
+
+def _json_pieces(text: str) -> Iterator[tuple[bool, str]]:
+    """(it is JSON, piece) for *text* as a whole if it is JSON, else for each
+    line that is and each run of lines between those."""
+    def is_json(s: str) -> bool:
+        if s.lstrip()[:1] not in ("{", "["):
+            return False
+        try:
+            json.loads(s)
+        except ValueError:
+            return False
+        except RecursionError:  # nested too deeply: its strings are still read
+            return True
+        return True
+
+    if is_json(text):
+        yield True, text
+        return
+    for json_line, lines in groupby(text.split("\n"), is_json):
+        if json_line:
+            yield from ((True, line) for line in lines)
+        else:
+            yield False, "\n".join(lines)
 
 
 _NOT_JSON = object()
@@ -1660,24 +1945,31 @@ def _redact_line(
     """Redact one JSONL line (without its newline) or one JSON document.
 
     Invariant: text that was valid JSON stays valid JSON with the same keys
-    and structure. The raw text is redacted first, which sees key/value
-    context (``"password": "..."``); if that would change the JSON structure
-    (e.g. a match spanning two string values) it is dropped. Then every
-    string value is redacted again after decoding its escapes: in the raw
-    text a shell quote is ``\\"`` and a newline ``\\n``, which hide secrets
+    and structure. The raw text sees key/value context
+    (``"password": "..."``); spans found there that would change the JSON
+    structure (e.g. a match over two string values) are dropped. In every
+    string value the decoded text is searched too: in the raw text a shell
+    quote is ``\\"`` and a newline ``\\n``, which hide secrets
     ("...nmysql -p..."). *found* collects findings as for ``_redact_text``.
     """
-    raw_found: list[dict] = []
-    new_line, count = _redact_text(line, patterns, raw_found)
     before = _json_skeleton(line)
-    if before is not _NOT_JSON:
-        if count and _json_skeleton(new_line) != before:
-            new_line, count, raw_found = line, 0, []
-        new_line, extra = _redact_json_strings(new_line, patterns, raw_found)
-        count += extra
-    if found is not None:
-        found += raw_found
-    return new_line, count
+    if before is _NOT_JSON:
+        return _redact_text(line, patterns, found)
+    count = 0
+    # Again after a hit: what is left of a value can match once a part of it
+    # is hidden (``'[REDACTED] rest"``); that is not counted as another value.
+    for again in range(3):
+        spans: list[_Span] = []
+        for raw in _spans(line, patterns, raw_json=True):
+            if raw and _json_skeleton(_hide(line, raw)[0]) == before:
+                spans += raw
+        spans = _merge(spans + _string_spans(line, patterns))
+        if not spans:
+            break
+        count += _hide(line, [s for s in spans if not again or _REDACTED not in
+                              line[s[0] : s[1]]], found)[1]
+        line = _hide(line, spans)[0]
+    return line, count
 
 
 def _create_exclusive(path: Path, data: bytes, mode: int) -> None:
@@ -1960,8 +2252,17 @@ def scrub_file(
         new_text, redacted = _redact_lines(text, patterns, findings)
     else:
         # Whole text first: some secrets (PEM blocks) span lines. Then each
-        # line again, so JSON lines (a copied JSONL log) get the decoded pass.
-        new_text, redacted = _redact_text(text, patterns, findings)
+        # line again: one that is a JSON string gets the decoded pass.
+        pieces: list[str] = []
+        redacted, line = 0, 0
+        for is_json, piece in _json_pieces(text):
+            found: list[dict] = []
+            new_piece, n = (_redact_line if is_json else _redact_text)(piece, patterns, found)
+            findings += [{**f, "line": f["line"] + line} for f in found]
+            pieces.append(new_piece)
+            redacted += n
+            line += piece.count("\n") + 1
+        new_text = "\n".join(pieces)
         new_text, extra = _redact_lines(new_text, patterns, findings)
         redacted += extra
 

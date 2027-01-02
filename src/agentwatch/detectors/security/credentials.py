@@ -17,7 +17,13 @@ from agentwatch.parser.security_patterns import (
 
 from ..base import Category, SecurityDetector, Severity, Warning
 from . import example_keys as examples
-from .secret_scanner import password_values, redact_truncate, stock_default_cap
+from .secret_scanner import (
+    PASSWORD_ASSIGNMENT,
+    password_span,
+    password_values,
+    redact_truncate,
+    stock_default_cap,
+)
 from .shell_words import (
     credential_copies,
     credential_paths_digested,
@@ -233,7 +239,7 @@ class SecretInOutputDetector(SecurityDetector):
         r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
 
         # Passwords
-        r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*['\"][^'\"]{8,}['\"]",
+        PASSWORD_ASSIGNMENT,
 
         # Tokens
         r"(?:bearer|token)['\"]?\s*[:=]\s*['\"]?[\w-]{20,}",
@@ -247,7 +253,7 @@ class SecretInOutputDetector(SecurityDetector):
         r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
         r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
     })
-    _PASSWORD = r"(?:password|passwd|pwd)['\"]?\s*[:=]\s*['\"][^'\"]{8,}['\"]"
+    _PASSWORD = PASSWORD_ASSIGNMENT
     # A bare variable name; its value is what follows: NAME=value.
     _NAME_ONLY = r"aws[_-]?secret[_-]?access[_-]?key"
     _NAME_VALUE = compile_linear(r"['\"]?[ \t]*[:=][ \t]*['\"]?([A-Za-z0-9/+=]{16,})")
@@ -276,14 +282,17 @@ class SecretInOutputDetector(SecurityDetector):
             if not named:
                 return None  # a bare name keeps its severity
             return examples.lowered(text, named.start(1), named.end(1))
+        if rule == self._PASSWORD:
+            start, end = password_span(m)
+            if stock_default_cap(text[start:end]):
+                return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
+            return examples.lowered(text, start, end)
         start, end = m.span()
         sep = self._VALUE_START.search(text, start, end)
         if sep:
             start = sep.end()
             while end > start and text[end - 1] in "'\"":
                 end -= 1
-        if rule == self._PASSWORD and stock_default_cap(text[start:end]):
-            return Severity.LOW  # `${DB_PASSWORD:-postgres}` (F1, round 3)
         return examples.lowered(text, start, end)
 
     def _matches(self, rule: str, rx, text: str):

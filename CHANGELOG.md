@@ -156,6 +156,25 @@ numbers refer to the GitHub repository.
   detector descriptions, masked secrets) in ASCII; it kept `—`, `→` and `…`.
   A path quoted inside a finding message is converted with it. `ledger` and
   `tools --calls` targets are shown as they are, secret masks (`…`) included.
+- A password that holds quotes, backslashes or other escapes is hidden whole by `scrub`
+  and `audit --redact` in JSON (nested too), YAML, Python, `.env` and quoted shell text, and
+  reported by `audit`, `security-scan` and the live scanner like a plain one. Before,
+  `scrub` could say `Hid 0 value(s)` and leave it in the "clean" copy. The same goes for
+  escaped quotes in `client_secret`, `token` and `api_key` values in double quotes, and for
+  alert and message text. An apostrophe inside a word (`Here's`, `/home/o'brien`) no longer counts as
+  an open quote; one at a word's edge (`users'`, `5'`) still does. Not covered: a value whose
+  closing quote is missing (cut text); code inside another quoted string, where a value still
+  ends at the first bare quote; and `client_secret`, `token` and `api_key` values that hold
+  an apostrophe or a space (#357).
+- `scrub` and `audit --redact` also hide a weak password on a line of its own inside a log
+  (`cat .env`, a YAML dump: `DB_PASSWORD=hunter22`), whatever its strength. This adds no
+  findings to `audit` or `security-scan`. The rules used before still run too, so
+  text right after a password (the next line of a dump, code after `token =`) can still be
+  cut with it; in rare text with mismatched quotes such a cut can take the name of the next
+  key, and its value is then left. `scrub` is slower: about 20% on real logs, more than
+  twice as slow on a tool result that prints a large JSONL file. Not covered: a weak value
+  under a name that does not end in password, pwd, secret, token or api key
+  (`ENCRYPTION_KEY`, `SMTP_PASS`).
 - **Commands Codex ran through its `exec_command` tool were not scanned.** Codex sends
   them as `cmd`; agentwatch read `command`, so a session that ran `sudo rm -rf /etc` was
   reported secure. Also scanned now: text typed into a running shell (`write_stdin`),

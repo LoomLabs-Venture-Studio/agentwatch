@@ -1504,7 +1504,7 @@ class LinearPattern:
     """See the module docstring."""
 
     __slots__ = ("pattern", "flags", "bound", "re2_form", "_split", "fallback_form", "_py",
-                 "_plan", "_gen", "_nullable", "_alts")
+                 "_plan", "_gen", "_min", "_alts")
 
     def __init__(self, pattern: str, flags: int = 0, bound: int = DEFAULT_BOUND,
                  re2_form: str | None = None, split: bool = False,
@@ -1521,7 +1521,7 @@ class LinearPattern:
         self._py: re.Pattern | None = None
         self._plan: _Plan | None = None
         self._gen = -1
-        self._nullable: bool | None = None
+        self._min: int | None = None
 
     # -- pickling: a pattern is its source; engines are rebuilt on use -------
 
@@ -1551,9 +1551,14 @@ class LinearPattern:
         """Python's finditer/sub rules for empty matches (retry the spot for a
         non-empty match, through other alternatives) cannot be reproduced on
         RE2 one call at a time: such patterns iterate on `re`."""
-        if self._nullable is None:
-            self._nullable = _parser.parse(self.pattern, self.flags).getwidth()[0] == 0
-        return self._nullable
+        return self.min_width == 0
+
+    @property
+    def min_width(self) -> int:
+        """Fewest chars a match has: a shorter text needs no search."""
+        if self._min is None:
+            self._min = _width(self.pattern, self.flags)[0]
+        return self._min
 
     # -- engines -----------------------------------------------------------
 
