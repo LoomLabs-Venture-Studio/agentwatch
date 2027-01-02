@@ -151,20 +151,32 @@ Same checks as every other endpoint: token `t`, Host, GET only, CSP, `no-store`,
 | event | data |
 |---|---|
 | `row` (with `id: N`) | Event; the same key replaces the row |
-| `status` | `{"coverage":Coverage,"totals":Totals}`, on change, at most once a second; the first one comes at once |
+| `status` | `{"coverage":Coverage,"totals":Totals}`, on change, at most once a second; the first one comes at once. Also every 15 s when nothing changed: a page that hears no event for 30 s can say that the server hangs |
 | `missed` | `{"count":n}`: the client asked for ids no longer held, or was too slow. The stream ends; load `/api/live` again |
-| `: ping` | every 15 s without anything else |
+| `: ping` | with that 15 s status, for proxies; `EventSource` does not show it |
 
-Totals = `{"changed","read","sent","unexplained","alerts"}` since the hub started, counted per row key (a folded row counts its `count`), whatever rows are still held. `unexplained` = changed rows with match `none`, and `changed` includes them. `alerts` = rows with tone `bad`.
+Totals = `{"changed","read","sent","unexplained","alerts","bytes_sent","bytes_received","by_session":[...]}` since the hub started, counted per row key (a folded row counts its `count`), whatever rows are still held. `unexplained` = changed rows with match `none`, and `changed` includes them. `alerts` = rows with tone `bad`. `bytes_*` sum the traffic rows; null = no size known so far, never 0.
+
+`by_session` has `{"agent","session"}` and the same seven fields for each session, the one with the newest row last. They stay right after rows are dropped, and move when a row gets its session later. The entry with both null is what nobody is named for; one with only `session` null is a desktop app or a shared process. Together they add up to the totals, as long as there are at most 200; beyond that the longest idle ones are left out.
 
 Coverage = `{"complete":bool, "problems":[sentences], "agents":n, "files":FileCollector.coverage(), "traffic":TrafficCollector.coverage(), "logs":[{"agent","project","session","calls","scanned"}], "limits":[sentences]}`. `problems` is why it is not complete; `limits` is what is never seen. `calls` is counted where the log is read, `scanned` where the calls are checked, so a backlog or a failed collector shows.
 
 `location`: every row about a file has its full shown path, or null when not known. `path` stays relative to the project.
 
+| `detail` field | on | value |
+|---|---|---|
+| `old_location` | changed, renamed | full shown path before the move; the key is missing on every other row |
+| `size_before`, `size_after` | changed | bytes; missing when the file was not there or its size was not known |
+| `bytes_sent` | read, sent | always null: no log gives the size of what was handed over. Show "not known" |
+| `bytes_received` | read, sent | the key is never there |
+| `bytes_sent`, `bytes_received` | traffic | payload bytes so far of this agent and endpoint; null where the system gives none (not Linux, no permission) |
+
+`location` is null on traffic rows, on most gap rows, and on read/sent rows whose file the shell works out (`$FILE`), whose folder is not known, or that stand for no file (commits, "3 more files").
+
 Verdict (page), worst first: alert, coverage incomplete, unexplained changes, all matched, nothing yet.
 
 Added while building the hub:
-- **Joining rows to agents.** `/api/agents` rows have `sessions`: the session ids in that agent's log, newest first (discovery's own id when there is no log of its own, else empty). `Event.session` is one of them, character for character. It is null for desktop apps, for one process that serves several sessions, and for changes nobody is named for.
+- **Joining rows to agents.** `/api/agents` rows have `sessions`: the session ids in that agent's log, newest first, at most 50 (empty without a log of its own; use the agent's `session_id` from `/api/ps` then). `Event.session` is one of them, character for character. It is null for desktop apps, for one process that serves several sessions, and for changes nobody is named for.
 - **Before the start.** Calls that had ended before the hub started are checked (they count in `calls` and `scanned`) but give no rows and no totals.
 - **Ids.** They only grow, also when the hub is made again. `started` then differs: drop all rows. An `after` from another hub gets `missed`.
 - **Lifetime.** Nothing runs until a page asks for `/api/live` or `/api/stream`. With no client for 5 minutes the hub stops; the next request makes a new one.

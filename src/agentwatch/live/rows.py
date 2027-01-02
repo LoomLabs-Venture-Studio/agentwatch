@@ -2,8 +2,8 @@
 
 Rows are kept by key and never read from a collector again. Ids only grow, so a
 client is one number: the last id it has. Rows are dropped oldest first when
-there are too many; the totals still count them, and a client that had not
-seen them is told how many.
+there are too many; the totals (overall and per session) still count them, and
+a client that had not seen them is told how many.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import threading
 from collections import OrderedDict, deque
+from typing import Any
 
 from .events import Event
 
@@ -23,13 +24,31 @@ MAX_ROWS = 5_000
 MAX_COUNTED = 25_000
 MAX_DROPPED = 50_000  # ids of dropped rows, to count what a client missed
 
-NOTHING = (0, 0, 0)  # count, unexplained, alerts
+MAX_SESSIONS = 200  # with totals of their own, those with the newest rows
+COUNTED = ("changed", "read", "sent", "unexplained", "alerts", "bytes_sent", "bytes_received")
+_BYTES = {"bytes_sent", "bytes_received"}
 
 
-def _adds(event: Event) -> tuple[int, int, int]:
-    return (event.count if event.kind in ("changed", "read", "sent") else 0,
-            event.count if event.kind == "changed" and event.match == "none" else 0,
-            int(event.tone == "bad"))
+def _adds(event: Event) -> dict[str, int]:
+    """What the row adds to the totals. A size nobody knows is left out."""
+    out = {"alerts": int(event.tone == "bad")}
+    if event.kind in ("changed", "read", "sent"):
+        out[event.kind] = event.count
+    if event.kind == "changed" and event.match == "none":
+        out["unexplained"] = event.count
+    if event.kind == "traffic":  # read and sent rows never have a size
+        out |= {name: event.detail[name] for name in COUNTED
+                if name in _BYTES and event.detail.get(name) is not None}
+    return out
+
+
+def _sum(into: dict[str, int | None], adds: dict[str, int], sign: int) -> None:
+    for name, n in adds.items():
+        into[name] = (into[name] or 0) + sign * n
+
+
+def _nothing() -> dict[str, int | None]:
+    return {name: None if name in _BYTES else 0 for name in COUNTED}
 
 
 class Rows:
@@ -45,8 +64,10 @@ class Rows:
         self._other: OrderedDict[str, tuple[int, bytes]] = OrderedDict()
         self._dropped: deque[int] = deque(maxlen=MAX_DROPPED)
         self._last_dropped = base
-        self._counted: dict[str, OrderedDict[str, tuple[int, int, int]]] = {}
-        self._totals = dict.fromkeys(("changed", "read", "sent", "unexplained", "alerts"), 0)
+        self._counted: dict[str, OrderedDict[str, tuple[tuple, dict[str, int]]]] = {}
+        self._totals = _nothing()
+        # By (agent, session); (None, None) is what nobody is named for.
+        self._sessions: OrderedDict[tuple, dict[str, int | None]] = OrderedDict()
 
     def add(self, event: Event) -> None:
         with self.changed:
@@ -68,24 +89,35 @@ class Rows:
         # not be forgotten because many single files changed meanwhile.
         kind = "folder" if event.key.startswith("folder-") else event.kind
         known = self._counted.setdefault(kind, OrderedDict())
-        was, now = known.pop(event.key, NOTHING), _adds(event)
-        known[event.key] = now
+        who, adds = (event.agent, event.session), _adds(event)
+        before, was = known.pop(event.key, (who, {}))
+        known[event.key] = who, adds
         if len(known) > MAX_COUNTED:
             known.popitem(last=False)
-        if event.kind in self._totals:
-            self._totals[event.kind] += now[0] - was[0]
-        self._totals["unexplained"] += now[1] - was[1]
-        self._totals["alerts"] += now[2] - was[2]
+        _sum(self._totals, was, -1)
+        _sum(self._totals, adds, 1)
+        # A change can get its session later, or lose it.
+        if before in self._sessions:
+            _sum(self._sessions[before], was, -1)
+        _sum(self._sessions.setdefault(who, _nothing()), adds, 1)
+        self._sessions.move_to_end(who)
+        if len(self._sessions) > MAX_SESSIONS:
+            self._sessions.popitem(last=False)
 
-    def totals(self) -> dict[str, int]:
+    def totals(self) -> dict[str, Any]:
         with self.changed:
-            return dict(self._totals)
+            return self._all_totals()
 
-    def snapshot(self) -> tuple[int, list[bytes], dict[str, int], int]:
+    def _all_totals(self) -> dict[str, Any]:
+        return {**self._totals, "by_session": [
+            {"agent": agent, "session": session, **sums}
+            for (agent, session), sums in self._sessions.items()]}
+
+    def snapshot(self) -> tuple[int, list[bytes], dict[str, Any], int]:
         """(last id, the rows held as JSON, oldest first, totals, rows dropped)."""
         with self.changed:
             rows = sorted([*self._files.values(), *self._other.values()])
-            return self.last_id, [data for _, data in rows], dict(self._totals), self.missed
+            return self.last_id, [data for _, data in rows], self._all_totals(), self.missed
 
     def after(self, cursor: int, wait: float = 0.0) -> tuple[list[tuple[int, bytes]], int]:
         """(rows newer than *cursor*, oldest first; rows it can no longer get),

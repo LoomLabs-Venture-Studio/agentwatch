@@ -83,7 +83,7 @@ def serve(handler: BaseHTTPRequestHandler, hub: Hub, after: int) -> None:
 def _send_all(handler: BaseHTTPRequestHandler, hub: Hub, after: int) -> None:
     write = handler.wfile.write
     write(b": ping\n\n")
-    said, status = time.monotonic(), None
+    told, status = time.monotonic(), None
     while not hub.closed:
         rows, lost = hub.rows.after(after, WAIT_S)
         if lost:
@@ -94,14 +94,12 @@ def _send_all(handler: BaseHTTPRequestHandler, hub: Hub, after: int) -> None:
             out.append(b"event: row\nid: %d\ndata: %b\n\n" % (id_, data))
             after = id_
         now = hub.status()
-        if now is not status:
-            out.append(b"event: status\ndata: %b\n\n" % now)
-            status = now
-        if not out and time.monotonic() - said >= PING_S:
-            out.append(b": ping\n\n")
+        late = time.monotonic() - told >= PING_S
+        if now is not status or late:  # a page cannot see a comment, only an event
+            out.append((b": ping\n\n" if late else b"") + b"event: status\ndata: %b\n\n" % now)
+            status, told = now, time.monotonic()
         if out:
             write(b"".join(out))
-            said = time.monotonic()
         elif _hung_up(handler.connection):
             return
 

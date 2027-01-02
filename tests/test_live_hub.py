@@ -186,8 +186,13 @@ def test_totals_equal_what_a_script_did(world):
         until(lambda: page.statuses[-1][1]["totals"] == state["totals"])
         assert page.statuses[-1][1]["totals"] == state["totals"]
         page.close()
-    alerts = state["totals"].pop("alerts")
-    assert (state["totals"], alerts) == (truth, 0)
+    totals = state["totals"]
+    assert {k: totals[k] for k in truth} == truth and totals["alerts"] == 0
+    by = {t["session"]: t for t in totals["by_session"]}
+    assert by.keys() == {SESSION, None}
+    assert {k: v for k, v in by[None].items() if v} == {
+        "changed": truth["unexplained"], "unexplained": truth["unexplained"]}
+    assert all(by[SESSION][k] + by[None][k] == n for k, n in truth.items())
     rows = changed({r["key"]: r for r in state["events"]})
     for r in rows:
         name = r["path"].rsplit("/", 1)[-1]
@@ -464,7 +469,8 @@ def test_the_contract_shape(world):
     assert state.keys() == {"schema", "last_id", "started", "events", "coverage", "totals",
                             "missed"}
     assert state["schema"] == 1 and state["totals"].keys() == {
-        "changed", "read", "sent", "unexplained", "alerts"}
+        "changed", "read", "sent", "unexplained", "alerts", "bytes_sent", "bytes_received",
+        "by_session"}
     assert state["coverage"].keys() == {"complete", "problems", "agents", "files", "traffic",
                                         "logs", "limits"}
     assert page.statuses[0][1].keys() == {"coverage", "totals"}
@@ -482,8 +488,10 @@ def test_status_at_most_once_a_second_and_pings(world, monkeypatch):
         times = [at for at, _ in page.statuses]
         assert len(times) > 2
         assert min(b - a for a, b in zip(times, times[1:])) > 0.9
-        before = page.pings
-        assert until(lambda: page.pings > before + 1, 6)
+        # Nothing changes now: a status comes all the same, as a sign of life.
+        before, n = page.pings, len(page.statuses)
+        assert until(lambda: page.pings > before + 1 and len(page.statuses) > n + 1, 6)
+        assert page.statuses[-1][1] == page.statuses[-2][1]
         page.close()
 
 
