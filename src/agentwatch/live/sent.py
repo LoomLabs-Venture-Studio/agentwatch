@@ -588,10 +588,12 @@ def _sends(shared: _Part, prog: str, args: list, st: sw.SpanStatement, text: str
     for name in filter(None, files):
         placed = (not _computed(whole[name], text) if name in whole
                   else not (_UNRESOLVED | _GLOB) & set(name))
+        if prog == "curl" and set("{[") & set(name):
+            placed = False  # curl expands these itself, quoted or not
         yield replace(shared, word=name, placed=placed)
     # Files whose text is put in the command: curl -d "$(cat f)".
     for r in (text[w.start:w.end] for w in args):
-        if prog in _HTTP and ("$(" in r or "`" in r):
+        if prog in _HTTP and not r.startswith("'") and ("$(" in r or "`" in r):
             inner = r[r.find("$(") + 2:r.rfind(")")] if "$(" in r else r.strip("\"'").strip("`")
             for f, placed in _printed_files(inner):
                 yield replace(shared, word=f, placed=placed)

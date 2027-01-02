@@ -261,6 +261,8 @@ def test_uploads(command, files, host):
     f"curl -H 'From: me@example.net' -u me@example.net:x https://{HOST}/",
     f"echo hi | curl -d @- https://{HOST}/in",
     f"echo scp a.txt {HOST}:/srv",
+    f"curl -H 'X: $(cat a.txt)' https://{HOST}/",  # single quotes: not run
+    f"curl -d @- https://{HOST}/ <<'EOF'\nscp a.txt {HOST}:/srv\nEOF",
     "aws s3 cp s3://bucket/x a.txt",
     "git push --dry-run",
     "git push origin --delete old",
@@ -424,6 +426,11 @@ def test_two_pushes_do_not_share_one_report():
 def test_location_of_a_command_file(command, path, location):
     e = Claude().bash(command).row("read")
     assert (e.path, e.location) == (path, location)
+
+
+def test_a_name_curl_expands_itself_is_not_placed():
+    e = Claude().bash(f"curl -fT '{{a,b}}.txt' https://{HOST}/").row()
+    assert (e.path, e.location) == ("{a,b}.txt", None)
 
 
 def test_without_a_working_directory_only_a_full_path_is_placed():
