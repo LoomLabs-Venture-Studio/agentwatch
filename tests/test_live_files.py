@@ -605,6 +605,7 @@ def test_unfinished_edit_and_a_command_of_another_session(root, live, quick):
     (root / "b.txt").write_text("x")
     row = w.settled("a.txt")
     assert (row.match, row.agent, row.session) == ("command", None, None)
+    assert (row.tone, row.detail["status"]) == ("neutral", "open")  # neither has a result
     assert "2 agent sessions" in row.detail["evidence"] and "command" not in row.detail
     assert w.settled("b.txt").session == "B"  # A's edit has nothing to do with it
     edit.completed_at = datetime.fromtimestamp(
