@@ -581,6 +581,19 @@ src/agentwatch/
                        LIVE views every 5 s, SLOW (stats/report/history reads)
                        every 30 s, skipped while hidden or fresh; in-place swap;
                        stale view on failure; a 403 stops polling (expired link)
+  live/                What agents change, read and send, as it happens
+                       (Sprint 52; stdlib + watchfiles + psutil, nothing on
+                       disk). Collectors: files.py + match.py, traffic.py
+                       (linux_sockets.py: /proc + sock_diag in one pass),
+                       sent.py + logged.py (changes a log names, for files
+                       outside the watched folders). hub.py (Hub) joins them: scout.py finds the
+                       agents, tails.py reads their logs through the
+                       watchers, rows.py holds bounded rows, ids and totals
+                       (also per session). stream.py serves /api/live and
+                       /api/stream (server-sent events); made on the first
+                       request, stopped 5 min after the last client.
+                       Contract: section 9 of docs/superpowers/specs/
+                       2027-01-02-live-file-watch-design.md
   agent_status.py      /api/agents: per running agent last action (tool +
                        target: file base name or an allow-listed program
                        name, else "a command"; never args/results), own

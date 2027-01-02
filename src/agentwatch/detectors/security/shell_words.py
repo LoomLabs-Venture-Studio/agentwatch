@@ -1351,14 +1351,16 @@ class SpanHeredoc:
 
 class SpanStatement:
     """One simple command (a pipeline element): its words (redirections
-    and their targets left out), heredocs and the files it reads with `<`."""
+    and their targets left out), heredocs, the files it reads with `<` and
+    those it writes with `>` (also those of a `( ... ) > file` it ends)."""
 
-    __slots__ = ("words", "heredocs", "inputs")
+    __slots__ = ("words", "heredocs", "inputs", "outputs")
 
     def __init__(self) -> None:
         self.words: list[SpanWord] = []
         self.heredocs: list[SpanHeredoc] = []
         self.inputs: list[SpanWord] = []
+        self.outputs: list[SpanWord] = []
 
     def program(self) -> tuple[int, str] | None:
         """(index, basename) of the program (program_index; `{`, `}`, `(`
@@ -1586,28 +1588,33 @@ def _lex(text: str) -> list[SpanStatement]:
     parts: list[str] = []
     redir = False  # the next word is a redirection's target
     source = False  # ... of a `<`: a file the statement reads
+    sink = False  # ... of a `>`: a file it writes
     pending: list[SpanHeredoc] = []
     budget = [2 * text.count("\n") + 16]  # lines _quoted_cat_heredoc may read
 
     def end_word() -> None:
-        nonlocal word, redir, source
+        nonlocal word, redir, source, sink
         if word is None:
             return
         word.text = "".join(parts)
         parts.clear()
         if source:
             cur.inputs.append(word)
+        elif sink:
+            cur.outputs.append(word)
         elif not redir:
             cur.words.append(word)
-        redir = source = False
+        redir = source = sink = False
         word = None
 
     def end_statement() -> None:
-        nonlocal cur, redir, source
+        nonlocal cur, redir, source, sink
         end_word()
-        redir = source = False
+        redir = source = sink = False
         if cur.words or cur.heredocs:
             out.append(cur)
+        elif out:
+            out[-1].outputs += cur.outputs
         cur = SpanStatement()
 
     def start(i: int) -> SpanWord:
@@ -1664,7 +1671,7 @@ def _lex(text: str) -> list[SpanStatement]:
                 i += 2
             elif text.startswith("&>", i):
                 end_word()
-                redir = True
+                redir = sink = True
                 i += 3 if text.startswith("&>>", i) else 2
             else:
                 end_statement()
@@ -1698,7 +1705,7 @@ def _lex(text: str) -> list[SpanStatement]:
                 cur.heredocs.append(h)
                 pending.append(h)
             elif text.startswith(">>", i):
-                redir = True
+                redir = sink = True
                 i += 2
             elif text.startswith(">&", i) or text.startswith("<&", i):
                 redir = True  # a descriptor copy: its word is not a file
@@ -1706,6 +1713,7 @@ def _lex(text: str) -> list[SpanStatement]:
             else:
                 redir = True
                 source = c == "<" and not text.startswith("<>", i)
+                sink = c == ">"
                 i += 2 if text.startswith(">|", i) or text.startswith("<>", i) else 1
             continue
         if c in "()":

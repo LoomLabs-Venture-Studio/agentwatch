@@ -151,7 +151,9 @@ def test_program_is_a_bare_name_or_a_command(command, want):
 
 def test_concurrent_builds_do_not_raise(log, tmp_path, monkeypatch):
     monkeypatch.setattr(agent_status, "_score",
-                        lambda p, k: {"last": None, "health": None, "cost_usd": None})
+                        lambda p, k: {"last": None, "health": None, "cost_usd": None,
+                                      "tokens": None, "cache_read_tokens": None,
+                                      "sessions": []})
     logs = []
     for i in range(20):
         p = tmp_path / f"{i}.jsonl"
@@ -297,3 +299,50 @@ def test_security_stays_off_the_request_and_follows_a_grown_log(log, monkeypatch
     assert agent_status.wait_security(10)
     assert agent_status.build([_agent(log)])["agents"][0]["security"]["pending"] is False
     assert started[1] > started[0]  # the grown log's actions were scanned
+
+
+def _usage_log(path, session="s", copies=1):
+    """Two API calls with cache use; the first is written *copies* times."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    one = _call(1, "Read", {"file_path": "/w/a.py"}, now)
+    one["message"]["usage"].update(cache_read_input_tokens=4000, cache_creation_input_tokens=300)
+    two = _call(2, "Read", {"file_path": "/w/a.py"}, now)
+    two["message"]["usage"].update(cache_read_input_tokens=4300)
+    lines = [one] * copies + [two] + [_call(i, "Read", {"file_path": "/w/a.py"}, now)
+                                      for i in range(3, 9)]
+    for x in lines:
+        x["sessionId"] = session
+    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_tokens_equal_what_check_reports(tmp_path):
+    from click.testing import CliRunner
+
+    from agentwatch.cli import cli
+    log = _usage_log(tmp_path / "s.jsonl", copies=3)  # a repeated call counts once
+    row = agent_status.build([_agent(log)])["agents"][0]
+    run = CliRunner().invoke(cli, ["check", "--log", str(log), "--json"])
+    waste = json.loads(run.stdout)["waste"]
+    assert waste is not None  # the repeated reads are a finding, so check prints its tokens
+    assert row["tokens"] == waste["session_tokens"] == 8 * 150 + 4000 + 300 + 4300
+    assert row["cache_read_tokens"] == 8300
+
+
+def test_tokens_are_null_when_the_log_has_none(tmp_path):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    call = _call(1, "Read", {"file_path": "/w/a.py"}, now)
+    del call["message"]["usage"]
+    log = tmp_path / "s.jsonl"
+    log.write_text(json.dumps(call) + "\n", encoding="utf-8")
+    for agent in (_agent(log), _agent(None, 2)):
+        row = agent_status.build([agent])["agents"][0]
+        assert row["tokens"] is None and row["cache_read_tokens"] is None  # never 0
+
+
+def test_sessions_are_the_ids_live_events_carry(tmp_path):
+    """Discovery's own session id can be missing; the log's is what the live
+    collector puts on an event."""
+    log = _usage_log(tmp_path / "s.jsonl", session="7f3a91")
+    assert agent_status.build([_agent(log)])["agents"][0]["sessions"] == ["7f3a91"]
+    assert agent_status.build([_agent(None)])["agents"][0]["sessions"] == []

@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from agentwatch import cli
@@ -32,6 +32,9 @@ from agentwatch.report import build
 from agentwatch.subagents import build as subagents_build
 from agentwatch.subagents import session_of
 from agentwatch.themes import SECURITY_TIER_EXIT_CODES, THEMES
+
+if TYPE_CHECKING:
+    from agentwatch.live.stream import Live
 
 _STR_LIMIT = 2000
 # audit and history sync each read every log: one at a time, a second request
@@ -179,10 +182,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _not_allowed(self) -> None:
         self._send(405, b"method not allowed\n", "text/plain", Allow="GET")
 
-    def _send(self, code: int, body: bytes, ctype: str, **headers: str) -> None:
+    def _send(self, code: int, body: bytes | None, ctype: str, **headers: str) -> None:
+        """*body* None: only the headers, the caller writes what follows."""
         self.send_response(code)
         self.send_header("Content-Type", f"{ctype}; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        if body is not None:
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -190,7 +195,34 @@ class _Handler(BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if body is not None:
+            self.wfile.write(body)
+
+    def _live(self, live: Live, stream: bool, query: dict[str, list[str]]) -> None:
+        """/api/live and /api/stream (live/hub.py). Every string in them was
+        redacted when its row or the coverage was made."""
+        from agentwatch.live.stream import cursor, serve
+
+        try:
+            hub = live.hub()
+            if hub is None:
+                raise RuntimeError("agentwatch is stopping")
+            body = b"" if stream else hub.live()
+        except Exception as e:  # never leak a traceback to the page
+            error = {"error": f"live data is not available ({type(e).__name__})"}
+            self._send(503, json.dumps(error).encode(), "application/json")
+            return
+        if not stream:
+            self._send(200, body, "application/json")
+            return
+        with hub.client(self.connection) as fits:
+            if not fits:
+                self._send(503, b'{"error": "too many live pages are open"}',
+                           "application/json")
+                return
+            self._send(200, None, "text/event-stream")
+            serve(self, hub, cursor(self.headers.get("Last-Event-ID"),
+                                    query.get("after", [""])[0]))
 
     def do_GET(self) -> None:  # noqa: N802 (http.server naming)
         url = urlsplit(self.path)
@@ -203,6 +235,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/":
             self._send(200, PAGE.encode(), "text/html")
+            return
+        if url.path in ("/api/live", "/api/stream") and self.server.live is not None:
+            self._live(self.server.live, url.path == "/api/stream", query)
             return
         fn = API.get(url.path.removeprefix("/api/")) if url.path.startswith("/api/") else None
         if fn is None:
@@ -228,12 +263,21 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     token: str
+    live: Live | None = None  # watches nothing until a page asks for it
+
+    def server_close(self) -> None:
+        if self.live is not None:
+            self.live.stop()
+        super().server_close()
 
 
 def make_server(port: int = 0) -> _Server:
     """Bind 127.0.0.1:<port> (0 = a free port) with a fresh token."""
     server = _Server(("127.0.0.1", port), _Handler)
     server.token = secrets.token_urlsafe(24)
+    from agentwatch.live.stream import Live
+
+    server.live = Live()
     return server
 
 

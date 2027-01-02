@@ -138,3 +138,64 @@ Event fields (schema 1, fields only added):
 | `detail` | flat dict of short strings/ints: `tool`, `command`, `range`, `size_before`, `size_after`, `old_location` (full path before a rename, on the row of the new name), `host`, `bytes_sent`, `evidence`, ... A null value means unknown (e.g. bytes on macOS) and is kept; a key that does not apply is left out |
 
 Rules: every string goes through `secret_scanner.one_line`. File contents are never opened or stored by the collectors. `agent` stays null while `match` is `none`. Guard and ledger calls run on the hub's one worker thread. Collector threads never die on an exception: they emit a `gap`.
+
+## 9. Stream contract (hub to page)
+Same checks as every other endpoint: token `t`, Host, GET only, CSP, `no-store`, redaction. Nothing is written to disk.
+
+`GET /api/live` -> JSON
+`{"schema":1, "last_id":N, "started":ISO, "events":[Event...], "coverage":Coverage, "totals":Totals, "missed":N}`
+`events` = the current version of each row still held (one per key), oldest first.
+
+`GET /api/stream?after=N` -> `text/event-stream` (header `Last-Event-ID` wins over `after`)
+
+| event | data |
+|---|---|
+| `row` (with `id: N`) | Event; the same key replaces the row |
+| `status` | `{"coverage":Coverage,"totals":Totals}`, on change, at most once a second; the first one comes at once. Also every 15 s when nothing changed: a page that hears no event for 30 s can say that the server hangs |
+| `missed` | `{"count":n}`: the client asked for ids no longer held, or was too slow. The stream ends; load `/api/live` again |
+| `: ping` | with that 15 s status, for proxies; `EventSource` does not show it |
+
+Totals = `{"changed","read","sent","unexplained","alerts","bytes_sent","bytes_received","by_session":[...]}` since the hub started, counted per row key (a folded row counts its `count`), whatever rows are still held. `unexplained` = changed rows with match `none`, and `changed` includes them. `alerts` = rows with tone `bad`. `bytes_*` sum the traffic rows; null = no size known so far, never 0.
+
+`by_session` has `{"agent","session"}` and the same seven fields for each session, the one with the newest row last. They stay right after rows are dropped, and move when a row gets its session later. The entry with both null is what nobody is named for; one with only `session` null is a desktop app or a shared process. Together they add up to the totals, as long as there are at most 200; beyond that the longest idle ones are left out.
+
+Coverage = `{"complete":bool, "problems":[sentences], "agents":n, "files":FileCollector.coverage(), "traffic":TrafficCollector.coverage(), "logs":[{"agent","project","session","calls","scanned"}], "limits":[sentences]}`. `problems` is why it is not complete; `limits` is what is never seen. `calls` is counted where the log is read, `scanned` where the calls are checked, so a backlog or a failed collector shows.
+
+`location`: every row about a file has its full shown path, or null when not known. `path` stays relative to the project.
+
+| `detail` field | on | value |
+|---|---|---|
+| `old_location` | changed: `renamed`, or a move known from the log | full shown path before the move; the key is missing on every other row |
+| `size_before`, `size_after` | changed | bytes; missing when there was no file, `size_before` null when its size was not known |
+| `bytes_sent` | read, sent | always null: no log gives the size of what was handed over. Show "not known" |
+| `bytes_received` | read, sent | the key is never there |
+| `bytes_sent`, `bytes_received` | traffic | payload bytes so far of this agent and endpoint; null where the system gives none (not Linux, no permission) |
+
+**Outside the project folder.** Every `changed` row has `outside_project`:
+
+| value | meaning |
+|---|---|
+| true / false | the file is outside / inside the project folder of the session that made the change. With no session named: true only if it is in no running session's project |
+| null | that folder is not known; also on every row that is no change |
+
+- The project folder is the one the session's log records, else the process's working folder. Links and `..` are followed on both sides, and `/work/app2` is not in `/work/app`. `coverage.projects` lists them: `[{"agent","session","folder"}]`, home as `~`, `folder` null when not known.
+- `tone` is `warn` for a change outside that would be `ok`. Unexplained single files are `warn` or `bad` anywhere; a summed noise folder (caches, an agent's own logs) that nobody is named for stays `neutral` outside too. Temporary folders (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`) are outside too, without the warning.
+- **`match: "log"` on a `changed` row: known from the agent's log only, not seen on disk.** Its `ts` is the log's time, it has no sizes, `detail.evidence` says so, and a folder's `path` ends in `/`. These rows exist only for files in no watched folder: a file tool's own file, and what a command names (`rm`, `mv`, `cp`, `install`, `ln`, `rsync`, `scp`, `tee`, `touch`, `truncate`, `chmod`, `chown`, `shred`, `dd`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `git rm`, `>` and `>>`, and the Windows forms).
+- A call that failed or still runs gives no such row. Where a command line succeeded but the log does not prove that this part of it did (`a; b`), the file on disk must fit, and the evidence says it.
+- `op` is `edited` when the log does not say whether the file is new; `detail.note` says that too.
+- Such a file is then looked at once a second (the 200 newest, `coverage.files.outside`; not in temporary folders), so later changes of it are ordinary rows with sizes and a match. A change seen on disk and in the log is one row.
+
+`location` is null on traffic rows, on most gap rows, and on read/sent rows whose file the shell works out (`$FILE`), whose folder is not known, or that stand for no file (commits, "3 more files").
+
+Verdict (page), worst first: alert, coverage incomplete, unexplained changes, all matched, nothing yet.
+
+Added while building the hub:
+- **Joining rows to agents.** `/api/agents` rows have `sessions`: the session ids in that agent's log, newest first, at most 50 (empty without a log of its own; use the agent's `session_id` from `/api/ps` then). `Event.session` is one of them, character for character. It is null for desktop apps, for one process that serves several sessions, and for changes nobody is named for.
+- **Before the start.** Calls that had ended before the hub started are checked (they count in `calls` and `scanned`) but give no rows and no totals.
+- **Ids.** They only grow, also when the hub is made again. `started` then differs: drop all rows. An `after` from another hub gets `missed`.
+- **Lifetime.** Nothing runs until a page asks for `/api/live` or `/api/stream`. With no client for 5 minutes the hub stops; the next request makes a new one.
+- **Errors.** 503 with `{"error": text}`: no live data, or more than 16 streams are open.
+- **Broken part.** A collector that fails is named in `problems`, its part of the coverage keeps its shape with zeros, and a `gap` row (`hub:gap:<part>`) says so; the row turns `neutral` when it works again.
+- **Held rows.** 5,000 changed/read rows and 5,000 others. `missed` in `/api/live` = rows dropped so far.
+
+Cost measured 2027-01-02 on this machine: see the pull request.

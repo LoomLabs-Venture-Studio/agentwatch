@@ -366,6 +366,9 @@ def test_git_hooks_and_agent_config_get_their_own_row(root, live, quick):
     (".cursor/mcp.json", None, True),
     (".claude/todos/1.json", ".claude/todos", False),
     (".claude/.claude.json", ".claude/.claude.json", False),
+    (".claude/.claude.json.lock", ".claude/.claude.json", False),
+    (".claude/.claude.json.tmp.12.ab34", ".claude/.claude.json", False),
+    (".claude.json.lock", None, False),
 ])
 def test_classify(tmp_path, path, bucket, sensitive):
     root = str(tmp_path)
@@ -871,7 +874,8 @@ def test_event_shape():
               detail={"n": 3, "unknown": None, "long": "x" * 999})
     data = e.to_dict()
     assert list(data) == ["id", "key", "ts", "kind", "op", "path", "project", "agent", "session",
-                          "match", "tone", "count", "detail", "location"]
+                          "match", "tone", "count", "detail", "location",
+                          "outside_project"]
     assert data["location"] is None
     assert "\x1b" not in data["path"] and "\n" not in data["path"]
     assert data["detail"]["n"] == 3

@@ -8,6 +8,9 @@ background thread fed the same parsed actions, so a cold call costs what a
 health scan does: until it lands the row has the last verdict (or none) with
 `pending: true`. Both are cached per (log path, size, mtime_ns), so a 5 s
 poll re-parses only logs that changed.
+Tokens are the billed tokens `check` and `history` report for the log; null,
+never 0, when it holds no counts. `sessions` are the ids in the log itself,
+the ones live events carry.
 A call's target is a file's base name, or only the program a command runs
 (never its arguments); results and error text are never read here. Agents with
 no readable log still get a row, with the log-derived fields null.
@@ -39,6 +42,7 @@ from agentwatch.parser.models import ActionBuffer, is_tool_call
 SCHEMA = 1
 ACTIVE_S = 120  # written to in the last 2 minutes = active
 TARGET_LIMIT = 40
+SESSIONS_MAX = 50  # newest session ids kept per log
 # Agents whose sessions live in one database, not in a log file per session.
 NO_SESSION_LOG = {"cursor", "opencode", "kilo-code"}
 # log -> ((size, mtime_ns), scored fields); pruned to the logs still running.
@@ -167,7 +171,8 @@ def _security_row(log: Path, key: tuple[int, int]) -> dict[str, Any] | None:
 
 
 def _score(log: Path, key: tuple[int, int]) -> dict[str, Any]:
-    out: dict[str, Any] = {"last": None, "health": None, "cost_usd": None}
+    out: dict[str, Any] = {"last": None, "health": None, "cost_usd": None,
+                           "tokens": None, "cache_read_tokens": None, "sessions": []}
     buffer = ActionBuffer()
     actions: list = []
     try:
@@ -181,6 +186,11 @@ def _score(log: Path, key: tuple[int, int]) -> dict[str, Any]:
     with _LOCK:
         _JOBS[log] = (key, actions)  # replaces an older queued copy of this log
     out["cost_usd"] = calculate_efficiency(warnings, buffer).cost_total
+    if buffer.stats.billed_tokens:
+        out["tokens"] = buffer.stats.billed_tokens
+        out["cache_read_tokens"] = buffer.stats.total_cache_read
+    newest = dict.fromkeys(a.session_id for a in reversed(actions) if a.session_id)
+    out["sessions"] = list(newest)[:SESSIONS_MAX]
     call = next((a for a in reversed(buffer.actions) if is_tool_call(a)), None)
     if call is not None:
         out["last"] = {"tool": one_line(call.tool_name, TARGET_LIMIT), "target": _target(call),
@@ -213,7 +223,7 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
         row: dict[str, Any] = {
             "pid": a.pid, "agent_type": a.agent_type, "project": json_project(a),
             "last_action": None, "health": None, "security": None, "cost_usd": None,
-            "active": None,
+            "tokens": None, "cache_read_tokens": None, "sessions": [], "active": None,
             "log_expected": a.agent_type not in NO_SESSION_LOG,
         }
         try:
@@ -225,7 +235,8 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
             s = _scored(a.log_file, (st.st_size, st.st_mtime_ns))
             last = s["last"]
             row.update(
-                health=s["health"], cost_usd=s["cost_usd"],
+                health=s["health"], cost_usd=s["cost_usd"], tokens=s["tokens"],
+                cache_read_tokens=s["cache_read_tokens"], sessions=s["sessions"],
                 security=_security_row(a.log_file, (st.st_size, st.st_mtime_ns))
                 if s["health"] is not None else None,
                 active=now - st.st_mtime < ACTIVE_S,

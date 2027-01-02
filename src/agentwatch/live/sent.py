@@ -12,6 +12,9 @@ and a command line whose exit status is the sender's (`git push | tail` is
 not), or git's own report of the refs it updated. Anything else is
 `attempted`, and detail.status says why: failed, running or unclear.
 
+The same walk over a command finds the files it changes (logged.py); those go
+to *on_change*, not into rows of this module.
+
 Runs on the hub's one worker thread: no threads and no locks here.
 
 Limits: a program that reads or sends files by itself (`python up.py`, sftp,
@@ -38,6 +41,7 @@ from agentwatch.detectors.security import shell_words as sw
 from agentwatch.detectors.security.secret_scanner import one_line
 from agentwatch.parser.security_patterns import is_sensitive_path
 
+from . import logged
 from .events import Event, iso, show_location, show_path
 from .match import _epoch, shown_command
 
@@ -84,10 +88,20 @@ class _Part:
 
 
 @dataclass
+class _Changed:
+    """One file a command changes."""
+
+    target: logged.Target
+    base: str | None
+    own_exit: bool
+
+
+@dataclass
 class _Line:
     parts: list[_Part] = field(default_factory=list)
     readable: bool = True  # False: some of it could not be read
     bodies: set[str] = field(default_factory=set)  # `$(...)` scripts already read
+    changed: list[_Changed] = field(default_factory=list)
 
 
 # `2>&1`, `2>/dev/null`, `2> err.txt`: stderr only, stdout still goes on.
@@ -185,6 +199,13 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
         if joint == "and" and chain is not None:  # the next one runs if this succeeds
             sure = _program_of(st) in ledger._CD | (sw.READERS - _GREPS)
             chain = (*chain, *words[1:]) if sure and len(chain) + len(words) < 64 else None
+        mine = own and not defines and proves[i]
+        for w in st.outputs:
+            # After the `)` of a group: where the group started, not its `cd`.
+            late = ")" in command[st.words[-1].end:w.start]
+            if w.text and not w.text.startswith("/dev/") and not _computed(w, command):
+                line.changed.append(_Changed(logged.Target(w.text, note=logged.MAYBE_NEW),
+                                             None if moved and late else base, mine))
         found = st.program()
         if found is not None:
             k, prog = found
@@ -193,7 +214,6 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
                                 if (p := sw._program(w.text)) in ("scp", "rsync", "ssh")), found)
             args = st.words[k + 1:]
             step = (*at, i)
-            mine = own and not defines and proves[i]
             visible = shown and not defines and i > hidden and passes[i]
             if prog in ledger._CD:
                 target = [w for w in args if not w.text.startswith("-")]
@@ -218,6 +238,8 @@ def _walk(command: str, line: _Line, at: tuple[int, ...], base: str | None, show
                                          _narrowed(statements, gaps, i))
                 line.parts += _sends(shared, prog, args, st, command,
                                      before)
+                line.changed += [_Changed(t, base, mine) for t in logged.targets(
+                    prog, args, lambda w: _computed(w, command))]
         if moved and ")" in gaps[i]:
             base = None  # a cd in a subshell ends with it
     if len(at) < MAX_DEPTH and ("$(" in command or "`" in command or "<(" in command):
@@ -926,6 +948,9 @@ class SentCollector:
                  clock: Callable[[], float] = time.time) -> None:
         self._emit_event = emit
         self.clock = clock
+        # Called with (agent, action, [logged.Change], the log says it succeeded)
+        # for each call that changed files, as far as its log shows.
+        self.on_change: Callable[..., None] | None = None
         self._rows: OrderedDict[str, int] = OrderedDict()  # key -> what it last said
         self._calls: OrderedDict[str, bool] = OrderedDict()  # key -> read in full
         self._cwds: OrderedDict[tuple, str] = OrderedDict()
@@ -948,8 +973,7 @@ class SentCollector:
                 _keep(self._cwds, who, self._cwds.get(who, here), MAX_SESSIONS)
             if not is_tool_call(a):
                 continue
-            call = _key(agent, a.session_id, _call_id(agent, a) or (
-                str(a.timestamp), a.tool_name, a.file_path, a.command))
+            call = call_key(agent, a)
             try:
                 complete = self._scan(agent, a, call)
             except Exception as exc:  # one odd call must not stop the feed
@@ -1008,6 +1032,7 @@ class SentCollector:
 
         shell = a.tool_type is ToolType.BASH and bool(a.command)
         if not shell and a.tool_type is not ToolType.READ:
+            self._tell(agent, a, [], None)
             return True
         args = _arguments(agent, a)
         base = self._directory(agent, a, args)
@@ -1019,6 +1044,7 @@ class SentCollector:
                               base, status, True)
             return True
         line = read_line(str(a.command))
+        self._tell(agent, a, line.changed, base)
         text = _result(a)
         pushes = sum(p.kind == "commits" for p in line.parts)
         lost = [x for x in text[:_EDGE].splitlines() if any(n in x for n in _NOT_READ)][:20]
@@ -1042,6 +1068,22 @@ class SentCollector:
                              what=f"{n - MAX_FILES} more files", extra=n - MAX_FILES)
                 self._row(agent, a, call, rest, base, status, False)
         return line.readable
+
+    def _tell(self, agent: str, a: Action, changed: list[_Changed], base: str | None) -> None:
+        """Hand the files of a call that did not fail and has ended to on_change."""
+        status = _outcome(agent, a)
+        if self.on_change is None or status not in (SUCCEEDED, UNCLEAR) or (
+                a.command and not changed and not a.is_file_edit):
+            return
+        out = []
+        for c in changed:
+            at = base if c.base == "." else _absolute(c.base, base, False) if c.base else None
+            path = _absolute(c.target.word, at, False)
+            if path:
+                sources = (_absolute(s, at, False) for s in c.target.sources)
+                out.append(logged.Change(c.target, path, tuple(filter(None, sources)), c.own_exit))
+        if out or not changed:
+            self.on_change(agent, a, out, status == SUCCEEDED)
 
     def _row(self, agent: str, a: Action, call: str, part: _Part, base: str | None,
              status: str, only_push: bool) -> None:
@@ -1140,6 +1182,12 @@ def _slashes(path: str) -> str:
 def _key(*parts: Any) -> str:
     """A short id that redaction leaves alone."""
     return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()[:20]
+
+
+def call_key(agent: str, a: Action) -> str:
+    """One id per logged call, the same when its Action is delivered again."""
+    return _key(agent, a.session_id, _call_id(agent, a) or (
+        str(a.timestamp), a.tool_name, a.file_path, a.command))
 
 
 def _keep(store: OrderedDict, key: Any, value: Any, limit: int) -> None:

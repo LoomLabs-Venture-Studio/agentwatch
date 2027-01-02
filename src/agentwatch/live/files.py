@@ -8,6 +8,10 @@ and makes every ``emit`` call, so updates of a row stay in order.
 
 Files are never opened: only ``scandir``, ``lstat`` and ``readlink``.
 
+Outside the watched folders a change is known only if an agent's log shows it
+(on_logged(), logged.py). It gets a row with match "log", and the file is then
+looked at once a second, so later changes of it are seen.
+
 watchfiles hides two failures (checked 2027-01-02 with 1.3.0 on Linux): an
 inotify queue overflow (27,854 of 80,000 touched files were reported, no error)
 and hitting the watch limit on folders made after the start. So each folder is
@@ -36,6 +40,7 @@ from watchfiles import Change, watch
 
 from agentwatch._regex import compile_linear
 
+from . import logged
 from . import match as m
 from .events import Event, iso, show_location, show_path, under
 
@@ -70,6 +75,8 @@ MAX_CALLS = 5_000
 MAX_SLICES = 200  # per noise folder; older ones only keep their verdict
 MAX_FOLDERS = 2_000  # noise folder rows
 MAX_WALK = 50_000  # files counted in one new noise folder
+MAX_OUTSIDE = 200  # files outside the watched folders that are looked at
+OUTSIDE_S = 1.0  # ... this often
 
 BURST = 500  # changes in one batch after which the folder is listed again
 RELIST_S = 60.0
@@ -152,6 +159,15 @@ def _tilde(text: object) -> str:
     return str(text).replace(home, "~") if len(home) > 1 else str(text)
 
 
+def temp_dirs() -> tuple[str, ...]:
+    """Folders for temporary files, links followed. tempfile.gettempdir() is not
+    asked: it writes a file to find out."""
+    named = [os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")]
+    fixed = ["/tmp", "/var/tmp", "/dev/shm", "/var/folders"] if os.name == "posix" else []
+    real = (os.path.realpath(d) for d in [*named, *fixed] if d and os.path.isabs(d))
+    return tuple(dict.fromkeys(d for d in real if not too_broad(d)))
+
+
 def too_broad(path: str) -> str | None:
     """Why *path* must not be watched with everything below it, else None."""
     home = os.path.realpath(os.path.expanduser("~"))
@@ -198,8 +214,11 @@ def classify(path: str, root: str) -> tuple[str | None, bool]:
         if i == git:
             return upto(i + 1 if low[i + 1] in _GIT_STORE else i), False
         above = parts[i - 1] if i else os.path.basename(root)
-        if part in _CLAUDE_STATE and above.startswith(".claude"):
-            return upto(i), False
+        if above.startswith(".claude"):
+            if part in _CLAUDE_STATE:
+                return upto(i), False
+            if part.startswith((".claude.json.lock", ".claude.json.tmp.")):  # how it is saved
+                return os.path.join(root, *parts[:i], ".claude.json"), False
     return None, False
 
 
@@ -781,11 +800,14 @@ class _Row:
     due: float
     note: str | None = None
     old_path: str | None = None  # where the file was before a rename
+    logged: logged.Logged | None = None  # known from a log, not seen on disk
     verdict: m.Verdict = m.PENDING
     emitted: float = float("-inf")
 
     @property
     def op(self) -> str:
+        if self.logged is not None:
+            return self.logged.op
         if self.after is None:
             return "deleted"
         return "created" if self.before is None else "edited"
@@ -844,6 +866,10 @@ class FileCollector:
         self._events_missed = 0
         self._failures = 0  # exceptions from *emit*
         self._own = _own_files()
+        self._temp = temp_dirs()
+        # ({(agent, session): project folder or None}, those of running sessions);
+        # None: nobody told us. Replaced as a whole.
+        self._projects: tuple[dict, list] | None = None
         # Worker thread only:
         self._seq = itertools.count(1)
         # OrderedDict: taking the oldest out of a big plain dict is slow.
@@ -861,6 +887,9 @@ class FileCollector:
         # it is gone from and the row where it turned up, in either order.
         self._left: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
         self._arrived: OrderedDict[tuple, tuple[_Row, float]] = OrderedDict()
+        self._outside: OrderedDict[str, Sig | None] = OrderedDict()
+        self._outside_at = float("-inf")
+        self._logged_keys: OrderedDict[tuple, None] = OrderedDict()
         self._cut_short = 0  # rows pushed out while still waiting for a match
         self._cut_shown = (0, float("-inf"))
         self._pick(roots)
@@ -916,6 +945,26 @@ class FileCollector:
         if calls:
             self._put(("calls", calls), self._stop)
 
+    def on_logged(self, agent: str, action: Action, changes: list[logged.Change],
+                  sure: bool) -> None:
+        """A call that ended and, as far as its log shows, changed files: those
+        in *changes* (a command's) or its own (a file tool's). *sure*: the log
+        says it succeeded. Only files outside the watched folders get a row."""
+        with self._lock:
+            calls = m.to_calls(agent, [action], self.clock(), self._started_at, self._cwds)
+        found = logged.resolve(calls[0], action, changes, sure) if calls else []
+        if found:
+            self._put(("logged", calls[0], found), self._stop)
+
+    def set_projects(self, projects: dict[tuple[str, str | None], str | None],
+                     running: Iterable[str | None]) -> None:
+        """Each session's project folder, and those of the sessions that run
+        now. None: a folder that is not known."""
+        def real(folder: str | None) -> str | None:
+            return os.path.realpath(folder) if folder else None
+        self._projects = ({who: real(f) for who, f in projects.items()},
+                          list(dict.fromkeys(map(real, running))))
+
     def coverage(self) -> dict[str, Any]:
         """What is and is not watched, JSON-ready."""
         with self._lock:
@@ -938,6 +987,8 @@ class FileCollector:
         out["missed"] = missed
         # Writes to agent logs and agentwatch's own state, left out on purpose.
         out["ignored"] = sum(t.ignored for t in trees.values())
+        # Files outside those folders, known from a log, looked at since.
+        out["outside"] = len(self._outside)
         return out
 
     # --- roots ------------------------------------------------------------
@@ -1089,8 +1140,91 @@ class FileCollector:
             else:
                 self._add(c, now, calls)
 
+    # --- outside the watched folders ----------------------------------------
+
+    def _watched(self, path: str) -> bool:
+        with self._lock:
+            return any(under(path, r) and t.state != "unwatched" for r, t in self._trees.items())
+
+    def _on_logged(self, call: m.Call, changes: list[logged.Logged]) -> None:
+        now = self.clock()
+        for c in changes:
+            key = (call.key, c.path, c.op == "deleted")
+            if key in self._logged_keys or self._watched(c.path) or _is_own_file(
+                    c.path, self._own):
+                continue
+            self._logged_keys[key] = None
+            if len(self._logged_keys) > MAX_ROWS:
+                self._logged_keys.popitem(last=False)
+            # The call now names this path, so that it explains a change of it
+            # that is seen on disk.
+            call = self._calls.get(call.key, call)
+            path = m.norm(c.path)
+            field_ = "deletes" if c.op == "deleted" else "paths"
+            call = replace(call, **{field_: getattr(call, field_) | {path}})
+            self._calls[call.key] = call
+            seen = [r for r in self._by_path.get(path, ()) if r.logged is None
+                    and call.covers(r.first, r.last)]
+            self._follow(c)
+            if seen:
+                for row in seen:
+                    self._settle(row, self._explain(row, [call]), now)
+                continue
+            row = _Row(f"file-{next(self._seq)}", c.path, "", classify(
+                c.path, os.path.dirname(c.path))[1], call.start, call.last, None, None, now,
+                c.note, c.old, c, m.Verdict("log", call.agent, call.session, call.tool,
+                                            call.command, c.evidence))
+            self._make_room(now)
+            self._rows[row.key] = row
+            self._by_path.setdefault(path, []).append(row)
+            self._show(row, now)
+
+    def _follow(self, c: logged.Logged) -> None:
+        """Look at this file from now on."""
+        if c.folder or self._is_temp(c.path):
+            return  # many files, or short-lived ones
+        if not self._outside:
+            self._outside_at = self.clock()
+        self._outside[c.path] = _sig(c.path)[0]
+        self._outside.move_to_end(c.path)
+        if len(self._outside) > MAX_OUTSIDE:
+            self._outside.popitem(last=False)
+
+    def _look_outside(self, now: float) -> None:
+        since, self._outside_at = self._outside_at, now
+        for path, before in list(self._outside.items()):
+            if self._watched(path):
+                del self._outside[path]
+                continue
+            sig, is_dir = _sig(path)
+            if sig == before or is_dir:
+                continue
+            self._outside[path] = sig
+            exact = sig is not None and since - 0.2 <= sig.ctime / 1e9 <= now
+            first = sig.ctime / 1e9 if exact else since
+            self._add(_Change(path, before, sig, first, first if exact else now), now,
+                      self._near(first, now))
+
+    def _is_temp(self, path: str) -> bool:
+        return any(under(path, d) for d in self._temp)
+
+    def _outside_project(self, path: str, v: m.Verdict) -> bool | None:
+        """Is *path* outside the project of the session that changed it? With
+        no session named: is it in no running session's project?"""
+        if self._projects is None:
+            return None
+        known, running = self._projects
+        if v.agent is not None:
+            folder = known.get((v.agent, v.session))
+            return None if folder is None else not under(path, folder)
+        if any(f is not None and under(path, f) for f in running):
+            return False
+        return None if None in running else True
+
     def _tick(self) -> None:
         now = self.clock()
+        if self._outside and now - self._outside_at >= OUTSIDE_S:
+            self._look_outside(now)
         for path, (c, due) in list(self._held.items()):
             if c.after is None and self._renamed_onto(c):
                 del self._held[path]
@@ -1142,7 +1276,8 @@ class FileCollector:
         explained by the same call."""
         rows = self._by_path.get(m.norm(c.path))
         row = rows[-1] if rows else None
-        if row is None or c.last - row.last > MERGE_S or row.verdict.match == "none":
+        if (row is None or row.logged is not None or c.last - row.last > MERGE_S
+                or row.verdict.match == "none"):
             return None
         if row.verdict.match == "pending":
             return row
@@ -1157,8 +1292,9 @@ class FileCollector:
             row.after = c.after
             row.note = c.note if row.note == c.note else None
         else:
-            root = self._root_of(c.path)
-            row = _Row(f"file-{next(self._seq)}", c.path, root, classify(c.path, root)[1],
+            root = self._root_or_none(c.path) or ""
+            row = _Row(f"file-{next(self._seq)}", c.path, root,
+                       classify(c.path, root or os.path.dirname(c.path))[1],
                        c.first, c.last, c.before, c.after, now + GRACE_S, c.note)
             self._make_room(now)
             self._rows[row.key] = row
@@ -1237,6 +1373,9 @@ class FileCollector:
             tone = "bad" if row.sensitive else "warn"
         else:
             tone = "warn" if row.sensitive else "ok"
+        outside = self._outside_project(row.path, v)
+        if outside and tone == "ok" and not self._is_temp(row.path):
+            tone = "warn"
         evidence = v.evidence or (
             "no logged call explains this change" if v.match == "none" else None)
         detail: dict[str, Any] = {
@@ -1246,13 +1385,20 @@ class FileCollector:
             detail["size_before"] = None if row.before == UNKNOWN else row.before.size
         if row.after is not None:
             detail["size_after"] = row.after.size
-            if row.old_path is not None:
-                detail["old_location"] = show_location(row.old_path)
+        if row.old_path is not None and row.op != "deleted":
+            detail["old_location"] = show_location(row.old_path)
+        # In no watched folder: shown as its session's, by its full path.
+        root = row.root or self._project_of(v)
+        end = "/" if row.logged is not None and row.logged.folder else ""
         self._emit(Event(
-            key=row.key, ts=iso(row.last), kind="changed", op=row.op,
-            path=show_path(row.path, row.root), location=show_location(row.path),
-            project=os.path.basename(row.root), agent=v.agent, session=v.session,
+            key=row.key, ts=iso(row.logged.ts if row.logged else row.last), kind="changed",
+            op=row.op, path=show_path(row.path, root) + end,
+            location=show_location(row.path) + end, outside_project=outside,
+            project=os.path.basename(root) if root else None, agent=v.agent, session=v.session,
             match=v.match, tone=tone, detail=detail))
+
+    def _project_of(self, v: m.Verdict) -> str | None:
+        return self._projects[0].get((v.agent, v.session)) if self._projects else None
 
     # --- noise rows ---------------------------------------------------------
 
@@ -1263,7 +1409,7 @@ class FileCollector:
                 del self._folders[next(iter(self._folders))]
             folder = self._folders[c.noise] = _Folder(
                 f"folder-{next(self._seq)}", c.noise, self._root_of(c.noise),
-                is_file=c.path == c.noise and os.path.isfile(c.path))
+                is_file=os.path.isfile(c.noise))
         part = folder.slices[-1] if folder.slices else None
         if part is None or part.verdict.match != "pending" or not (
                 c.last - part.first <= SLICE_S):
@@ -1327,12 +1473,16 @@ class FileCollector:
                 "more than one agent session could have made these changes"
         folder.shown = True
         folder.emitted = now
+        outside = self._outside_project(folder.path, verdict)
+        tone = "ok" if verdict.match in ("tool", "command") else "neutral"
+        if outside and tone == "ok" and not self._is_temp(folder.path):
+            tone = "warn"
         self._emit(Event(
             key=folder.key, ts=iso(folder.last), kind="changed", op="edited",
             path=show_path(folder.path, folder.root) + ("" if folder.is_file else "/"),
             location=show_location(folder.path) + ("" if folder.is_file else "/"),
             project=os.path.basename(folder.root), agent=verdict.agent, session=verdict.session,
-            match=verdict.match, tone="ok" if verdict.match in ("tool", "command") else "neutral",
+            match=verdict.match, tone=tone, outside_project=outside,
             count=folder.count, detail={"evidence": evidence} if evidence else {}))
 
     # --- calls ---------------------------------------------------------------
@@ -1352,6 +1502,9 @@ class FileCollector:
             for c in (old, call):
                 if c is not None:
                     since, until = min(since, c.start), max(until, c.last)
+            if old is not None:  # files on_logged() found
+                call = replace(call, paths=call.paths | old.paths,
+                               deletes=call.deletes | old.deletes)
             if old is not None and old.end is not None and (
                     call.end is not None and old.end <= call.end):
                 # Logs without an end time get the time of delivery, and that
@@ -1362,7 +1515,8 @@ class FileCollector:
             del self._calls[next(iter(self._calls))]
         since -= m.LEAD_S
         near = self._near(since, until)
-        rows = [r for r in self._rows.values() if r.last >= since and r.first <= until]
+        rows = [r for r in self._rows.values()
+                if r.logged is None and r.last >= since and r.first <= until]
         for row in rows:
             verdict = self._explain(row, near)
             if verdict.match == "tool" or row.key not in self._pending:
