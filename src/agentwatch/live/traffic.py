@@ -14,6 +14,8 @@ What the numbers mean:
   that sample was opened later and counts in full.
 - Totals are a lower bound: connections, and the last bytes of one, that
   come and go between two polls are missed.
+- A connection found under a newly discovered agent inside an app's (or another
+  agent's) process tree moves to that agent; earlier bytes stay where counted.
 - null means unknown; 0 is only shown when it was read.
 
 Which file or text was sent is never known here, and never claimed.
@@ -483,13 +485,15 @@ class TrafficCollector:
     def start(self) -> None:
         if self._threads:
             return
-        self._stop.clear()
+        # A new event per run: a thread of the last one still stuck in a DNS
+        # lookup must end, not resume.
+        self._stop = stop = threading.Event()
+        self._wake.clear()
         self._namer = self._given_namer
         self._threads = [
-            threading.Thread(target=self._loop, args=(self._step,), name="live-traffic",
-                             daemon=True),
-            threading.Thread(target=self._loop, args=(self._name_step,),
-                             name="live-traffic-names", daemon=True),
+            threading.Thread(target=self._loop, args=(step, stop), name=name, daemon=True)
+            for name, step in (("live-traffic", self._step),
+                               ("live-traffic-names", self._name_step))
         ]
         for t in self._threads:
             t.start()
@@ -582,6 +586,11 @@ class TrafficCollector:
                stats: dict[tuple, SsRow] | None, now: float) -> list[Event]:
         seen: set[tuple] = set()
         dropped = self._dropped
+        holders: dict[tuple, set[int]] = {}
+        for t, sockets in trees:
+            for s in sockets:
+                holders.setdefault((s.kind, s.laddr, s.raddr), set()).add(t.target.pid)
+        polled = {t.target.pid for t, _ in trees}
         for t, sockets in trees:
             listening = {s.laddr for s in sockets
                          if s.status == psutil.CONN_LISTEN and s.kind == "tcp" and s.laddr}
@@ -596,11 +605,16 @@ class TrafficCollector:
                     continue
                 stat = self._stat(stats, key)
                 sock = self._socks.get(key)
-                if sock is None or (stat and not _same(sock.ident, stat.ident)):
+                new = sock is None or (stat and not _same(sock.ident, stat.ident))
+                # Its target is still polled but no longer holds it: a target
+                # found later, nested in that one, does.
+                if new or sock.row.target.pid in polled - holders[key]:
                     row = self._row(t, s, proxy, now)
                     row.connections += 1
                     row.open += 1  # recounted below; an open row is never dropped
-                    sock = self._socks[key] = _Sock(row)
+                    if new:
+                        sock = self._socks[key] = _Sock(row)
+                    sock.row = row
                 seen.add(key)
                 sock.row.last_seen = now
                 if sock.row.target.pid == t.target.pid:
@@ -710,31 +724,33 @@ class TrafficCollector:
                 r.provider = providers[r.ip]
 
     def _unless_stopped(self, lookup):
+        stop = self._stop
+
         def run(*args):
-            if self._stop.is_set():
+            if stop.is_set():
                 raise OSError("stopped")
             return lookup(*args)
         return run
 
     # -- threads --
 
-    def _step(self) -> None:
+    def _step(self, stop: threading.Event) -> None:
         self.poll()
-        self._stop.wait(self._interval)
+        stop.wait(self._interval)
 
-    def _name_step(self) -> None:
+    def _name_step(self, stop: threading.Event) -> None:
         self._wake.wait(RENAME_S)
-        self._wake.clear()
-        if not self._stop.is_set():
+        if not stop.is_set():
+            self._wake.clear()
             self.name_pending()
 
-    def _loop(self, step: Callable[[], None]) -> None:
-        while not self._stop.is_set():
+    def _loop(self, step: Callable[[threading.Event], None], stop: threading.Event) -> None:
+        while not stop.is_set():
             try:
-                step()
+                step(stop)
             except Exception as e:
                 self._failed(e)
-                self._stop.wait(self._interval)
+                stop.wait(self._interval)
 
     def _failed(self, error: Exception) -> None:
         """One `gap` row, re-emitted at 1, 2, 4, 8, ... errors. The type only:

@@ -287,6 +287,25 @@ def test_socket_shared_by_nested_targets_belongs_to_the_older_one():
     assert (row["pid"], row["bytes_sent"]) == (20, 160)
 
 
+def test_connection_moves_to_an_agent_discovered_later():
+    app = TrafficTarget(10, "app:Claude Desktop", "x")
+    rig = Rig(app)
+    rig.poll({})
+    rig.sockets = {10: [sock(20)]}
+    rig.poll(stat(100))
+    rig.c.set_targets([app, agent(20)])
+    rig.sockets = {10: [], 20: [sock(20)]}  # tree_sockets(exclude=...) moves it
+    rig.poll(stat(700))
+    rig.poll(stat(750))
+    old, new = rig.rows()
+    assert (old["pid"], old["bytes_sent"], old["open"]) == (10, 100, 0)
+    assert (new["pid"], new["bytes_sent"], new["open"], new["connections"]) == (20, 650, 1, 1)
+    rig.c.set_targets([app])  # one missed discovery: it stays with the agent
+    rig.sockets = {10: [sock(20)]}
+    rig.poll(stat(760))
+    assert [r["bytes_sent"] for r in rig.rows()] == [100, 660]
+
+
 def test_connections_to_one_endpoint_add_up_in_one_row():
     rig = Rig(agent())
     rig.poll({})
@@ -621,6 +640,32 @@ def test_slow_names_do_not_delay_polls():
     c.start()
     _wait(lambda: len(polls) > 10)
     release.set()
+    c.stop()
+    assert not _threads()
+
+
+def test_thread_stuck_in_dns_ends_after_a_restart(monkeypatch):
+    monkeypatch.setattr(tr, "JOIN_S", 0.05)
+    release, entered = threading.Event(), threading.Event()
+
+    class Stuck(FakeNamer):
+        def name_many(self, ips, wait=0):
+            entered.set()
+            release.wait(10)
+            return super().name_many(ips)
+
+    c = TrafficCollector(lambda e: None, interval=0.01, process=FakeProc, namer=Stuck(),
+                         sockets=lambda pid, exclude, process: [sock()],
+                         ss=lambda: ({}, None))
+    c.set_targets([agent()])
+    c.start()
+    assert entered.wait(5)
+    c.stop()
+    assert len(_threads()) == 1  # the stuck lookup
+    c.start()
+    release.set()
+    _wait(lambda: len(_threads()) == 2)
+    monkeypatch.setattr(tr, "JOIN_S", 3.0)
     c.stop()
     assert not _threads()
 
