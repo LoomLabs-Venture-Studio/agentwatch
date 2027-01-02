@@ -948,8 +948,7 @@ class SentCollector:
                 _keep(self._cwds, who, self._cwds.get(who, here), MAX_SESSIONS)
             if not is_tool_call(a):
                 continue
-            call = _key(agent, a.session_id, _call_id(agent, a) or (
-                str(a.timestamp), a.tool_name, a.file_path, a.command))
+            call = call_key(agent, a)
             try:
                 complete = self._scan(agent, a, call)
             except Exception as exc:  # one odd call must not stop the feed
@@ -1140,6 +1139,12 @@ def _slashes(path: str) -> str:
 def _key(*parts: Any) -> str:
     """A short id that redaction leaves alone."""
     return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()[:20]
+
+
+def call_key(agent: str, a: Action) -> str:
+    """One id per logged call, the same when its Action is delivered again."""
+    return _key(agent, a.session_id, _call_id(agent, a) or (
+        str(a.timestamp), a.tool_name, a.file_path, a.command))
 
 
 def _keep(store: OrderedDict, key: Any, value: Any, limit: int) -> None:
