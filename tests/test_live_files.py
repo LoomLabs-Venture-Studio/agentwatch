@@ -480,7 +480,8 @@ def test_unmatched_change_names_no_agent(root, live, quick):
     row = w.settled("a.txt")
     assert (row.match, row.agent, row.session, row.tone) == ("none", None, None, "warn")
     for e in w.all():
-        assert e.agent is None and "claude" not in json.dumps(e.to_dict())
+        shown = {k: v for k, v in e.to_dict().items() if k != "location"}  # pytest's own path
+        assert e.agent is None and "claude" not in json.dumps(shown)
 
 
 def test_tool_match_when_the_log_comes_after_the_change(root, live):
