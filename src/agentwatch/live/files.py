@@ -321,6 +321,8 @@ class _Tree:
         # The folders above such names, listed instead of watched, with the
         # inodes of the watched folders in them.
         self._near: dict[str, dict[str, int]] = {}
+        # Of those, the files in noise folders, which are not in `dirs`.
+        self._near_files: dict[str, dict[str, Sig]] = {}
         self._look_due = 0.0
         self.ignored = 0
         self.own = [(d, p) for d, p in owner._own if under(d, root) or under(root, d)]
@@ -365,7 +367,14 @@ class _Tree:
                 if why and os.path.islink(link):
                     self._unwatched("unwatched", f"holds a link to {show_path(target)}: {why}")
                     return RETRY_S
-        self._near = {d: self._folders_in(d)[0] for d in self._near}
+        self._near_files = {d: f for d, f in self._near_files.items() if d in self._near}
+        for folder in self._near:
+            self._near[folder], files, _, _ = self._folders_in(folder)
+            if folder not in self.dirs and folder not in self._near_files:
+                self._near_files[folder] = files
+                self._post(self._dirty({
+                    os.path.join(folder, name): {Change.modified} for name, sig in files.items()
+                    if sig.ctime / 1e9 >= self._since}, self.owner.clock()))
         tops = self._tops()
         batches = watch(
             *tops, watch_filter=None, debounce=DEBOUNCE_MS, step=STEP_MS,
@@ -491,7 +500,7 @@ class _Tree:
 
     def _look(self, now: float) -> bool:
         """List the folders above such names; True: set up the watch again."""
-        self._look_due = time.monotonic() + LOOK_S
+        began = time.monotonic()
         kinds: dict[str, set[Change]] = {}
         above, odd, again = set(), set(), False
         for folder, known in self._near.items():
@@ -505,8 +514,13 @@ class _Tree:
                     kinds[os.path.join(folder, name)] = {
                         Change.added if name in dirs else Change.deleted}
             old = self.dirs.get(folder)
-            if old is None:
-                continue  # a dependency or cache folder
+            if old is None:  # a noise folder
+                old = self._near_files.get(folder, {})
+                self._near_files[folder] = files
+                kinds.update((os.path.join(folder, name), {Change.modified})
+                             for name in old.keys() | files.keys()
+                             if old.get(name) != files.get(name))
+                continue
             for name in old.keys() | files.keys():
                 path = os.path.join(folder, name)
                 if old.get(name) == files.get(name) or name not in old and (
@@ -517,6 +531,8 @@ class _Tree:
         self._post(self._dirty(kinds, now))
         again |= self._set_near(above, odd)
         self._report_odd()
+        cost = time.monotonic() - began
+        self._look_due = time.monotonic() + max(LOOK_S, 20 * cost)
         return again
 
     def _report_odd(self) -> None:

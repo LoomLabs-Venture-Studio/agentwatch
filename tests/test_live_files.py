@@ -985,6 +985,14 @@ def test_folder_with_a_name_that_is_not_utf8(root, live, where, early):
         ("a", "created"), ("fresh/er/a", "created"), ("fresh/er/b", "created"),
         ("src/deep/a", "created"), ("src/deep/b", "created"), ("src/old", "edited"),
         ("sub/a", "deleted")}
+    if b"node_modules" in where:  # only the folder itself is lost there too
+        before = w.row("node_modules/").count if w.row("node_modules/") else 0
+        (root / "node_modules" / "x").write_text("x")
+        (root / "node_modules" / "p" / "x").write_text("x")
+        w.until(lambda: w.row("node_modules/") and w.row("node_modules/").count == before + 2)
+        time.sleep(1.1)  # a file is counted once a second at most
+        (root / "node_modules" / "p" / "x").unlink()
+        w.until(lambda: w.row("node_modules/").count == before + 3)
     [left] = w.collector.coverage()["unwatched"]
     assert left["path"].endswith("d") and "UTF-8" in left["reason"]
     json.dumps(w.collector.coverage()).encode()
