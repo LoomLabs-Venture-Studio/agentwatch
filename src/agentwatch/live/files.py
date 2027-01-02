@@ -621,6 +621,11 @@ class _Tree:
             root = self.owner._root_of(path)
             sig, is_dir = _sig(path)
             if is_dir:
+                files = self.dirs.get(os.path.dirname(path), {})
+                was = files.pop(os.path.basename(path), None)
+                if was is not None:  # a file is gone, replaced by this folder
+                    self.files -= 1
+                    yield _Change(path, was, None, *self._times(None, now))
                 if Change.added in changes and not self._below(path, fresh):
                     fresh.add(path)
                     yield from self._list_new(path, now)

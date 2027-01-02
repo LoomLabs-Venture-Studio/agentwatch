@@ -196,6 +196,57 @@ def test_folder_rename_move_out_and_in(root, live, tmp_path):
     w.until(lambda: w.row("back/e/f"))
 
 
+@pytest.mark.parametrize("pause", [0, 1.0])
+def test_file_replaced_by_a_folder(root, live, pause):
+    (root / "conf").write_text("x")
+    w = live(root)
+    (root / "conf").unlink()
+    time.sleep(pause)
+    (root / "conf").mkdir()
+    (root / "conf" / "a").write_text("x")
+    w.until(lambda: len(w.rows()) == 2)
+    assert ops(w) == [("conf", "deleted"), ("conf/a", "created")]
+    w.until(lambda: w.collector.coverage()["files"] == 1)
+
+
+def test_file_replaced_by_a_folder_without_an_event(root, live, quick, monkeypatch):
+    (root / "conf").write_text("x")
+    monkeypatch.setattr(lf, "RELIST_S", 0.3)
+    w = live(root)
+    monkeypatch.setattr(lf._Tree, "_batch", lambda *a: None)
+    (root / "conf").unlink()
+    (root / "conf").mkdir()
+    assert w.until(lambda: w.row("conf")).op == "deleted"
+    w.until(lambda: w.collector.coverage()["missed"] == 1)
+
+
+@pytest.mark.parametrize("pause", [0, 1.0])
+def test_folder_replaced_by_a_file(root, live, pause):
+    (root / "conf").mkdir()
+    (root / "conf" / "a").write_text("x")
+    w = live(root)
+    shutil.rmtree(root / "conf")
+    time.sleep(pause)
+    (root / "conf").write_text("y")
+    w.until(lambda: len(w.rows()) == 2)
+    assert ops(w) == [("conf", "created"), ("conf/a", "deleted")]
+
+
+@posix_only
+@pytest.mark.parametrize("target", ["k", "folder"])
+def test_file_replaced_by_a_link(root, live, target):
+    (root / "folder").mkdir()
+    (root / "k").write_text("x")
+    (root / "conf").write_text("x")
+    w = live(root)
+    (root / "conf").unlink()
+    (root / "conf").symlink_to(target)
+    w.until(lambda: w.row("conf"))
+    time.sleep(0.5)
+    # One save, or a delete and a create when the two are seen apart.
+    assert {e.path for e in w.rows()} == {"conf"} and w.row("conf").op in ("edited", "created")
+
+
 @posix_only
 def test_chmod_is_shown_as_such(root, live):
     (root / "run.sh").write_text("x")
