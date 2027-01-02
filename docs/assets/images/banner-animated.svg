@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="AgentWatch: know when your AI coding assistant needs you"><style>@keyframes look{0%{transform:translate(0,0)}6%{transform:translate(-3px,3px)}14%{transform:translate(2px,4px)}30%,58%{transform:translate(5px,2px)}66%,100%{transform:translate(0,0)}}@keyframes run{0%{transform:translateX(-20px);opacity:0}3%{opacity:1}57%{opacity:1}60%,100%{transform:translateX(1300px);opacity:0}}.run{animation:run 8s linear infinite}@keyframes h0{0%,45.0%{opacity:.35}47.0%,88%{opacity:1}100%{opacity:.35}}.h0{animation:h0 8s ease-out infinite}@keyframes h1{0%,48.6%{opacity:.35}50.6%,88%{opacity:1}100%{opacity:.35}}.h1{animation:h1 8s ease-out infinite}@keyframes h2{0%,52.2%{opacity:.35}54.2%,88%{opacity:1}100%{opacity:.35}}.h2{animation:h2 8s ease-out infinite}@keyframes h3{0%,55.9%{opacity:.35}57.9%,88%{opacity:1}100%{opacity:.35}}.h3{animation:h3 8s ease-out infinite}@keyframes blink{0%,70%,75%,80%,100%{transform:scaleY(1)}72.5%,77.5%{transform:scaleY(.08)}}.look{animation:look 8s ease-in-out infinite}.blink{transform-box:fill-box;transform-origin:center;animation:blink 8s ease-in-out infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b4a5c"/>
+      <stop offset="1" stop-color="#0e5f76"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="320" rx="24" fill="url(#bg)"/>
+  <!-- timeline across banner, as on the live page -->
+  <g stroke-width="3" stroke-opacity=".55"><path d="M0 262H1280" stroke="#5fd4e8" stroke-opacity=".35"/><path class="h0" d="M980 262V206" stroke="#5fd4e8"/><rect class="h0" x="966" y="162" width="96" height="44" rx="8" fill="#fff" fill-opacity=".1" stroke="none"/><circle class="h0" cx="980" cy="262" r="8" fill="#5fd4e8" stroke="none"/><path class="h2" d="M1140 262V206" stroke="#5fd4e8"/><rect class="h2" x="1126" y="162" width="96" height="44" rx="8" fill="#fff" fill-opacity=".1" stroke="none"/><circle class="h2" cx="1140" cy="262" r="8" fill="#5fd4e8" stroke="none"/><path class="h1" d="M1060 262V320" stroke="#b9a9ff"/><circle class="h1" cx="1060" cy="262" r="8" fill="#b9a9ff" stroke="none"/><path class="h3" d="M1220 262V320" stroke="#ff9a5c"/><circle class="h3" cx="1220" cy="262" r="8" fill="#ff9a5c" stroke="none"/><g class="run" opacity="0" stroke="none" fill="#dffaff"><circle cy="262" r="5"/><path d="M0 260.5H-90L-90 263.5H0Z" fill-opacity=".35"/></g></g>
+  <!-- logo mark (same glyph as favicon.svg) -->
+  <g transform="translate(96 72) scale(1.625)"><circle cx="26" cy="32" r="19.5" fill="none" stroke="#fff" stroke-width="9"/><path d="M46 8v37.5q0 6 6 6h6" fill="none" stroke="#fff" stroke-width="9"/><g class="look"><circle class="blink" cx="26" cy="32" r="7.5" fill="#7fe0f0"/></g></g>
+  <text x="232" y="146" fill="#fff" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="84" font-weight="700" letter-spacing="-1">AgentWatch</text>
+  <text x="236" y="196" fill="#cdeef4" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="30">Know when your AI coding assistant needs you.</text>
+</svg>
