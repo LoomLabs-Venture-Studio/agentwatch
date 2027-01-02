@@ -22,13 +22,14 @@ from agentwatch.discovery import DiscoveryCache, find_running_agents, match_proc
 from agentwatch.parser.watcher import _has_live_log
 from agentwatch.subagents import with_subagents
 
-from .traffic import TrafficTarget, find_traffic_targets
+from .traffic import TrafficTarget, _app_name, find_traffic_targets
 
 if TYPE_CHECKING:
     from agentwatch.discovery import AgentProcess
 
 QUICK_S = 1.0
 FULL_S = 10.0
+TARGETS_S = 30.0  # desktop apps: another look at every process
 # An agent that is gone is watched this much longer: its last changes and log
 # lines are still on their way, and discovery can miss it once.
 GONE_S = 30.0
@@ -75,7 +76,7 @@ class Scout:
         self._last_logs: dict[Path, tuple[AgentProcess, float]] = {}
         self._last_roots: dict[str, float] = {}
         self._targets: list[TrafficTarget] = []
-        self._targets_due = False
+        self._targets_due = float("-inf")
         self.agents: list[AgentProcess] = []  # without subagents
         self.unwatched: list[str] = []  # agent types whose traffic cannot be told apart
         self.logs: dict[Path, AgentProcess] = {}
@@ -84,11 +85,14 @@ class Scout:
     def look(self) -> None:
         """Update agents, logs and roots."""
         now = self._clock()
-        if self._changed() or now >= self._due:
+        started = self._changed()
+        if started or now >= self._due:
             self._due = now + FULL_S
+            was = {(a.pid, a.log_file, a.working_directory) for a in self.agents}
             self.agents = self._find(self._cache)
-            self._targets_due = True
             self._agent_pids = {a.pid for a in self.agents} & self._pids
+            if started or was != {(a.pid, a.log_file, a.working_directory) for a in self.agents}:
+                self._targets_due = now
         for a in with_subagents(self.agents):
             if a.log_file is not None and _has_live_log(a):
                 self._last_logs[a.log_file] = (a, now)
@@ -105,16 +109,18 @@ class Scout:
     def targets(self, session_of: Callable[[AgentProcess], str | None]) -> list[TrafficTarget]:
         """The processes whose traffic is watched, each with the session id
         *session_of* gives now: a log can name its session later than it opens."""
-        if self._targets_due:
+        now = self._clock()
+        if now >= self._targets_due:
+            self._targets_due = now + TARGETS_S
             self._targets, self.unwatched = self._find_targets(self.agents)
-            self._targets_due = False
         by_pid = {a.pid: a for a in reversed(self.agents)}
         # A target with a note is an app or serves several sessions: it has none.
         return [replace(t, session=session_of(by_pid[t.pid]))
                 if t.agent and not t.note and t.pid in by_pid else t for t in self._targets]
 
     def _changed(self) -> bool:
-        """Has an agent process started or ended since the last look?"""
+        """Has an agent or a desktop app started, or an agent ended, since the
+        last look?"""
         pids = set(psutil.pids())
         # A new process is looked at twice: it may not be running its program yet.
         new, self._new = self._new | (pids - self._pids), pids - self._pids
@@ -124,7 +130,8 @@ class Scout:
         for pid in (new & pids) - self._agent_pids:
             try:
                 p = psutil.Process(pid)
-                if match_process_adapter(p.cmdline(), p.name()):
+                line = p.cmdline()
+                if match_process_adapter(line, p.name()) or _app_name(line[0] if line else ""):
                     return True
             except _PROC_ERRORS:
                 continue

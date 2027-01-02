@@ -354,11 +354,12 @@ class Hub:
         for name in traffic["unwatched"]:
             problems.append(f"The traffic of {display_name(name)} is not measured: it runs "
                             "inside another program")
-        for log, why in list(self._tails.failing.items()):
-            a = scout.logs.get(log)
-            if a is not None:
+        for log, a in scout.logs.items():
+            why = self._tails.failing.get(log)
+            if why or log not in self._tails.opened:
                 problems.append(f"The log of {display_name(a.agent_type)} in "
-                                f"{a.project_name or 'an unknown folder'} cannot be read ({why})")
+                                f"{a.project_name or 'an unknown folder'} " + (
+                                    f"cannot be read ({why})" if why else "is still being read"))
         calls, scanned = sum(x["calls"] for x in logs), sum(x["scanned"] for x in logs)
         if scanned < calls:
             waiting = len(self._live) + len(self._old)

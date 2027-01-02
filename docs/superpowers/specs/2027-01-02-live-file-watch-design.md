@@ -138,3 +138,38 @@ Event fields (schema 1, fields only added):
 | `detail` | flat dict of short strings/ints: `tool`, `command`, `range`, `size_before`, `size_after`, `old_location` (full path before a rename, on the row of the new name), `host`, `bytes_sent`, `evidence`, ... A null value means unknown (e.g. bytes on macOS) and is kept; a key that does not apply is left out |
 
 Rules: every string goes through `secret_scanner.one_line`. File contents are never opened or stored by the collectors. `agent` stays null while `match` is `none`. Guard and ledger calls run on the hub's one worker thread. Collector threads never die on an exception: they emit a `gap`.
+
+## 9. Stream contract (hub to page)
+Same checks as every other endpoint: token `t`, Host, GET only, CSP, `no-store`, redaction. Nothing is written to disk.
+
+`GET /api/live` -> JSON
+`{"schema":1, "last_id":N, "started":ISO, "events":[Event...], "coverage":Coverage, "totals":Totals, "missed":N}`
+`events` = the current version of each row still held (one per key), oldest first.
+
+`GET /api/stream?after=N` -> `text/event-stream` (header `Last-Event-ID` wins over `after`)
+
+| event | data |
+|---|---|
+| `row` (with `id: N`) | Event; the same key replaces the row |
+| `status` | `{"coverage":Coverage,"totals":Totals}`, on change, at most once a second; the first one comes at once |
+| `missed` | `{"count":n}`: the client asked for ids no longer held, or was too slow. The stream ends; load `/api/live` again |
+| `: ping` | every 15 s without anything else |
+
+Totals = `{"changed","read","sent","unexplained","alerts"}` since the hub started, counted per row key (a folded row counts its `count`), whatever rows are still held. `unexplained` = changed rows with match `none`, and `changed` includes them. `alerts` = rows with tone `bad`.
+
+Coverage = `{"complete":bool, "problems":[sentences], "agents":n, "files":FileCollector.coverage(), "traffic":TrafficCollector.coverage(), "logs":[{"agent","project","session","calls","scanned"}], "limits":[sentences]}`. `problems` is why it is not complete; `limits` is what is never seen. `calls` is counted where the log is read, `scanned` where the calls are checked, so a backlog or a failed collector shows.
+
+`location`: every row about a file has its full shown path, or null when not known. `path` stays relative to the project.
+
+Verdict (page), worst first: alert, coverage incomplete, unexplained changes, all matched, nothing yet.
+
+Added while building the hub:
+- **Joining rows to agents.** `/api/agents` rows have `sessions`: the session ids in that agent's log, newest first (discovery's own id when there is no log of its own, else empty). `Event.session` is one of them, character for character. It is null for desktop apps, for one process that serves several sessions, and for changes nobody is named for.
+- **Before the start.** Calls that had ended before the hub started are checked (they count in `calls` and `scanned`) but give no rows and no totals.
+- **Ids.** They only grow, also when the hub is made again. `started` then differs: drop all rows. An `after` from another hub gets `missed`.
+- **Lifetime.** Nothing runs until a page asks for `/api/live` or `/api/stream`. With no client for 5 minutes the hub stops; the next request makes a new one.
+- **Errors.** 503 with `{"error": text}`: no live data, or more than 16 streams are open.
+- **Broken part.** A collector that fails is named in `problems`, its part of the coverage keeps its shape with zeros, and a `gap` row (`hub:gap:<part>`) says so; the row turns `neutral` when it works again.
+- **Held rows.** 5,000 changed/read rows and 5,000 others. `missed` in `/api/live` = rows dropped so far.
+
+Cost measured 2027-01-02 on this machine: see the pull request.

@@ -53,6 +53,7 @@ class Tails:
         # Replaced as a whole by another thread, read by this one.
         self._want: dict[Path, AgentProcess] = {}
         self.failing: dict[Path, str] = {}  # log -> why it cannot be followed now
+        self.opened: set[Path] = set()  # logs whose text so far was delivered
         self.sessions: dict[Path, str] = {}  # log -> the session id it last named
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name="agentwatch-live-logs", daemon=True)
@@ -85,13 +86,15 @@ class Tails:
                     tails.pop(log).task.cancel()
                     self.failing.pop(log, None)
                     self.sessions.pop(log, None)
+                    self.opened.discard(log)
+                for log, tail in tails.items():
+                    self._sweep(log, tail)
+                    self.opened.add(log)  # its task ran since the last tick
                 for log, proc in want.items():
                     if log not in tails:
                         tails[log] = tail = _Tail(proc)
                         tail.task = asyncio.create_task(self._follow(log, tail))
                     tails[log].proc = proc
-                for log, tail in tails.items():
-                    self._sweep(log, tail)
                 await asyncio.sleep(TICK_S)
         finally:
             for tail in tails.values():
