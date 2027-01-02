@@ -166,7 +166,7 @@ Coverage = `{"complete":bool, "problems":[sentences], "agents":n, "files":FileCo
 | `detail` field | on | value |
 |---|---|---|
 | `old_location` | changed, renamed | full shown path before the move; the key is missing on every other row |
-| `size_before`, `size_after` | changed | bytes; missing when the file was not there or its size was not known |
+| `size_before`, `size_after` | changed | bytes; missing when there was no file, `size_before` null when its size was not known |
 | `bytes_sent` | read, sent | always null: no log gives the size of what was handed over. Show "not known" |
 | `bytes_received` | read, sent | the key is never there |
 | `bytes_sent`, `bytes_received` | traffic | payload bytes so far of this agent and endpoint; null where the system gives none (not Linux, no permission) |
