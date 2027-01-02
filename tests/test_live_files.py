@@ -566,6 +566,27 @@ def test_refused_command_loses_its_credit(root, live, quick, where):
     assert len(w.rows()) == 1
 
 
+@pytest.mark.parametrize("ok", [True, False])
+def test_long_command_in_a_noise_folder_is_settled_by_its_result(root, live, quick, ok,
+                                                                 monkeypatch):
+    monkeypatch.setattr(lf, "MAX_SLICES", 2)
+    (root / "node_modules").mkdir()
+    w = live(root)
+    action = bash("npm i", cwd=root)
+    w.collector.on_actions("claude-code", [action])
+    for i in range(7):  # more slices than are kept
+        (root / "node_modules" / f"{i}").write_text("x")
+        time.sleep(0.6)
+    row = w.settled("node_modules/")
+    assert (row.agent, row.detail["status"]) == ("claude-code", "open")
+    finish(w, action, ok, "done" if ok else REFUSED)
+    row = w.until(lambda: (r := w.row("node_modules/")).detail.get("status") is None
+                  and r.match != "pending" and r)
+    assert (row.match, row.agent, row.count) == (
+        ("command", "claude-code", 7) if ok else ("none", None, 7))
+    assert ok or "7 of 7" in row.detail["evidence"]
+
+
 @pytest.mark.parametrize("ok, text", [(True, "done"), (False, "Exit code 1\nboom")])
 def test_finished_command_is_a_sure_match(root, live, quick, ok, text):
     w = live(root)

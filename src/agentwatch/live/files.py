@@ -1441,7 +1441,10 @@ class FileCollector:
                 old = folder.slices.popleft()
                 if old.verdict.match == "pending":
                     old.verdict = self._explain_slice(old)
-                folder.old[old.verdict] += old.count
+                if not self._merge_slice(old, folder.slices):
+                    # Too late to change: nobody is named on an open call.
+                    folder.old[m.Verdict(old.verdict.match) if old.verdict.open
+                               else old.verdict] += old.count
         part.first, part.last = min(part.first, c.first), max(part.last, c.last)
         part.count += 1
         if len(part.paths) < CHUNK:
@@ -1450,6 +1453,21 @@ class FileCollector:
         folder.last = max(folder.last, c.last)
         folder.waiting = True
         folder.shown = False
+
+    def _merge_slice(self, old: _Slice, slices: Iterable[_Slice]) -> bool:
+        """Add *old* to a later slice with the same explanation, so that a
+        result that lands later still counts for it."""
+        for part in slices:
+            if part.verdict not in (old.verdict, m.PENDING):
+                continue
+            both = _Slice(min(old.first, part.first), max(old.last, part.last), part.due,
+                          old.count + part.count,
+                          set(itertools.islice(old.paths | part.paths, CHUNK)), part.verdict)
+            if self._explain_slice(both) == old.verdict:
+                part.first, part.last, part.count, part.paths = (
+                    both.first, both.last, both.count, both.paths)
+                return True
+        return False
 
     def _explain_slice(self, part: _Slice) -> m.Verdict:
         calls = self._near(part.first, part.last)
