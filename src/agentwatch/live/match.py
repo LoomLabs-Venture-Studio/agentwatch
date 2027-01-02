@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from agentwatch._regex import compile_linear
 
 from .events import under
+from .hide import hide_secrets
 
 if TYPE_CHECKING:
     from agentwatch.parser.models import Action
@@ -117,12 +118,13 @@ def _resolve(path: object, cwd: str | None) -> str | None:
 
 
 def shown_command(command: str) -> str:
-    """The first line of *command*, signed URLs and the home dir cut: later
-    lines can be a heredoc, which is file contents."""
+    """The first line of *command* without passwords and typed-in data
+    (hide_secrets), signed URLs and the home dir: later lines can be a heredoc,
+    which is file contents."""
     from agentwatch.ledger import scrub_urls
 
     first, *rest = command.strip().split("\n", 1)
-    first = scrub_urls(first[:4000])
+    first = scrub_urls(hide_secrets(first[:4000]))
     home = os.path.expanduser("~")
     if len(home) > 1:
         first = first.replace(home + os.sep, "~" + os.sep)
