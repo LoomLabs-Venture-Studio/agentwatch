@@ -19,9 +19,10 @@ import pytest
 
 from agentwatch.live import files as lf
 from agentwatch.live import match as m
-from agentwatch.live.events import Event, show_path
+from agentwatch.live.events import PATH_LIMIT, Event, show_location, show_path
 from agentwatch.live.files import FileCollector, classify
 from agentwatch.parser.models import Action, ToolType
+from agentwatch.path_encoding import encode_path_for_claude
 
 WAIT = 15.0
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX")
@@ -870,7 +871,8 @@ def test_event_shape():
               detail={"n": 3, "unknown": None, "long": "x" * 999})
     data = e.to_dict()
     assert list(data) == ["id", "key", "ts", "kind", "op", "path", "project", "agent", "session",
-                          "match", "tone", "count", "detail"]
+                          "match", "tone", "count", "detail", "location"]
+    assert data["location"] is None
     assert "\x1b" not in data["path"] and "\n" not in data["path"]
     assert data["detail"]["n"] == 3
     assert data["detail"]["unknown"] is None  # kept: unknown is not "does not apply"
@@ -883,6 +885,88 @@ def test_show_path(root, tmp_path):
     assert show_path(str(root / "a" / "b"), str(root)) == "a/b"
     assert show_path(str(home / "x")) == "~/x"
     assert show_path(str(home) + "stead") == (str(home) + "stead").replace(os.sep, "/")
+
+
+def test_location_is_the_full_path_on_every_row(live, root, tmp_path):
+    shop = tmp_path / "home" / "work" / "shop-api"
+    (shop / "src" / "api").mkdir(parents=True)
+    (shop / "node_modules").mkdir()
+    (shop / "gone.py").write_text("x")
+    w = live(shop, tmp_path / "home")
+    (shop / "src" / "api" / "users.py").write_text("x")
+    (shop / "node_modules" / "a.js").write_text("x")
+    (shop / "gone.py").unlink()
+    w.until(lambda: len(w.rows()) == 3 and w.rows("gap"))
+    assert {(e.path, e.location, e.project) for e in w.rows()} == {
+        ("src/api/users.py", "~/work/shop-api/src/api/users.py", "shop-api"),
+        ("node_modules/", "~/work/shop-api/node_modules/", "shop-api"),
+        ("gone.py", "~/work/shop-api/gone.py", "shop-api")}
+    assert [e.location for e in w.rows("gap")] == ["~"]
+    assert str(tmp_path) not in json.dumps([e.to_dict() for e in w.events])
+
+
+@pytest.mark.parametrize("old, new", [("d/a.txt", "d/b.txt"), ("d", "longer"), ("longer", "d")])
+def test_rename_gives_the_old_location(live, root, tmp_path, old, new):
+    shop = tmp_path / "home" / "shop"
+    (shop / old).parent.mkdir(parents=True)
+    old_file, new_file = (shop / old, shop / new) if old.endswith(".txt") else (
+        shop / old / "f", shop / new / "f")
+    old_file.parent.mkdir(exist_ok=True)
+    old_file.write_text("x")
+    w = live(shop)
+    (shop / old).rename(shop / new)
+    created = w.until(lambda: next(
+        (e for e in w.rows() if e.op == "created" and "old_location" in e.detail), None))
+    w.until(lambda: len(w.rows()) == 2)
+    assert created.location == "~/shop/" + new_file.relative_to(shop).as_posix()
+    assert created.detail["old_location"] == "~/shop/" + old_file.relative_to(shop).as_posix()
+    gone = next(e for e in w.rows() if e.op == "deleted")
+    assert gone.location == created.detail["old_location"]
+    assert "old_location" not in gone.detail
+
+
+def test_delete_and_a_new_file_is_not_a_rename(root, live):
+    (root / "a.txt").write_text("one")
+    w = live(root)
+    (root / "a.txt").unlink()
+    (root / "b.txt").write_text("two, longer")  # often gets the same inode
+    w.until(lambda: len(w.rows()) == 2)
+    time.sleep(0.5)
+    assert not any("old_location" in e.detail for e in w.all())
+
+
+def test_long_location_keeps_the_file_name(tmp_path, root):
+    name = "n" * 200 + ".py"
+    path = os.path.join(str(tmp_path / "home"), *["folder"] * 60, name)
+    shown = show_location(path)
+    assert len(shown) == PATH_LIMIT
+    assert shown.startswith("~/folder/") and "…" in shown and shown.endswith("/" + name)
+    event = Event("k", "t", "changed", "created", location=path, detail={"old_location": path})
+    assert event.location.endswith("/" + name) and len(event.location) == PATH_LIMIT
+    assert event.detail["old_location"].endswith("/" + name)
+
+
+def test_location_hides_home_user_and_secrets(tmp_path, monkeypatch):
+    real = tmp_path / "data" / "annexample"
+    real.mkdir(parents=True)
+    link = tmp_path / "home-link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        link = real  # Windows without the right to make links
+    for home in (link, real):
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        assert show_location(str(real / "a.py")) == "~/a.py"
+    other = os.path.join(os.path.abspath(os.sep), "media", "annexample", "disk", "x.py")
+    assert show_location(other).endswith("/media/<user>/disk/x.py")
+    coded = lf.Path(encode_path_for_claude(real) + "-app")
+    assert show_location(str(real / ".claude" / "projects" / coded / "memory" / "m.md")) == (
+        "~/.claude/projects/~-app/memory/m.md")
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    assert secret not in show_location(str(real / secret / "a.py"))
+    deep = os.path.join(str(real), *["d" * 20] * 20, secret, "b" * 140 + ".py")
+    assert secret[4:20] not in show_location(deep) and secret[-12:] not in show_location(deep)
 
 
 def test_set_roots(root, live, tmp_path):

@@ -37,7 +37,7 @@ from watchfiles import Change, watch
 from agentwatch._regex import compile_linear
 
 from . import match as m
-from .events import Event, iso, show_path, under
+from .events import Event, iso, show_location, show_path, under
 
 if TYPE_CHECKING:
     from agentwatch.parser.models import Action
@@ -56,6 +56,8 @@ MERGE_S = 0.25
 # A new file with a temp-like name waits this long for its rename. Longer than
 # a batch (DEBOUNCE_MS) and its handling; rows cannot be taken back.
 HOLD_S = 0.3
+# The two halves of a rename are seen at most this far apart.
+RENAME_S = 2.0
 # A row whose match did not change is updated at most this often.
 UPDATE_S = 0.5
 # Changes in a noise folder are matched in slices this long.
@@ -778,6 +780,7 @@ class _Row:
     after: Sig | None
     due: float
     note: str | None = None
+    old_path: str | None = None  # where the file was before a rename
     verdict: m.Verdict = m.PENDING
     emitted: float = float("-inf")
 
@@ -854,6 +857,10 @@ class FileCollector:
         self._calls: OrderedDict[tuple, m.Call] = OrderedDict()
         self._gaps: dict[tuple[str, str], tuple[str, str]] = {}
         self._cwds: dict[tuple[str, str | None], str] = {}
+        # A file keeps its inode, size and mtime in a rename. By those: where
+        # it is gone from and the row where it turned up, in either order.
+        self._left: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
+        self._arrived: OrderedDict[tuple, tuple[_Row, float]] = OrderedDict()
         self._cut_short = 0  # rows pushed out while still waiting for a match
         self._cut_shown = (0, float("-inf"))
         self._pick(roots)
@@ -1043,6 +1050,7 @@ class FileCollector:
         self._emit(Event(
             key=key, ts=iso(self.clock()), kind="gap", op=op,
             path=show_path(root) if root else None,
+            location=show_location(root) if root else None,
             project=os.path.basename(root) or None, tone="warn", count=count,
             detail={"evidence": evidence}))
 
@@ -1052,6 +1060,7 @@ class FileCollector:
                 del self._gaps[where, slot]
                 self._emit(Event(
                     key=key, ts=iso(self.clock()), kind="gap", op=op, path=show_path(root),
+                    location=show_location(root),
                     project=os.path.basename(root) or None, tone="neutral",
                     detail={"evidence": "was not fully watched for a while; watched again"}))
 
@@ -1157,6 +1166,7 @@ class FileCollector:
             self._pending[row.key] = row
         if row.before is None and row.after is None:
             row.note = "existed only briefly"
+        self._join_rename(c, row, now)
         verdict = self._explain(row, calls)
         if verdict.match == "tool" or row.verdict.match != "pending":
             self._settle(row, verdict, now)
@@ -1164,6 +1174,31 @@ class FileCollector:
             self._show(row, now)
         else:
             self._stale[row.key] = row
+
+    def _join_rename(self, c: _Change, row: _Row, now: float) -> None:
+        """Note the old path on the row of a renamed file. A rename stays two
+        rows: a delete and a create."""
+        if c.before and c.after and c.before.ino == c.after.ino:
+            return  # changed in place
+        if c.before and c.before.ino:
+            key = c.before[:2] + (c.before.ino,)
+            there, when = self._arrived.pop(key, (None, 0.0))
+            if there is not None and c.last - when <= RENAME_S and there.path != c.path:
+                there.old_path = c.path
+                if there.key in self._rows:
+                    self._show(there, now)
+            else:
+                self._left[key] = (c.path, c.last)
+        if c.after and c.after.ino:
+            key = c.after[:2] + (c.after.ino,)
+            path, when = self._left.pop(key, (None, 0.0))
+            if path is not None and c.last - when <= RENAME_S and path != c.path:
+                row.old_path = path
+            else:
+                self._arrived[key] = (row, c.last)
+        for known in (self._left, self._arrived):
+            while len(known) > MAX_ROWS:
+                known.popitem(last=False)
 
     def _make_room(self, now: float) -> None:
         while len(self._rows) >= MAX_ROWS:
@@ -1211,10 +1246,13 @@ class FileCollector:
             detail["size_before"] = None if row.before == UNKNOWN else row.before.size
         if row.after is not None:
             detail["size_after"] = row.after.size
+            if row.old_path is not None:
+                detail["old_location"] = show_location(row.old_path)
         self._emit(Event(
             key=row.key, ts=iso(row.last), kind="changed", op=row.op,
-            path=show_path(row.path, row.root), project=os.path.basename(row.root),
-            agent=v.agent, session=v.session, match=v.match, tone=tone, detail=detail))
+            path=show_path(row.path, row.root), location=show_location(row.path),
+            project=os.path.basename(row.root), agent=v.agent, session=v.session,
+            match=v.match, tone=tone, detail=detail))
 
     # --- noise rows ---------------------------------------------------------
 
@@ -1292,6 +1330,7 @@ class FileCollector:
         self._emit(Event(
             key=folder.key, ts=iso(folder.last), kind="changed", op="edited",
             path=show_path(folder.path, folder.root) + ("" if folder.is_file else "/"),
+            location=show_location(folder.path) + ("" if folder.is_file else "/"),
             project=os.path.basename(folder.root), agent=verdict.agent, session=verdict.session,
             match=verdict.match, tone="ok" if verdict.match in ("tool", "command") else "neutral",
             count=folder.count, detail={"evidence": evidence} if evidence else {}))
