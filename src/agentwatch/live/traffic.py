@@ -434,14 +434,13 @@ def _left_out(t: TrafficTarget, reason: str) -> dict:
 
 
 def _unread_gap(t: TrafficTarget, now: float, over: bool = False) -> Event:
-    name = t.agent or t.app
+    what = f"traffic of {t.agent or t.app} (process {t.pid})"
     return Event(
         key=f"traffic:gap:unread:{t.pid}", ts=_iso(now), kind="gap", op="unwatched", path=None,
         project=t.project, agent=None, session=None, match="none",
         tone="neutral" if over else "warn", count=1,
-        detail={"pid": t.pid, "evidence": f"The traffic of {name} (process {t.pid}) was not measured"
-                if over else f"The traffic of {name} (process {t.pid}) is not measured: "
-                f"{UNREADABLE}"})
+        detail={"pid": t.pid, "evidence": f"The {what} could not be read; that is over"
+                if over else f"The {what} is not measured: {UNREADABLE}"})
 
 
 class TrafficCollector:
