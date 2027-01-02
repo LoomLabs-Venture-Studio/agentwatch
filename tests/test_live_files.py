@@ -925,6 +925,68 @@ def test_folder_that_becomes_unreadable_is_not_deleted(root, live, monkeypatch):
         (root / "no").chmod(0o700)
 
 
+def odd(*parts):
+    """A path with a name that is not valid UTF-8."""
+    return os.fsdecode(os.path.join(os.fsencode(parts[0]), *parts[1:], b"b\xff\xfed"))
+
+
+@linux_only
+@pytest.mark.parametrize("where", [(), (b"sub",), (b"node_modules", b"p")])
+@pytest.mark.parametrize("early", [True, False])
+def test_folder_with_a_name_that_is_not_utf8(root, live, where, early):
+    bad = odd(root, *where)
+    for folder in ("sub", "src/deep", "node_modules/p"):
+        (root / folder).mkdir(parents=True)
+    (root / "src" / "old").write_text("x")
+    if early:
+        os.mkdir(bad)
+    w = live(root)
+    if not early:
+        os.mkdir(bad)
+    [gap] = w.until(lambda: w.rows("gap"))
+    assert gap.op == "unwatched" and "UTF-8" in gap.detail["evidence"]
+    w.until(lambda: w.collector.coverage()["roots"][0]["state"] == "watching")
+    open(os.path.join(bad, "lost"), "w").close()
+    # Everything else goes on, next to the folder and elsewhere.
+    for path in ("a", "sub/a", "src/deep/a", "src/old"):
+        (root / path).write_text("new")
+    (root / "fresh" / "er").mkdir(parents=True)
+    (root / "fresh" / "er" / "a").write_text("x")
+    w.until(lambda: len(ops(w)) >= 5)
+    (root / "sub" / "a").unlink()
+    (root / "fresh" / "er" / "b").write_text("x")
+    (root / "src" / "deep" / "b").write_text("x")
+    w.until(lambda: len(w.rows()) >= 7 and w.row("sub/a").op == "deleted")
+    time.sleep(0.5)
+    rows = {x for x in ops(w) if not x[0].startswith("node_modules")}
+    assert rows - {("sub/a", "created")} == {
+        ("a", "created"), ("fresh/er/a", "created"), ("fresh/er/b", "created"),
+        ("src/deep/a", "created"), ("src/deep/b", "created"), ("src/old", "edited"),
+        ("sub/a", "deleted")}
+    [left] = w.collector.coverage()["unwatched"]
+    assert left["path"].endswith("d") and "UTF-8" in left["reason"]
+    json.dumps(w.collector.coverage()).encode()
+    # Once it is gone all is watched again.
+    shutil.rmtree(os.fsencode(bad))
+    w.until(lambda: w.collector.coverage()["unwatched"] == [])
+    w.until(lambda: [e.tone for e in w.rows("gap")] == ["neutral"])
+    (root / "last").write_text("x")
+    w.until(lambda: w.row("last"))
+
+
+@linux_only
+def test_file_with_a_name_that_is_not_utf8(root, live):
+    w = live(root)
+    open(odd(root), "w").close()
+    w.until(lambda: len(w.rows()) == 1)
+    (root / "a").write_text("x")
+    assert w.until(lambda: w.row("a")).op == "created"
+    with open(odd(root), "w") as f:
+        f.write("more")
+    w.until(lambda: {e.op for e in w.rows()} >= {"created"} and len(w.all()) >= 3)
+    assert w.rows("gap") == [] and w.collector.coverage()["unwatched"] == []
+
+
 def test_listing_too_large_is_a_gap_not_a_crash(root, live, monkeypatch):
     monkeypatch.setattr(lf, "MAX_BASELINE", 20)
     for d in ("a", "b", "c"):

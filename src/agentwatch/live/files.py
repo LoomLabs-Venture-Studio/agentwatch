@@ -13,6 +13,10 @@ inotify queue overflow (27,854 of 80,000 touched files were reported, no error)
 and hitting the watch limit on folders made after the start. So each folder is
 also re-listed after a burst and now and then; what that finds is shown and
 counted as missed by the live watch.
+
+It also stops for good at the first event on a name that is not valid UTF-8,
+and setting up the watch makes one. The folders above such a name are then
+listed a few times a second instead, and everything else is watched as usual.
 """
 
 from __future__ import annotations
@@ -75,6 +79,7 @@ MAX_WALK = 50_000  # files counted in one new noise folder
 BURST = 500  # changes in one batch after which the folder is listed again
 RELIST_S = 60.0
 RETRY_S = 60.0
+LOOK_S = 0.3  # how often folders above a name that is not UTF-8 are listed
 CHUNK = 256
 
 NOISE = frozenset({
@@ -146,6 +151,19 @@ def _sig(path: str) -> tuple[Sig | None, bool]:
 def _is_dir(entry: os.DirEntry) -> bool:
     junction = getattr(entry, "is_junction", None)  # Python 3.12+
     return entry.is_dir(follow_symlinks=False) and not (junction and junction())
+
+
+def _utf8(name: str) -> bool:
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _show_odd(path: str, root: str | None = None) -> str:
+    """show_path() of a name that is not valid UTF-8."""
+    return show_path(os.fsencode(path).decode("utf-8", "replace"), root)
 
 
 def _tilde(text: object) -> str:
@@ -296,6 +314,14 @@ class _Tree:
         self.inodes: dict[str, int] = {}
         self.unreadable: set[str] = set()
         self.links_out: dict[str, str] = {}
+        # Folders whose own name is not valid UTF-8: not watched, not opened.
+        self.odd: frozenset[str] = frozenset()
+        self._odd_said: frozenset[str] = frozenset()
+        self._odd_tries = 0
+        # The folders above such names, listed instead of watched, with the
+        # inodes of the watched folders in them.
+        self._near: dict[str, dict[str, int]] = {}
+        self._look_due = 0.0
         self.ignored = 0
         self.own = [(d, p) for d, p in owner._own if under(d, root) or under(root, d)]
         self._counted: dict[str, float] = {}  # noise file -> when last counted
@@ -328,7 +354,7 @@ class _Tree:
         except OSError:
             self._unwatched("unwatched", "the folder is gone")
             return 1.0
-        if self.reason is None:
+        if self.reason is None and not self._near:
             self.state = "listing"
         if not self.dirs:
             self._baseline()
@@ -339,8 +365,10 @@ class _Tree:
                 if why and os.path.islink(link):
                     self._unwatched("unwatched", f"holds a link to {show_path(target)}: {why}")
                     return RETRY_S
+        self._near = {d: self._folders_in(d)[0] for d in self._near}
+        tops = self._tops()
         batches = watch(
-            self.root, watch_filter=None, debounce=DEBOUNCE_MS, step=STEP_MS,
+            *tops, watch_filter=None, debounce=DEBOUNCE_MS, step=STEP_MS,
             stop_event=self.halt, rust_timeout=TICK_MS, yield_on_timeout=True,
             raise_interrupt=False, ignore_permission_denied=self._denied)
         try:
@@ -356,11 +384,13 @@ class _Tree:
                     # The watch exists now: what changed since the first listing?
                     self._post(self._sync(self.root, now))
                     self._since = now
-                    self._started()
+                    self._started(tops)
                     continue
                 if self._ident_or_none() != ident:
                     self._unwatched("unwatched", "the folder was moved, deleted or replaced")
                     return 0.1
+                if self._near and time.monotonic() >= self._look_due and self._look(now):
+                    return 0.0
                 self._housekeeping(len(batch), now)
                 self._since = now
         except (OSError, RuntimeError) as exc:
@@ -391,15 +421,132 @@ class _Tree:
                 "cannot be told apart as new or edited"))
         self._report_unreadable()
 
-    def _started(self) -> None:
+    # --- names that are not UTF-8 -------------------------------------------
+
+    def _find_odd(self) -> bool:
+        """Look for such names everywhere; True when that changes what must be
+        listed instead of watched."""
+        above, odd, stack = set(), set(), [self.root]
+        while stack and not self.halt.is_set():
+            folder = stack.pop()
+            try:
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        is_dir = _is_dir(entry)
+                        if not _utf8(entry.name):
+                            above.add(folder)
+                            if is_dir:
+                                odd.add(entry.path)
+                        elif is_dir:
+                            stack.append(entry.path)
+            except OSError:
+                continue
+        return self._set_near(above, odd)
+
+    def _set_near(self, above: set[str], odd: set[str]) -> bool:
+        self.odd = frozenset(odd)
+        near = set()
+        for folder in above:
+            while folder not in near:
+                near.add(folder)
+                if folder == self.root:
+                    break
+                folder = os.path.dirname(folder)
+        if near == self._near.keys():
+            return False
+        self._near = {d: self._near.get(d, {}) for d in near}
+        return True
+
+    def _folders_in(self, folder: str) -> tuple[dict[str, int], dict[str, Sig], set[str], bool]:
+        """(inodes of the folders in *folder* to watch, its files, its folders
+        with a bad name, does it hold any bad name)."""
+        dirs: dict[str, int] = {}
+        files: dict[str, Sig] = {}
+        odd: set[str] = set()
+        bad = False
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError:
+            entries = []
+        for entry in entries:
+            good = _utf8(entry.name)
+            bad |= not good
+            sig, is_dir = _sig(entry.path)
+            if sig is None:
+                continue
+            if not is_dir or not _is_dir(entry):
+                files[entry.name] = sig
+            elif not good:
+                odd.add(entry.path)
+            elif entry.path not in self._near:
+                dirs[entry.name] = sig.ino
+        return dirs, files, odd, bad
+
+    def _tops(self) -> list[str]:
+        """The folders watched with all below them."""
+        if not self._near:
+            return [self.root]
+        return [os.path.join(d, name) for d, names in self._near.items() for name in names]
+
+    def _look(self, now: float) -> bool:
+        """List the folders above such names; True: set up the watch again."""
+        self._look_due = time.monotonic() + LOOK_S
+        kinds: dict[str, set[Change]] = {}
+        above, odd, again = set(), set(), False
+        for folder, known in self._near.items():
+            dirs, files, here, bad = self._folders_in(folder)
+            odd |= here
+            if bad:
+                above.add(folder)
+            for name in known.keys() | dirs.keys():
+                if known.get(name) != dirs.get(name):
+                    again = True
+                    kinds[os.path.join(folder, name)] = {
+                        Change.added if name in dirs else Change.deleted}
+            old = self.dirs.get(folder)
+            if old is None:
+                continue  # a dependency or cache folder
+            for name in old.keys() | files.keys():
+                path = os.path.join(folder, name)
+                if old.get(name) == files.get(name) or name not in old and (
+                        not self.complete or self._ignored(path, count=False)
+                        or classify(path, self.owner._root_of(path))[0] is not None):
+                    continue
+                kinds[path] = {Change.modified if name in old else Change.added}
+        self._post(self._dirty(kinds, now))
+        again |= self._set_near(above, odd)
+        self._report_odd()
+        return again
+
+    def _report_odd(self) -> None:
+        if self.odd == self._odd_said:
+            return
+        self._odd_said = self.odd
+        if self.odd:
+            self.owner._gap("unwatched", self.root, len(self.odd), slot="names", evidence=(
+                f"{len(self.odd)} folder(s) not watched, the name is not valid UTF-8, first: "
+                + _show_odd(min(self.odd), self.root)))
+        else:
+            self.owner._watched_again(self.root, "names")
+
+    def _started(self, tops: list[str]) -> None:
         self.state, self.reason = "watching", None
         self._relist_due = time.monotonic() + RELIST_S
         self.owner._watched_again(self.root)
-        self._check_watches()
+        self._check_watches(tops)
+        self._report_odd()
 
     def _failed(self, exc: Exception) -> float:
         text = str(exc)
         low = text.lower()
+        if "unable to decode path" in low:
+            new = self._find_odd()
+            self._odd_tries = 0 if new else self._odd_tries + 1
+            if self._odd_tries <= 5:  # else it is somewhere we cannot find it
+                return 0.0 if new else 0.1 * 2 ** self._odd_tries
+        elif self._near and isinstance(exc, FileNotFoundError):
+            return 0.1  # a folder went away while the watch was being set up
         if "watch limit reached" in low or "too many open files" in low or "no space left" in low:
             self._unwatched("limit", "the system's limit on watched folders is reached")
             return RETRY_S
@@ -424,17 +571,18 @@ class _Tree:
                 f"no permission to list {len(self.unreadable)} folder(s), first: "
                 + show_path(min(self.unreadable), self.root)))
 
-    def _check_watches(self) -> None:
+    def _check_watches(self, tops: list[str]) -> None:
         """Report folders the system did not give us a watch for."""
         if not sys.platform.startswith("linux"):
             return
         watched = _watched_inodes()
-        if watched is None or self.inodes.get(self.root) not in watched:
+        if watched is None or not any(self.inodes.get(top) in watched for top in tops):
             return  # cannot tell (e.g. a file system with its own numbers)
         missing = [d for d, ino in self.inodes.items() if ino not in watched]
         for folder in [d for d in missing if not os.path.isdir(d)]:
             del self.inodes[folder]
-        missing = [d for d in missing if d in self.inodes and d not in self.unreadable]
+        missing = [d for d in missing if d in self.inodes and d not in self.unreadable
+                   and d not in self._near]
         if missing:
             self.owner._gap("limit", self.root, len(missing), slot="partial", evidence=(
                 f"{len(missing)} folder(s) are not watched live (the system's limit on "
@@ -479,7 +627,9 @@ class _Tree:
                     continue
                 root = self.owner._root_of(path)
                 if is_dir:
-                    if _listed(path, root):
+                    if not _utf8(entry.name):
+                        self.odd |= {path}  # opening it would end the watch
+                    elif _listed(path, root):
                         stack.append(path)
                     elif noise:
                         yield from self._walk_noise(path, now)
@@ -713,8 +863,9 @@ class _Tree:
             self._check_bursts(now)
             if not self._suspects:
                 self._listed_at = now
-            self._check_watches()
+            self._check_watches(self._tops())
             self._report_unreadable()
+            self._odd_tries = 0
             cost = time.monotonic() - clock
             self._relist_due = time.monotonic() + max(RELIST_S, 100 * cost)
 
@@ -767,7 +918,8 @@ def _walk(top: str, inodes: dict[str, int]) -> Iterable[str]:
             with os.scandir(folder) as it:
                 for entry in it:
                     if _is_dir(entry):
-                        stack.append(entry.path)
+                        if _utf8(entry.name):
+                            stack.append(entry.path)
                     else:
                         yield entry.path
         except OSError:
@@ -936,6 +1088,9 @@ class FileCollector:
             out["unwatched"].append({"path": show_path(root), "reason": why})
         for root in roots:
             tree = next((t for r, t in trees.items() if under(root, r)), None)
+            odd = sorted(d for d in tree.odd if self._root_of(d) == root) if tree else []
+            out["unwatched"] += [
+                {"path": _show_odd(d), "reason": "its name is not valid UTF-8"} for d in odd[:20]]
             if tree is None or tree.state == "unwatched":
                 out["unwatched"].append({
                     "path": show_path(root),
@@ -1021,8 +1176,8 @@ class FileCollector:
             self._gap("overflow", root, total, evidence=(
                 f"{total} change(s) had no event and were found by listing the folder again"))
 
-    def _watched_again(self, root: str) -> None:
-        self._put(("back", root), self._stop)
+    def _watched_again(self, root: str, *slots: str) -> None:
+        self._put(("back", root, slots or ("unwatched", "limit", "error")), self._stop)
 
     # --- worker -----------------------------------------------------------
 
@@ -1066,9 +1221,9 @@ class FileCollector:
             project=os.path.basename(root) or None, tone="warn", count=count,
             detail={"evidence": evidence}))
 
-    def _on_back(self, root: str) -> None:
+    def _on_back(self, root: str, slots: tuple[str, ...]) -> None:
         for (where, slot), (key, op) in list(self._gaps.items()):
-            if where == root and slot in ("unwatched", "limit", "error"):
+            if where == root and slot in slots:
                 del self._gaps[where, slot]
                 self._emit(Event(
                     key=key, ts=iso(self.clock()), kind="gap", op=op, path=show_path(root),
