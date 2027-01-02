@@ -39,6 +39,7 @@ from agentwatch.parser.models import ActionBuffer, is_tool_call
 SCHEMA = 1
 ACTIVE_S = 120  # written to in the last 2 minutes = active
 TARGET_LIMIT = 40
+SESSIONS_MAX = 50  # newest session ids kept per log
 # Agents whose sessions live in one database, not in a log file per session.
 NO_SESSION_LOG = {"cursor", "opencode", "kilo-code"}
 # log -> ((size, mtime_ns), scored fields); pruned to the logs still running.
@@ -167,7 +168,7 @@ def _security_row(log: Path, key: tuple[int, int]) -> dict[str, Any] | None:
 
 
 def _score(log: Path, key: tuple[int, int]) -> dict[str, Any]:
-    out: dict[str, Any] = {"last": None, "health": None, "cost_usd": None}
+    out: dict[str, Any] = {"last": None, "health": None, "cost_usd": None, "sessions": []}
     buffer = ActionBuffer()
     actions: list = []
     try:
@@ -181,6 +182,9 @@ def _score(log: Path, key: tuple[int, int]) -> dict[str, Any]:
     with _LOCK:
         _JOBS[log] = (key, actions)  # replaces an older queued copy of this log
     out["cost_usd"] = calculate_efficiency(warnings, buffer).cost_total
+    # As live events carry them, so that the page can join the two exactly.
+    newest = dict.fromkeys(a.session_id for a in reversed(actions) if a.session_id)
+    out["sessions"] = [one_line(s, 200) for s in list(newest)[:SESSIONS_MAX]]
     call = next((a for a in reversed(buffer.actions) if is_tool_call(a)), None)
     if call is not None:
         out["last"] = {"tool": one_line(call.tool_name, TARGET_LIMIT), "target": _target(call),
@@ -214,6 +218,8 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
             "pid": a.pid, "agent_type": a.agent_type, "project": json_project(a),
             "last_action": None, "health": None, "security": None, "cost_usd": None,
             "active": None,
+            # The log's own ids; discovery's when there is no log of its own.
+            "sessions": [one_line(a.session_id, 200)] if a.session_id else [],
             "log_expected": a.agent_type not in NO_SESSION_LOG,
         }
         try:
@@ -226,6 +232,7 @@ def build(agents: list[AgentProcess]) -> dict[str, Any]:
             last = s["last"]
             row.update(
                 health=s["health"], cost_usd=s["cost_usd"],
+                sessions=s.get("sessions") or row["sessions"],
                 security=_security_row(a.log_file, (st.st_size, st.st_mtime_ns))
                 if s["health"] is not None else None,
                 active=now - st.st_mtime < ACTIVE_S,
