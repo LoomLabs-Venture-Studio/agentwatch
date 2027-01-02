@@ -313,25 +313,31 @@ _FALLBACK_BUDGET_PER_MB: dict[str, float] = {}
 # for one search on `re` (RE2 cannot take it: lookaround in the middle),
 # develop ~1.9 s (no windows). Measured at 256 KB by this file's measure
 # (search + search from the middle + finditer): ~6.5 s per MB; budget 10.
-_KV_PROBES = ["apikey:", "pwd:", "token:", "secret:", "a_token:"]
+# #261's env-name key pattern (same label, same value look-aheads) is held
+# to the same budget on its own keys (`a_pass:`, `DB_PASS:`, `SSHPASS:`).
+_KV_PROBES = ["apikey:", "pwd:", "token:", "secret:", "a_token:", "a_pass:", "DB_PASS:",
+              "a_b_pwd:", "SSHPASS:"]
 _KV_BUDGET_PER_MB = 10.0
 
 
 def test_key_value_secret_probes():
     _regex._reset()
-    p = next(p for p, label in secret_scanner._SECRET_PATTERNS if label == "key_value_secret")
-    assert p.engine == "re"
+    pats = [p for p, label in secret_scanner._SECRET_PATTERNS if label == "key_value_secret"]
+    assert len(pats) == 2
     size = _MB // 4
     budget = _KV_BUDGET_PER_MB * size / _MB
     slow = []
-    for unit in _KV_PROBES:
-        text = (unit * (size // len(unit) + 1))[:size]
-        t = _run("key_value_secret", p, text)
-        if t > budget:
-            t = _run("key_value_secret", p, text)  # one retry
-        if t > budget:
-            slow.append((unit, round(t * _MB / size, 2)))
+    for i, p in enumerate(pats):
+        assert p.engine == "re"
+        for unit in _KV_PROBES:
+            text = (unit * (size // len(unit) + 1))[:size]
+            t = _run("key_value_secret", p, text)
+            if t > budget:
+                t = _run("key_value_secret", p, text)  # one retry
+            if t > budget:
+                slow.append((i, unit, round(t * _MB / size, 2)))
     assert not slow, f"seconds per MB: {slow}"
+    p = pats[0]
     if SLOW:  # linear: 4x the input, at most 8x the time
         t1 = _median_time("kv", p, ("apikey:" * (size // 7 + 1))[:size])
         t4 = _median_time("kv", p, ("apikey:" * (_MB // 7 + 1))[:_MB])
