@@ -7,7 +7,7 @@ import logging
 import re
 from collections import OrderedDict
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
@@ -413,20 +413,24 @@ def url_hostname(url: Any) -> str | None:
 
 
 def _parse_timestamp(entry: dict) -> datetime | None:
-    """Extract timestamp from a log entry.
+    """Extract a log entry's timestamp as a naive UTC datetime."""
+    return _parse_iso_timestamp(entry.get("timestamp") or entry.get("ts") or entry.get("time"))
 
-    Returns a naive datetime (tzinfo stripped) so all parsed timestamps
-    compare cleanly, or None when it is missing or unparseable. Never
-    ``datetime.now()``: a stray "now" distorts session duration (#44).
+
+def _parse_iso_timestamp(value: object) -> datetime | None:
+    """Normalize offsets to UTC, leaving timestamps without an offset unchanged.
+
+    Never substitute the current time for an invalid timestamp (#44).
     """
-    timestamp_str = entry.get("timestamp") or entry.get("ts") or entry.get("time")
-    if timestamp_str:
-        try:
-            parsed = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
-            return parsed.replace(tzinfo=None)
-        except (ValueError, AttributeError):
-            pass
-    return None
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed
+        return parsed.astimezone(UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        return None
 
 
 # Claude Code 2.1.300+ also logs every model request: "api-request" (params,

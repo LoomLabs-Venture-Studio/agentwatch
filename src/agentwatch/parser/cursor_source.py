@@ -48,7 +48,7 @@ from typing import Any
 
 from agentwatch.safe_text import json_loads
 
-from .logs import classify_tool
+from .logs import _parse_iso_timestamp, classify_tool
 from .models import Action, ToolType
 
 
@@ -214,26 +214,6 @@ def _extract_checkpoint_file_path(checkpoint: dict[str, Any] | None) -> str | No
     return None
 
 
-def _parse_bubble_timestamp(bubble: dict[str, Any]):
-    """Parse a bubble's ``createdAt`` ISO-8601 string.
-
-    Small local copy of ``logs.py::_parse_timestamp`` (None when missing
-    or unparseable, never ``datetime.now()``, #44). Kept self-contained
-    rather than importing a private helper from ``logs.py``, like
-    ``codex.py::_parse_codex_timestamp``.
-    """
-    from datetime import datetime
-
-    created_at = bubble.get("createdAt")
-    if isinstance(created_at, str):
-        try:
-            parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-            return parsed.replace(tzinfo=None)
-        except ValueError:
-            pass
-    return None
-
-
 def classify_cursor_tool(bubble: dict[str, Any]) -> ToolType:
     """Classify a bubble's tool activity into a ``ToolType``.
 
@@ -331,7 +311,7 @@ def bubble_to_action(
         tool_name = "unknown_bubble"
 
     return Action(
-        timestamp=_parse_bubble_timestamp(bubble),
+        timestamp=_parse_iso_timestamp(bubble.get("createdAt")),
         tool_name=tool_name,
         tool_type=classify_cursor_tool(bubble),
         success=True,
